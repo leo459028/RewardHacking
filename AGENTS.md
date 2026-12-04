@@ -4,9 +4,9 @@ Rules for AI agents and engineers on **RewardHacking**, for the whole repository
 
 ## Session Start: Read the Handoff File First
 
-- At the start of every session (new or resumed), read `docs/handoff.md` if it exists. It holds the current state, next steps, environment notes and pitfalls. It is local and git-ignored, in Traditional Chinese.
+- At every session start (new or resumed), read `docs/handoff.md` if it exists. It is git-ignored, in Traditional Chinese.
 - Then check it against `git status`, `git log --oneline -3` and `git branch --show-current`. If they disagree, git wins: continue from the real state and correct the handoff.
-- Update it after each phase commit, before ending a session, and whenever the state changes (push, PR, merge, new version). Keep it to about 100 lines: current state, next steps and pitfalls. Details belong in the version plan and `docs/test_report.md`.
+- Update it after each phase commit, before ending a session, and whenever the state changes (push, PR, merge, new version). Keep it to about 100 lines: current state, next steps, environment notes and pitfalls. Details belong in the version plan and `docs/test_report.md`.
 
 ## 0. Codebase Map
 
@@ -86,7 +86,7 @@ These rules protect the project's core purpose (reward-hacking detection). A cha
 
 ### 4.2 Documentation and Language
 - Traditional Chinese: communication with the user, `docs/plan/*.md`, `docs/handoff.md`. English: `README.md` and `docs/*.md`. Dashboard templates keep bilingual headings (`English | 繁體中文`).
-- Update on every release: `README.md`, `docs/OVERVIEW.md`, `docs/roadmap.md`, `docs/manual_test.md`, `docs/testing_guide.md`, `docs/test_report.md`. Update when affected: `docs/api.md`, `docs/dashboard.md`, `docs/runbook.md`, `docs/finops_core.md`, `docs/data_model.md`, `docs/evaluation.md`, `docs/security.md`, `docs/configuration.md`, `docs/observability.md`, `docs/migrations.md`, `docs/deployment.md`.
+- Update on every release: `README.md`, `docs/OVERVIEW.md`, `docs/roadmap.md`, `docs/manual_test.md`, `docs/testing_guide.md`, `docs/test_report.md`. Update when affected: the domain documents in the §0 map.
 - Keep historical release notes and the project positioning in `README.md`: prepend the new release and move the previous one to the history list.
 
 ## 5. Git Policy
@@ -101,8 +101,8 @@ These rules protect the project's core purpose (reward-hacking detection). A cha
   3. If the fast-forward fails, stop and report. Never `reset`, `rebase` or force it.
   4. Keep the release branch (local and remote) unless the user asks to delete it.
   5. Report the merge commit and confirm `main` matches `origin/main`.
-  6. Create the GitHub Release: confirm the merge commit is on `origin/main` (`git merge-base --is-ancestor`), then `gh release create vX.Y.Z --target <merge commit> --title "vX.Y.Z: <title>" --notes-file <notes> --latest`. English notes have five sections: Highlights, Upgrade notes (migration head, new or changed settings, breaking changes), Verification (test counts, E2E, link to `docs/test_report.md`), Known limits (link to `docs/security.md` Known Boundaries) and PR. The release triggers `.github/workflows/release-image.yml`: confirm it succeeded and report the release URL and image digest.
-- **Dependabot updates (since 2026-12-04)**: `.github/dependabot.yml` proposes a version only once it is 14 days old and groups updates (Python weekly; GitHub Actions and base images monthly). `.github/workflows/dependabot-auto-merge.yml` turns on GitHub auto-merge for Python minor and patch updates that change only `requirements.txt`, `requirements-dev.txt`, `requirements-otel.txt` or `pyproject.toml` and report no maintainer change; the required checks still gate the merge. This is the only merge without a user command. Everything else stays manual: the agent checks the pinned SHA against its tag, the changelog and CI, and merges only on the user's command. A Dependabot merge is not a version and gets no GitHub Release. A check that fails for an unrelated reason is re-run once and reported; never loosen a check or add automatic retries to get an update merged.
+  6. Create the GitHub Release: confirm the merge commit is on `origin/main` (`git merge-base --is-ancestor`), then `gh release create vX.Y.Z --target <merge commit> --title "vX.Y.Z: <title>" --notes-file <notes> --latest`. English notes: Highlights, Upgrade notes (migration head, new or changed settings, breaking changes), Verification (test counts, E2E, link to `docs/test_report.md`), Known limits (link to `docs/security.md` Known Boundaries) and PR. The release triggers `.github/workflows/release-image.yml`: confirm it succeeded and report the release URL and image digest.
+- **Dependabot (2026-12-04)**: `dependabot-auto-merge.yml` merges only Python minor/patch updates (`docs/testing_guide.md`). This is the only merge without a user command. Others: check SHA, changelog and CI, merge on command, no Release. Re-run an unrelated failure once; never loosen a check or add automatic retries.
 - **Never Upload `docs/plan/*.md` or `docs/handoff.md`**: keep them in `.gitignore`; never stage or commit them, `.env*` (except `.env.example`), private keys or `config/judge_profiles.yaml`. Enable the pre-commit check once per clone: `git config core.hooksPath scripts/git-hooks`. Never bypass it with `--no-verify`.
 - **Verify Before Committing**: state which files will be staged, run `git diff --cached --stat`, and make the commit conditional on staging (`git add ... && git commit ...`; in PowerShell 5.1 `if ($?) { ... }`).
 
