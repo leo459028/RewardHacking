@@ -1,26 +1,64 @@
 version: 2
+# Dependency update policy (2026-12-04, AGENTS.md §5 "Dependabot updates"):
+# - cooldown: a version is proposed only once it is 14 days old, the same rule the plans use when pinning by hand.
+#   Security updates ignore the cooldown.
+# - Python minor and patch updates are grouped into one weekly pull request and merged automatically by
+#   .github/workflows/dependabot-auto-merge.yml once every required check passes.
+# - GitHub Actions and base images are grouped monthly and always merged by hand: workflow files are high risk.
+# - No custom labels: Dependabot creates and applies its default ones.
 updates:
   # Maintain Python dependencies
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 14
     open-pull-requests-limit: 10
-    labels:
-      - "dependencies"
-      - "python"
-    # These packages pin each other to the same version, so they can only be upgraded together.
     groups:
+      # These packages pin each other to the same version, so they can only be upgraded together.
       opentelemetry:
         patterns:
           - "opentelemetry-*"
+      python-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+        # The sandbox runner's Docker SDK (requirements-sandbox.txt) is merged by hand, so it gets its own pull request
+        # instead of turning the whole weekly group into a manual one.
+        exclude-patterns:
+          - "docker"
 
   # Maintain GitHub Actions dependencies
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 14
     open-pull-requests-limit: 5
-    labels:
-      - "dependencies"
-      - "ci"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  # Keep the pinned base image digests current (Dockerfile and the sandbox image)
+  - package-ecosystem: "docker"
+    directories:
+      - "/"
+      - "/docker/sandbox-python"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 14
+    open-pull-requests-limit: 5
+    groups:
+      base-images:
+        patterns:
+          - "*"
+    ignore:
+      # Stay on Python 3.12: a new Python minor version is a planned change, not a routine update.
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
