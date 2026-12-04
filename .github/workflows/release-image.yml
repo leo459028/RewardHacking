@@ -71,7 +71,7 @@ jobs:
       # Report only (v1.6.2 Q8): known CVEs do not block a release; the content scan above does.
       - name: CVE report
         id: cve
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         continue-on-error: true
         with:
           image: rewardhacking:scan
@@ -87,7 +87,7 @@ jobs:
 
       - name: CVE report for the sandbox image
         id: cve_sandbox
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         continue-on-error: true
         with:
           image: rewardhacking-sandbox-python:scan
