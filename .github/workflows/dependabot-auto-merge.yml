@@ -1,0 +1,47 @@
+name: Dependabot auto-merge
+
+# Turns on GitHub auto-merge for low-risk Dependabot pull requests (AGENTS.md §5 "Dependabot updates").
+# Auto-merge still waits for every required status check. This workflow never checks out or runs pull request code.
+on:
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  auto-merge:
+    # Both the author and the actor must be Dependabot: a person pushing to a Dependabot branch disables the shortcut.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]'
+      && github.repository == 'leo459028/RewardHacking'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - name: Enable auto-merge for Python minor and patch updates
+        if: >-
+          steps.metadata.outputs.package-ecosystem == 'pip'
+          && steps.metadata.outputs.maintainer-changes == 'false'
+          && (steps.metadata.outputs.update-type == 'version-update:semver-minor'
+              || steps.metadata.outputs.update-type == 'version-update:semver-patch')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Only these files may change. requirements-sandbox.txt (the sandbox runner) and everything else stay manual.
+          allowed='^(requirements\.txt|requirements-dev\.txt|requirements-otel\.txt|pyproject\.toml)$'
+          changed=$(gh pr diff "$PR_URL" --name-only)
+          if [ -z "$changed" ] || printf '%s\n' "$changed" | grep -Ev "$allowed" | grep -q .; then
+            echo "Left for manual review: the pull request changes files outside the allow-list:"
+            printf '%s\n' "$changed"
+            exit 0
+          fi
+          gh pr merge "$PR_URL" --auto --merge --match-head-commit "$HEAD_SHA"

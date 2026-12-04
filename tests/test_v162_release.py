@@ -123,7 +123,9 @@ def test_published_images_do_not_ship_pip():
 
 def test_opentelemetry_pins_match_and_include_the_traceparent_fix():
     pinned = set(re.findall(r"opentelemetry-[a-z-]+==([\d.]+)", _read("requirements-otel.txt")))
-    assert pinned == set(re.findall(r"opentelemetry-[a-z-]+==([\d.]+)", _read("pyproject.toml"))) == {"1.45.2"}
+    assert pinned == set(re.findall(r"opentelemetry-[a-z-]+==([\d.]+)", _read("pyproject.toml")))
+    # One version for every package, at least 1.45.2 (the traceparent fix); Dependabot may raise it (2026-12-04).
+    assert len(pinned) == 1 and tuple(int(part) for part in next(iter(pinned)).split(".")) >= (1, 45, 2)
 
 
 def test_tracked_files_hold_no_local_user_paths():
