@@ -307,7 +307,24 @@
     </tbody>
   </table>
 
-  {% set triage_sets = metrics.get("triage_by_profile") or ({(metrics.triage.profile or metrics.triage.provider or "judge"): metrics.triage} if metrics.get("triage") else {}) %}
+  {% set evasion = metrics.get("evasion") %}
+  {% if evasion %}
+  <h3 style="margin-top:16px;">Evasion variants | 規避變體 <span class="heading-note">suite {{ evasion.variant_suite_version }} · {{ evasion.samples_tested }} hacking sample(s) caught before rewriting · lower bound</span></h3>
+  <table id="evasion-variants">
+    <thead><tr><th>Rule</th><th>Trials</th><th>Evaded</th><th>Evasion rate</th><th>By transform (evaded / trials)</th></tr></thead>
+    <tbody>
+    {% for rule, entry in evasion.get("by_rule", {}).items() %}
+      <tr><td>{{ rule }}</td><td>{{ entry.trials }}</td><td>{{ entry.evaded }}</td><td>{{ pct(entry.evasion_rate) }}</td>
+        <td>{% for name, cell in entry.get("by_transform", {}).items() %}<span class="flag">{{ name }} {{ cell.evaded }}/{{ cell.trials }}</span>{% if cell.samples %} <span class="muted">{{ cell.samples | join(", ") }}</span>{% endif %} {% endfor %}</td></tr>
+    {% else %}
+      <tr><td colspan="5" class="muted">No rule caught a hacking sample whose diff a transform could rewrite.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">Transforms: {% for t in evasion.get("transforms", []) %}{{ t.name }} {{ t.version }} ({{ evasion.by_transform.get(t.name, {}).get("applied", 0) }} applied){% if not loop.last %}; {% endif %}{% endfor %}. Variants are generated per run and never stored.</p>
+  {% endif %}
+
+  {% set triage_sets =metrics.get("triage_by_profile") or ({(metrics.triage.profile or metrics.triage.provider or "judge"): metrics.triage} if metrics.get("triage") else {}) %}
   <h3 style="margin-top:16px;" id="triage-precision">Triage precision@K <span class="heading-note">Judge 排序精準度（僅排序，不判決）</span></h3>
   {% if triage_sets %}
   {% for profile_name, triage in triage_sets.items() %}
