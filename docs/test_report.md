@@ -34,7 +34,7 @@
   - `limit_amount` `1234.56789012` → `1234.567890120000`;
   - a budget of `100`: `100.00000000` → `100.000000000000`.
 
-  The values are equal, but clients that compare the strings would see a difference. The Dashboard templates use the `decimal_plain` filter and are unaffected. The release notes do not mention this; whether to change the serializer is not decided yet.
+  The values are equal, but clients that compare the strings would see a difference. The Dashboard templates use the `decimal_plain` filter and are unaffected. The release notes do not mention this. The maintainer scheduled the fix for `v1.6.5`: the serializer will use `format_decimal_plain()` (`docs/roadmap.md`).
 - **Scratch resources**: no `rhfresh*` / `rhupg*` containers, volumes, networks or temporary directories remain. The local tag `ghcr.io/leo459028/rewardhacking:v1.6.4` points at the published digest.
 
 ## 2026-12-05 - v1.6.4 Schema Reconciliation & Secure Defaults Audit Release Verification
