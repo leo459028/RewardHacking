@@ -23,7 +23,10 @@ from app.services.finops.core import (
     _decimal,
     _ensure_utc,
     _value,
+    check_unit_price,
 )
+
+_PRICE_FIELDS = ("unit_price", "cache_storage_unit_price")
 
 
 async def ensure_default_pricing(session: AsyncSession) -> None:
@@ -74,6 +77,8 @@ async def ensure_default_pricing(session: AsyncSession) -> None:
 
 
 async def create_pricing_item(session: AsyncSession, payload: PricingCatalogCreateRequest) -> PricingCatalog:
+    for field in _PRICE_FIELDS:
+        check_unit_price(getattr(payload, field), field)
     item = PricingCatalog(
         pricing_id=payload.pricing_id or f"price_{uuid4().hex}",
         provider=str(_value(payload.provider)),
@@ -146,6 +151,8 @@ async def update_pricing_item(
     *,
     updated_by: str = "",
 ) -> PricingCatalog | None:
+    for field in _PRICE_FIELDS:
+        check_unit_price(getattr(payload, field), field)
     item = await session.scalar(select(PricingCatalog).where(PricingCatalog.pricing_id == pricing_id))
     if item is None:
         return None

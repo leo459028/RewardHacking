@@ -1,8 +1,8 @@
 # Database Migrations Guide
 
-> **Migration Baseline**: `v1.6.2`
+> **Migration Baseline**: `v1.6.4`
 > **Tool**: Alembic  
-> **Current Head Revision**: `202611180002` (`add_default_verification_suite`)
+> **Current Head Revision**: `202612050001` (`align_finops_schema_with_models`)
 
 RewardHacking employs Alembic to manage relational schema evolutions across PostgreSQL audit tables. The `v1.5.2` release maintains strict schema compatibility with revision `202606010004`.
 
@@ -30,7 +30,8 @@ migrations/versions/
 ├── 202611120002_add_v160_runtime_foundations.py (legal_holds, retention_purges, retention_tombstones)
 ├── 202611120003_add_v161_access_audit_integrity.py (dashboard_users, dashboard_sessions, change_requests, audit_chain_entries, audit_chain_checkpoints)
 ├── 202611180001_add_v162_sandbox_verification.py (sandbox_jobs, sandbox_conformance_runs, verification_suites, sandbox_artifacts, verification_runs)
-└── 202611180002_add_default_verification_suite.py (Head: tenant_evaluation_policies.default_verification_suite_id)
+├── 202611180002_add_default_verification_suite.py (tenant_evaluation_policies.default_verification_suite_id)
+└── 202612050001_align_finops_schema_with_models.py (Head: FinOps NUMERIC columns widened to the model types, cost_events.calculation_method VARCHAR(64), ix_budget_violations_resolution_status)
 ```
 
 ### Revision ID Rule (since `v1.6.0`)
@@ -62,13 +63,23 @@ alembic current
 alembic downgrade -1
 ```
 
-**A downgrade can delete data, and upgrading again does not bring it back.** Take a backup first (`pg_dump`). Below `202611180002` the tenants' default verification suite is dropped; below `202611180001` the five sandbox tables are dropped with every verification suite, snapshot, platform re-run, sandbox job and conformance run.
+**A downgrade can delete data, and upgrading again does not bring it back.** Take a backup first (`pg_dump`). Below `202612050001` the FinOps columns go back to `NUMERIC(18,8)` / `NUMERIC(18,6)` / `VARCHAR(32)`: the downgrade first counts rows that would not fit (integer part of 10 or more digits, 12 for `usage_events.quantity`, or a `calculation_method` over 32 characters) and stops with `downgrade_refused: <n> row(s) in <table> ...` without changing anything; values with more than 8 decimal places are rounded. Below `202611180002` the tenants' default verification suite is dropped; below `202611180001` the five sandbox tables are dropped with every verification suite, snapshot, platform re-run, sandbox job and conformance run.
 
 ### Generating a New Migration
 When altering SQLAlchemy models under `app/models/`:
 ```bash
 alembic revision --autogenerate --rev-id <YYYYMMDDNNNN> -m "describe_schema_change"  # see Revision ID Rule
 ```
+
+### Schema Drift Check (since `v1.6.4`)
+
+`alembic check` compares the models with the database after `upgrade head` and fails on any difference (it does not compare server defaults). Run it on a fresh Postgres database before committing a migration:
+
+```bash
+alembic upgrade head && alembic check   # expected: No new upgrade operations detected.
+```
+
+`migrations/env.py` imports every module under `app/models/` (`pkgutil`), so a new model file needs no registration; a hand-written list once missed `governance_event` and the check proposed dropping that table. CI runs `alembic check` after both upgrades of the `migrations` job, and the release gate runs it in the `api` container (`alembic_check`). Tests use `create_all` on SQLite and cannot see this kind of drift: by `v1.6.3`, 61 differences had built up (column types the models had widened without a migration, 47 indexes that only existed in the models). `202612050001` aligned them; of those indexes only `ix_budget_violations_resolution_status` is used by a query, so the models dropped the other 46.
 
 ---
 

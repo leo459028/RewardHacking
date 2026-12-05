@@ -72,6 +72,7 @@
 
 <section class="panel">
   <h2>Simple Edit</h2>
+  {% if error %}<div class="error" role="alert" data-testid="pricing-form-error">{{ error }}: amounts allow at most 12 integer digits and unit prices at most 12 decimal places. | 金額最多 12 位整數，單價最多 12 位小數。</div>{% endif %}
   {% if can("pricing.manage", "pricing") %}<form method="post" action="/dashboard/admin/finops/pricing/{{ item.pricing_id }}/edit" class="form-grid">
     {{ csrf_input() }}
     <label>Unit Price

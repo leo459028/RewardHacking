@@ -36,7 +36,10 @@ def test_patch_leaves_the_evaluation_engine_and_schema_alone():
     assert ENGINE_VERSION == "v1.6.2"
     config = Config()
     config.set_main_option("script_location", str(ROOT / "migrations"))
-    assert ScriptDirectory.from_config(config).get_current_head() == "202611180002"
+    # v1.6.4 adds the next revision (202612050001); none was added between v1.6.2's head and it.
+    revisions = [rev.revision for rev in ScriptDirectory.from_config(config).walk_revisions()]
+    assert "202611180002" in revisions
+    assert not [rev for rev in revisions if "202611180002" < rev < "202612050001"]
 
 
 def test_scenario_21_has_a_mode_where_the_environment_key_part_must_run():

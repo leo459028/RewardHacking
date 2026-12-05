@@ -1611,6 +1611,36 @@ def run_manual_test_suite(
 
         scenario_21(require_env_part=False)
 
+        # Scenario 22 (v1.6.4 D5): a 25 billion JPY budget is stored and shown exactly on Postgres (it overflowed
+        # NUMERIC(18,8) before); 13 integer digits answer amount_out_of_range and create nothing.
+        large_tenant = f"qa-large-budget-{uuid.uuid4().hex[:8]}"
+        page.goto(f"{base_url}/dashboard/admin/finops/budgets?tenant_id={large_tenant}")
+        page.fill('input[name="name"]', "QA 25B JPY")
+        page.fill('input[name="tenant_id"]', large_tenant)
+        page.fill('input[name="scope_id"]', large_tenant)
+        page.fill('input[name="hard_limit_amount"]', "25000000000")
+        page.fill('input[name="currency"]', "JPY")
+        page.click('button:has-text("Create Budget Policy")')
+        page.goto(f"{base_url}/dashboard/admin/finops/budgets?tenant_id={large_tenant}")
+        large_html = page.content()
+        assert "25000000000 JPY" in large_html and "0E-8" not in large_html, "the 25 billion JPY budget is not listed"
+        large_budgets = page.request.get(f"{base_url}/v1/budgets", params={"tenant_id": large_tenant}).json()
+        assert len(large_budgets) == 1, large_budgets
+        large_budget_id = large_budgets[0]["budget_id"]
+        assert float(large_budgets[0]["hard_limit_amount"]) == 25000000000, large_budgets[0]
+        page.fill('input[name="name"]', "QA too large")
+        page.fill('input[name="tenant_id"]', large_tenant)
+        page.fill('input[name="scope_id"]', large_tenant)
+        page.fill('input[name="hard_limit_amount"]', "1000000000000")
+        page.fill('input[name="currency"]', "JPY")
+        page.click('button:has-text("Create Budget Policy")')
+        assert "amount_out_of_range" in page.inner_text('[data-testid="budget-form-error"]')
+        assert len(page.request.get(f"{base_url}/v1/budgets", params={"tenant_id": large_tenant}).json()) == 1
+        page.goto(f"{base_url}/dashboard/admin/finops/budgets?tenant_id={large_tenant}")
+        page.click(f'form[action="/dashboard/admin/finops/budgets/{large_budget_id}/disable"] button')
+        page.wait_for_load_state("networkidle")
+        print(f"[Scenario 22] {large_budget_id} stores 25000000000 JPY for {large_tenant}; 13 integer digits -> amount_out_of_range, nothing created; disabled")
+
         page.goto(f"{base_url}/dashboard/observability")
         obs_html = page.content()
         assert "FinOps" in obs_html

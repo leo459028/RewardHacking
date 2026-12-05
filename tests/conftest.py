@@ -42,6 +42,36 @@ os.environ["SANDBOX_DOCKER_ALLOW_LOCAL_IMAGE_IDS"] = "false"
 os.environ["SANDBOX_IMAGES"] = ""
 
 
+
+def pytest_collection_modifyitems(config, items):
+    """v1.6.4 D6: ``@pytest.mark.postgres`` tests need RH_TEST_POSTGRES_DSN (tests/postgres_helpers.py).
+
+    Without it they are skipped, unless RH_REQUIRE_POSTGRES_TESTS=1 (CI), where a missing DSN stops the run.
+    """
+    from tests.postgres_helpers import DSN_ENV, REQUIRE_ENV, postgres_dsn, postgres_required
+
+    selected = [item for item in items if item.get_closest_marker("postgres")]
+    if not selected or postgres_dsn():
+        return
+    if postgres_required():
+        raise pytest.UsageError(f"{REQUIRE_ENV}=1 but {DSN_ENV} is not set: the Postgres tests cannot run")
+    skip = pytest.mark.skip(reason=f"needs {DSN_ENV} (a Postgres DSN that may create databases)")
+    for item in selected:
+        item.add_marker(skip)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """v1.6.4 D6: with RH_REQUIRE_POSTGRES_TESTS=1 a skipped Postgres test is a failure, never a silent pass."""
+    outcome = yield
+    report = outcome.get_result()
+    if report.skipped and item.get_closest_marker("postgres"):
+        from tests.postgres_helpers import REQUIRE_ENV, postgres_required
+
+        if postgres_required():
+            report.outcome = "failed"
+            report.longrepr = f"{REQUIRE_ENV}=1: a Postgres test was skipped ({report.longrepr})"
+
 @pytest.fixture(autouse=True)
 def _judge_activation_isolation():
     """v1.5.12: the judge activation snapshot is process-global; start every test from an empty one.

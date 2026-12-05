@@ -387,6 +387,7 @@ Served by `app/api/routers/evaluations.py` (and the judge option on `POST /v1/be
 | `403` | `forbidden` | Role lacks necessary permissions for operation |
 | `404` | `not_found` | Resource does not exist |
 | `422` | `validation_error` | Payload failed Pydantic schema validation |
+| `422` | `amount_out_of_range` / `unit_price_out_of_range` | `v1.6.4`: `POST`/`PATCH /v1/budgets` with an amount of more than 12 integer digits, or `POST`/`PATCH /v1/pricing` with a unit price of more than 12 integer digits or 12 decimal places; `details.field` names the field and nothing is written |
 | `429` | `quota_exceeded` | Tenant exceeded request limit or high-risk rate limit |
 | `429` | `mcp_server_quota_exceeded` | Per-MCP-server call quota exceeded (`quota_per_minute` or `MCP_SERVER_CALL_LIMIT_PER_MINUTE`) |
 | `422` | `validation_error` (reserved prefix) | `tool_name` starting with `__mcp_server__:` or `mcp_server_id` longer than 113 characters |

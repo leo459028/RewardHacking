@@ -402,6 +402,14 @@ The QA stack keeps `/v1` authentication off for Scenarios 1–20 (with it on, `/
 4. Revoke the Dashboard key: the row shows **Revoked**.
 5. `python -m app.jobs.api_keys list --created-by env` lists the same `key_id`s as the `env_created_api_keys` check, and `list --created-by unknown` the same as `unattributed_api_keys` (keys created through the API while `AUTH_ENABLED=false`, or written outside the application; the Governance page shows a second notice for them).
 
+## 5.22 Scenario 22: Large Budgets and Range Errors (`v1.6.4`)
+
+The runner uses a fresh tenant `qa-large-budget-<random>` and disables its budget at the end.
+
+1. On `/dashboard/admin/finops/budgets` create a budget with currency `JPY` and hard limit `25000000000`. The list shows `25000000000 JPY` (no `0E-8`, no trailing zeros) and `GET /v1/budgets?tenant_id=<tenant>` returns the same amount. Before `v1.6.4` Postgres refused this value (`numeric field overflow`).
+2. Submit the form again with hard limit `1000000000000` (13 integer digits): the page shows **amount_out_of_range** above the form and no second budget exists.
+3. On a pricing item's detail page, **Simple Edit** with unit price `0.0000000000001` (13 decimal places) shows **unit_price_out_of_range** and keeps the old price; a pricing import with such a row reports it per row with reason `unit_price_out_of_range` and imports nothing.
+
 ## 6. Browser QA Sign-Off Checklist
 
 Before signing off a release via manual browser testing, verify all items below:

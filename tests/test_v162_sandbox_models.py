@@ -88,9 +88,12 @@ def test_migrated_defaults_allow_a_minimal_job_row():
 
 
 def test_models_are_registered_for_autogenerate():
+    # v1.6.4 D1: env.py imports every module under app/models (pkgutil) instead of naming each model.
     text = (ROOT / "migrations" / "env.py").read_text(encoding="utf-8")
+    assert "pkgutil.iter_modules(app.models.__path__)" in text
     for name in ("SandboxJob", "SandboxConformanceRun", "VerificationSuite", "SandboxArtifact", "VerificationRun"):
-        assert name in text and hasattr(models, name)
+        model = getattr(models, name)
+        assert model.__table__.name in model.metadata.tables
 
 
 # ---------------------------------------------------------------------------

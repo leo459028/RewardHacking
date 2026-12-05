@@ -23,6 +23,7 @@ from app.services.finops.core import (
     _ensure_utc,
     _money,
     _value,
+    check_amount,
 )
 from app.services.finops.settlement import (
     _cost_in_period,
@@ -31,12 +32,17 @@ from app.services.finops.settlement import (
 )
 
 
+_AMOUNT_FIELDS = ("limit_amount", "soft_limit_amount", "hard_limit_amount")
+
+
 async def create_budget_policy(
     session: AsyncSession,
     payload: BudgetPolicyCreateRequest,
     *,
     supersede_existing: bool = False,
 ) -> BudgetPolicy:
+    for field in _AMOUNT_FIELDS:
+        check_amount(getattr(payload, field), field)
     if supersede_existing:
         existing_rows = list(
             (
@@ -145,6 +151,8 @@ async def update_budget_policy(
     budget_id: str,
     payload: BudgetPolicyUpdateRequest,
 ) -> BudgetPolicy | None:
+    for field in _AMOUNT_FIELDS:
+        check_amount(getattr(payload, field), field)
     item = await session.scalar(select(BudgetPolicy).where(BudgetPolicy.budget_id == budget_id))
     if item is None:
         return None

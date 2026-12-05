@@ -56,6 +56,8 @@ STEPS: tuple[Step, ...] = (
     Step("docker_ps", "docker", ("docker", "compose", "--profile", "sandbox", "ps"), 120),
     Step("alembic_upgrade", "docker", ("docker", "compose", "exec", "-T", "api", "alembic", "upgrade", "head"), 300),
     Step("alembic_current", "docker", ("docker", "compose", "exec", "-T", "api", "alembic", "current"), 120),
+    # v1.6.4 D6: the models and the migrations describe the same schema on the release's own Postgres.
+    Step("alembic_check", "docker", ("docker", "compose", "exec", "-T", "api", "alembic", "check"), 300),
     Step("browser_e2e", "e2e", (PY, "scripts/browser_manual_test.py"), 1800),
 )
 
@@ -77,6 +79,8 @@ def extract_facts(step: Step, output: str) -> dict[str, str]:
         head = _HEAD_RE.search(output)
         if head:
             facts["head"] = head.group(1)
+    elif step.key == "alembic_check":
+        facts["result"] = "clean" if "No new upgrade operations detected." in output else "differences"
     elif step.key == "import_contracts":
         match = _CONTRACTS_RE.search(output)
         if match:

@@ -33,6 +33,16 @@ python scripts/browser_manual_test.py --qa-currency USD
 python scripts/browser_manual_test.py --only-scenario-21 --base-url http://localhost:8001
 ```
 
+### Postgres Tests (`v1.6.4`)
+
+Tests marked `@pytest.mark.postgres` need a real Postgres: column precision, `alembic check`, downgrade guards and (from P3a) locking. They read `RH_TEST_POSTGRES_DSN`, never `POSTGRES_DSN`, and each module creates and drops scratch databases next to the one in the DSN, so the user needs `CREATEDB` and the named database is never written to (`tests/postgres_helpers.py`). Without the variable they are skipped; with `RH_REQUIRE_POSTGRES_TESTS=1` a missing DSN stops the run and a skipped Postgres test fails. Locally, with the compose `postgres` service running:
+
+```bash
+RH_TEST_POSTGRES_DSN=postgresql+asyncpg://app:app@localhost:5432/postgres pytest -m postgres -q -W error::DeprecationWarning
+```
+
+(PowerShell: `$env:RH_TEST_POSTGRES_DSN = "postgresql+asyncpg://app:app@localhost:5432/postgres"` first.) The scratch databases are named `rh_v164_*` and are dropped at the end of each module even when a test fails.
+
 > **Mandatory Release Requirement**: Every new version release must update [`docs/manual_test.md`](manual_test.md) and `scripts/browser_manual_test.py` to cover new UI/API capabilities and pass the full browser E2E suite with zero console/page/HTTP errors before sign-off.
 
 ---
@@ -154,10 +164,11 @@ When a hook fails, fix the reported problem and repeat the step; do not skip the
 Every GitHub pull request and commit to `main` triggers automated verification via `.github/workflows/ci.yml`:
 1. **Lint**: `ruff check app tests scripts`, after the version anchors (`python scripts/bump_version.py --check`) and a whitespace check of the change (`git diff --check`, `v1.6.2`)
 2. **Security & Secret Scan**: `python scripts/security_check.py`
-3. **Automated Tests**: `pytest -q -W error::DeprecationWarning` (deprecation warnings fail CI since `v1.5.8`)
+3. **Automated Tests**: `pytest -q -W error::DeprecationWarning` (deprecation warnings fail CI since `v1.5.8`), then the **Postgres tests** step (`v1.6.4`): `pytest -m postgres` against the job's Postgres service with `RH_REQUIRE_POSTGRES_TESTS=1`, so it fails instead of passing when the tests are skipped
 4. **Architecture Contracts** (`v1.6.0`): `lint-imports` (`[tool.importlinter]` in `pyproject.toml`); CI installs `requirements-otel.txt` so the OpenTelemetry tests run.
 5. **Image** (`v1.6.2`): the `image` job builds the Dockerfile without pushing and runs `python scripts/image_content_check.py --image <ref>`. It also checks that both images carry `/licenses/THIRD_PARTY_NOTICES.txt` (their build stops on an unreviewed copyleft Python dependency) and uploads a vulnerability report for operating-system packages, which does not block.
-6. **Dependencies** (`v1.6.2`): the `dependencies` job runs `python scripts/dependency_audit.py` (`pip-audit --strict` on the application requirements and `docker/sandbox-python/requirements.txt`). A known vulnerability, a package that cannot be audited, or an expired or incomplete exception in `scripts/dependency_audit_exceptions.json` fails the pull request. An exception needs `id`, `package`, `reason` and `expires`.
+6. **Migrations** (`v1.6.2`): the `migrations` job applies every revision to Postgres 16, downgrades one and upgrades again; since `v1.6.4` it runs `alembic check` after both upgrades, so a model change without a migration (or the reverse) fails the pull request ([`migrations.md`](migrations.md) § Schema Drift Check).
+7. **Dependencies** (`v1.6.2`): the `dependencies` job runs `python scripts/dependency_audit.py` (`pip-audit --strict` on the application requirements and `docker/sandbox-python/requirements.txt`). A known vulnerability, a package that cannot be audited, or an expired or incomplete exception in `scripts/dependency_audit_exceptions.json` fails the pull request. An exception needs `id`, `package`, `reason` and `expires`.
 
 **`main` is protected (since 2026-11-19).** A change reaches `main` only through a pull request whose `test`, `image`, `migrations`, `sandbox (runc)`, `sandbox (runsc)` and `dependencies` jobs passed, as reported by GitHub Actions. No approval count is required, force pushes and deletion are refused, and administrators follow the same rules. Renaming a job or a matrix entry requires updating the protection, or every pull request waits for a check that never reports. In an emergency the repository owner turns the protection off, merges, and turns it on again.
 

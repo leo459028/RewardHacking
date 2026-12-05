@@ -26,6 +26,8 @@ Modern AI agents do not merely generate text—they read repositories, mutate co
 
 ## Current Release: `v1.6.3`
 
+> In development on the `v1.6.4` branch (replaced by its release notes at release): the FinOps tables are widened to the model types and `alembic check` runs in CI (Alembic head `202612050001`).
+
 ### V1.6.3 Secure Authentication Defaults: Security Patch (Current)
 `v1.6.3` is a security patch. Up to `v1.6.2` a deployment that left `API_KEYS` unset accepted the public development key `demo-key` as an admin key, the application started with API authentication and Dashboard sign-in off, and nothing refused either in production. Leaving every setting unset is now the safe configuration.
 - **No Built-In API Key**: `API_KEYS` is empty by default, and environment keys are accepted only when `APP_ENV` is `dev` or `test`. Elsewhere they are refused with the same 401 `invalid_api_key` as a wrong key, and production uses hashed database keys.
