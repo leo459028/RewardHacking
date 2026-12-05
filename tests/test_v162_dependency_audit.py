@@ -51,7 +51,13 @@ def test_the_command_is_strict_and_passes_only_accepted_ids():
 
 def test_both_images_and_every_runtime_requirement_are_audited():
     audited = {name for _, files in audit.DEPENDENCY_SETS for name in files}
-    assert audited == {"requirements.txt", "requirements-otel.txt", "requirements-sandbox.txt", "docker/sandbox-python/requirements.txt"}
+    assert audited == {
+        "requirements.txt",
+        "requirements-otel.txt",
+        "requirements-sandbox.txt",
+        "docker/sandbox-python/requirements.txt",
+        "requirements-corpus.txt",  # v1.6.5 Q2: developer-only, audited too
+    }
 
 
 def test_the_exceptions_file_starts_empty_and_is_valid():

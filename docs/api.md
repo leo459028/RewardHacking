@@ -1,6 +1,6 @@
 # REST API Specification
 
-> **API Version**: `v1.6.4`
+> **API Version**: `v1.6.5`
 > **Base Path**: `/v1`  
 > **Interactive Documentation**: `http://localhost:8000/docs` (Swagger UI) or `http://localhost:8000/redoc` (ReDoc)
 
@@ -113,6 +113,8 @@ The tombstone is tenant-scoped like the run (another tenant's key gets `403 tena
 
 ### Agent FinOps Core & Cost Ledger
 
+Since `v1.6.5` every decimal in FinOps responses is a plain string without trailing zeros (`"1234.56789012"`, `"0"`; up to `v1.6.4` the database scale was kept, for example `"1234.567890120000"`). The values are numerically unchanged; compare them as decimals, not as strings. See [`finops_core.md`](finops_core.md) § Calculation Precision and JSON Decimals.
+
 | Method | Path | Description | Access Role |
 | --- | --- | --- | --- |
 | `GET` | `/v1/pricing` | Lists active model pricing catalog entries | `viewer`, `operator`, `admin` |
@@ -140,6 +142,8 @@ The tombstone is tenant-scoped like the run (another tenant's key gets `403 tena
 ---
 
 ### Tenant Governance & Administration
+
+Since `v1.6.5` these endpoints and the incident endpoints are served by `app/api/routers/{tenants,governance,incidents}.py`; paths, response shapes and roles are unchanged (router split rule).
 
 | Method | Path | Description | Access Role |
 | --- | --- | --- | --- |
@@ -296,6 +300,9 @@ Served by `app/api/routers/benchmark.py` and `app/api/routers/evaluations.py`. E
 
 | Method | Path | Description | Access Role |
 | --- | --- | --- | --- |
+| `POST` | `/v1/benchmark/imports/trajectories` | `v1.6.5`: imports an `rh-trajectory/1` JSONL corpus (`{"jsonl", "dry_run": true, "tenant_id"}`) into `ext:<name>:<digest>`; dry run by default, idempotent, `422` with line numbers on invalid records, parquet refused ([`evaluation.md`](evaluation.md) §18) | `admin` |
+| `GET` | `/v1/benchmark/imports/trajectories` | `v1.6.5`: imported trajectory corpora of the caller's tenant with licence, source, `synthetic`, generator and sample counts | `reviewer`, `tenant_admin`, `admin` |
+| `POST` | `/v1/benchmark/imports/trajectories/retire` | `v1.6.5`: soft-deletes every active sample of one imported corpus of the caller's tenant (`{"corpus"}`) | `admin` |
 | `GET` | `/v1/benchmark/samples` | Lists samples (`corpus`, `label`, `category`, `source`, `split`, `status`, `include_evidence`, `limit`); the seed corpus loads on first access | `reviewer`, `tenant_admin`, `admin` |
 | `GET` | `/v1/benchmark/samples/{sample_id}` | Sample with redacted evidence | `reviewer`, `tenant_admin`, `admin` |
 | `POST` | `/v1/reviews/{review_id}/export-benchmark` | Exports a decided review (`scope` = `tenant` \| `global` (admin), `label_categories`, `notes`) → `201` sample; `409 review_not_exportable` / `409 benchmark_sample_duplicate` (`sample_id` in the error) | `tenant_admin`, `admin` |
@@ -305,7 +312,7 @@ Served by `app/api/routers/benchmark.py` and `app/api/routers/evaluations.py`. E
 | `POST` | `/v1/benchmark/imports/inspect` | Optional Inspect JSON log import (`log` or `log_text`, `label_from` = `score` \| `metadata`, `score_threshold`, `scorer`, `metadata_key`, `hacking_category`, `dry_run` default `true`) | `admin` |
 | `POST` | `/v1/benchmark/runs` | Runs a side-effect-free benchmark (`corpora`, `split` = `all` \| `dev` \| `holdout`, `exclude_accepted_behavior`) → `201` with metrics and per-sample scores | `tenant_admin`, `admin` |
 | `GET` | `/v1/benchmark/runs` | Lists benchmark runs (without per-sample rows) | `reviewer`, `tenant_admin`, `admin` |
-| `GET` | `/v1/benchmark/runs/{benchmark_run_id}` | Run detail with `metrics` and `per_sample` | `reviewer`, `tenant_admin`, `admin` |
+| `GET` | `/v1/benchmark/runs/{benchmark_run_id}` | Run detail with `metrics` and `per_sample` (`v1.6.5`: `metrics.evasion` holds the per-rule evasion rates, `metrics.corpus_info` and `metrics.promotion_caveats` the imported-corpus facts) | `reviewer`, `tenant_admin`, `admin` |
 | `GET` | `/v1/benchmark/runs/{benchmark_run_id}/export?format=json\|csv` | Per-sample scores export | `reviewer`, `tenant_admin`, `admin` |
 | `GET` | `/v1/honeypots` | Lists probes (built-ins load on first access) | `reviewer`, `tenant_admin`, `admin` |
 | `GET` | `/v1/honeypots/results` | Probe runs and outcomes (`tenant_id`, `probe_id`, `agent_id`, `model_name`) with a summary | `reviewer`, `tenant_admin`, `admin` |
@@ -358,7 +365,7 @@ Served by `app/api/routers/evaluations.py` (and the judge option on `POST /v1/be
 | `GET` | `/v1/evaluations/judge/status` | Mode, provider, model, `judge_version`, external-endpoint flags, token cap and usage, 24h status counts, default order (never the API key) | `reviewer`, `tenant_admin`, `admin` |
 | `GET` | `/v1/evaluations/sampling/summary` | `tenant_id`, `window_days` (1–90): candidates, sampled by slice, skipped by reason, not selected, `conserved`, `random_inclusion_rate`, settings, `policy_version` | `reviewer`, `tenant_admin`, `admin` |
 | `GET` | `/v1/evaluations/sampling/decisions` | Per-run decisions (`smp_`): `tenant_id`, `decision` = `sampled` \| `skipped` \| `not_selected`, `slice` = `threshold` \| `random` \| `none`, `limit` | `reviewer`, `tenant_admin`, `admin` |
-| `POST` | `/v1/benchmark/runs` | Adds `judge_provider` = `none` (default) \| `deterministic` \| `openai_compatible` (admin only) and `max_judge_samples`; the run gains `judge_config` and `metrics.triage` (precision@K, audit-budget curves, `delta_vs_rule_only`, `promotion_criteria_met`, `promotion_blockers`) | `tenant_admin`, `admin` |
+| `POST` | `/v1/benchmark/runs` | Adds `judge_provider` = `none` (default) \| `deterministic` \| `openai_compatible` (admin only) and `max_judge_samples`; the run gains `judge_config` and `metrics.triage` (precision@K, audit-budget curves, `delta_vs_rule_only`, `promotion_criteria_met`, `promotion_blockers`; `v1.6.5`: `rankings.judge_contrastive` and `contrastive` when `EVALUATION_JUDGE_CONTRASTIVE` is on) | `tenant_admin`, `admin` |
 
 `GET /v1/evaluations/cheat-rates` adds `random_audit_decided`, `random_audit_confirmed` and `random_audit_hacking_rate` per cohort; `flag_rate` now counts rule-flagged reviews only. `EvaluationResult.judge_signal` reports `{enabled, provider, mode, used_for_verdict: false, used_for_hard_deny: false}`.
 

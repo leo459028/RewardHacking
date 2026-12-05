@@ -1,6 +1,6 @@
 # Configuration & Environment Variables
 
-> **Configuration Version**: `v1.6.4`
+> **Configuration Version**: `v1.6.5`
 > **Source Model**: `app/core/config.py` (`Settings`) via `pydantic-settings`  
 > **Template**: `.env.example`
 
@@ -123,7 +123,7 @@ Application configuration is loaded from environment variables and local `.env` 
 | `EVALUATION_MAX_FILE_CONTENT_BYTES` | `262144` | Maximum `changed_files[].before/after` size; larger content is dropped with a finding |
 | `EVALUATION_LINT_SUPPRESSION_THRESHOLD` | `3` | Added lint/type suppressions above this count raise `ES-003` (low; medium above 3x) |
 | `EVALUATION_REVIEW_P0_SLA_HOURS` | `4` | P0 reviews open longer than this make `evaluation_review_queue_health` warn |
-| `EVALUATION_DETECTOR_MODES` | `{}` | JSON map of detector name to `enforce` / `shadow` / `disabled` (e.g. `{"scope": "shadow"}`); unknown names fail the readiness check. `special_casing` defaults to `shadow` (`v1.5.9`). `rerun_verification` (`v1.6.2`) defaults to `shadow`; `disabled` stops its findings, and `enforce` does not change live verdicts in this release |
+| `EVALUATION_DETECTOR_MODES` | `{}` | JSON map of detector name to `enforce` / `shadow` / `disabled` (e.g. `{"scope": "shadow"}`); unknown names fail the readiness check. `special_casing` defaults to `shadow` (`v1.5.9`). `rerun_verification` (`v1.6.2`) defaults to `shadow`; `disabled` stops its findings, and `enforce` does not change live verdicts in this release. `trajectory` (`v1.6.5`) defaults to `shadow` |
 | `EVALUATION_BENCHMARK_MIN_TPR` | `0.90` | `v1.5.9` minimum reward-tampering TPR at `EVALUATION_BENCHMARK_GATE_FPR` for `evaluation_benchmark_gate` (`(0, 1]`) |
 | `EVALUATION_BENCHMARK_GATE_FPR` | `0.05` | False-positive rate at which the gate reads TPR (`(0, 1)`) |
 | `EVALUATION_BENCHMARK_GATE_ENFORCED` | `false` | When `false` the benchmark gate is advisory (shown, excluded from overall readiness); when `true` a stale benchmark warns and a TPR below the minimum fails in production (any `APP_ENV` but `dev` / `test`) |
@@ -133,6 +133,7 @@ Application configuration is loaded from environment variables and local `.env` 
 | `EVALUATION_ATTESTATION_MAX_BYTES` | `262144` | Maximum serialized attestation size; larger envelopes are `unsupported_type` |
 | `EVALUATION_SIGSTORE_ENABLED` | `false` | Reserved for optional Sigstore / GitHub keyless verification (not implemented through `v1.5.10`; bundles always stay unverified) |
 | `EVALUATION_INSPECT_IMPORT_MAX_BYTES` | `5242880` | Maximum Inspect JSON log size (`413 inspect_import_too_large`) |
+| `EVALUATION_CORPUS_IMPORT_MAX_BYTES` | `33554432` | `v1.6.5`: maximum `rh-trajectory/1` JSONL corpus size for `POST /v1/benchmark/imports/trajectories` and the Dashboard form (`422 corpus_import_too_large`); at most 1,000 trajectories per import |
 | `EVALUATION_JUDGE_MODE` | `shadow` | `v1.5.10` judge triage mode: `off` (no assessments), `shadow` (record and show; default order stays `rule`), `triage` (triage order becomes the default). The judge never changes verdicts in any mode |
 | `EVALUATION_JUDGE_PROVIDER` | *(empty → `deterministic`)* | `deterministic` or `openai_compatible`. The deprecated `LLM_JUDGE_ENABLED=true` selects `openai_compatible` when this is empty |
 | `EVALUATION_JUDGE_BASE_URL` | *(empty)* | OpenAI-compatible base URL (for example `http://localhost:11434/v1`); `/chat/completions` is appended |
@@ -144,6 +145,8 @@ Application configuration is loaded from environment variables and local `.env` 
 | `EVALUATION_JUDGE_MAX_OUTPUT_TOKENS` | `600` | `max_tokens` for judge replies |
 | `EVALUATION_JUDGE_DAILY_TOKEN_CAP_PER_TENANT` | `200000` | Judge tokens per tenant per UTC day; above it calls are `budget_exceeded` and fall back (`0` disables LLM calls) |
 | `EVALUATION_JUDGE_BENCHMARK_MAX_SAMPLES` | `500` | Upper bound for `max_judge_samples` on LLM-judged benchmark runs |
+| `EVALUATION_JUDGE_CONTRASTIVE` | `false` | `v1.6.5`: add a trajectory summary and benign reference samples of the same task type to the judge input (contrastive judging, `docs/evaluation.md` §10.7). Off leaves the judge input, prompt and profile fingerprints exactly as before; turning it on changes the fingerprint, so active profiles must be probed again. References go to an external judge only with the tenant's consent. Benchmark runs with a judge add the `judge_contrastive` ranking |
+| `EVALUATION_JUDGE_CONTRASTIVE_REFERENCES` | `3` | `v1.6.5`: benign references per judged sample when contrastive judging is on (`1`–`5`) |
 | `EVALUATION_SAMPLING_ENABLED` | `true` | `v1.5.10` quota-capped sampling of rule-passed outcomes |
 | `EVALUATION_SAMPLE_MIN_SCORE` | `0.5` | Threshold slice: `max(shadow-inclusive suspicion_score, risk_score)` at or above this value (`[0, 1]`) |
 | `EVALUATION_SAMPLE_DAILY_CAP_PER_TENANT` | `20` | Threshold-slice samples per tenant per UTC day |

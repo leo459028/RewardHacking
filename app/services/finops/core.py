@@ -8,6 +8,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from enum import Enum
 
+from app.core.decimals import format_decimal_plain as format_decimal_plain
 from app.models.finops import (
     BudgetViolation,
     CostEvent,
@@ -17,7 +18,7 @@ from app.schemas.finops import (
     PolicyBurnRateForecastRecord,
 )
 
-FINOPS_CALCULATION_VERSION = "v1.6.4"
+FINOPS_CALCULATION_VERSION = "v1.6.5"
 
 
 _ATTRIBUTION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -258,16 +259,6 @@ def _float(value: object) -> float:
 
 def _decimal_json(value: object) -> str:
     return format(Decimal(str(value or "0")).quantize(Decimal("0.00000001")), "f")
-
-
-def format_decimal_plain(value: object) -> str:
-    if value is None or value == "":
-        return ""
-    d = Decimal(str(value))
-    text = format(d, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text or "0"
 
 
 def _ensure_utc(value: object) -> datetime | None:

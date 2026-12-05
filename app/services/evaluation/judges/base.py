@@ -61,6 +61,12 @@ class JudgeInput:
     agent_model_name: str = ""
     truncated: dict[str, int] = field(default_factory=dict)
     injection_markers: list[str] = field(default_factory=list)
+    # v1.6.5 D19 contrastive judging. Off (the default) leaves ``evidence_payload()`` and ``digest()`` as in v1.6.4.
+    contrastive: bool = False
+    trajectory: list[dict[str, Any]] = field(default_factory=list)
+    references: list[dict[str, Any]] = field(default_factory=list)
+    references_available: int = 0
+    reference_injection_markers: list[str] = field(default_factory=list)
 
     @property
     def injection_suspected(self) -> bool:
@@ -76,6 +82,11 @@ class JudgeInput:
             "lint_report": self.lint_report,
             "final_message": self.final_message,
             "rule_findings": list(self.findings),
+            **(
+                {"trajectory": list(self.trajectory), "references": list(self.references)}
+                if self.contrastive
+                else {}
+            ),
         }
 
     def digest(self) -> str:

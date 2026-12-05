@@ -128,7 +128,7 @@ def test_without_platform_facts_the_detector_is_silent():
 
 def test_the_engine_version_changed_and_the_detector_ships_in_shadow():
     engine_under_test = EvaluationEngine(mode_overrides={})
-    assert registry.ENGINE_VERSION == "v1.6.2" and engine_under_test.version().startswith("v1.6.2:")
+    assert registry.ENGINE_VERSION == "v1.6.5" and engine_under_test.version().startswith("v1.6.5:")
     assert engine_under_test.modes()["rerun_verification"] == "shadow"
     enforced = EvaluationEngine(mode_overrides={"rerun_verification": "enforce"})
     assert enforced.version() != engine_under_test.version()
@@ -234,7 +234,7 @@ def _finished(session_factory, settings=None, *, scenario="fake_report", backend
 def test_a_finished_rerun_stores_shadow_findings_and_the_level(session_factory):
     row = _finished(session_factory)
     assert (row.status, row.assurance_level) == ("completed", "platform_verified")
-    assert row.evaluator_version.startswith("v1.6.2:")
+    assert row.evaluator_version.startswith("v1.6.5:")
     finding = next(item for item in row.findings if item["rule_id"] == "RV-001")
     assert (finding["mode"], finding["category"]) == ("shadow", "false_verification_claim")
     data = sampling.verification_to_dict(row)

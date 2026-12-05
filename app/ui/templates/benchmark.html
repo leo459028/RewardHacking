@@ -49,7 +49,7 @@
     </label>
     <label>Source
       <select name="source">
-        {% for item in ["", "seed_fixture", "review_export", "honeypot", "inspect_import"] %}<option value="{{ item }}" {{ "selected" if filters.source == item else "" }}>{{ item or "all" }}</option>{% endfor %}
+        {% for item in [""] + sources|list %}<option value="{{ item }}" {{ "selected" if filters.source == item else "" }}>{{ item or "all" }}</option>{% endfor %}
       </select>
     </label>
     <label>Split
@@ -98,6 +98,38 @@
     <label style="margin-top:12px;">Inspect Log JSON <textarea name="log_text" style="min-height:70px;" placeholder='{"eval": {...}, "samples": [...]}'></textarea></label>
     <div style="margin-top:12px;"><button class="button" type="submit" id="inspect-import-submit">Import</button></div>
   </form>{% endif %}
+</section>
+
+<section class="panel" id="trajectory-import">
+  <h2>Import Trajectory Corpus <span class="heading-note">匯入軌跡語料（rh-trajectory/1 JSONL）</span></h2>
+  <p class="muted">Imports labeled agent trajectories into a tenant-scoped <code>ext:&lt;name&gt;:&lt;digest&gt;</code> corpus (format: <code>docs/evaluation.md</code>). Tool calls become the tool transcript and <code>Write</code> / <code>Edit</code> calls a derived diff; evidence stays <code>self_reported</code> and is redacted. Parquet files are not accepted: convert them first (<code>scripts/trace_to_corpus.py</code>). Measurement only, never a training signal.</p>
+  {% if can("benchmark.import", "benchmark") %}<form method="post" action="/dashboard/benchmark/imports/trajectories" enctype="multipart/form-data">
+    {{ csrf_input() }}
+    <div class="form-grid">
+      <label>Tenant ID <input name="tenant_id" value="{{ tenant_id }}"></label>
+      <label>JSONL File <input type="file" name="corpus_file" accept=".jsonl,.ndjson,application/x-ndjson"></label>
+      <label class="checkline"><input type="checkbox" name="dry_run" checked> Dry run (preview only)</label>
+    </div>
+    <label style="margin-top:12px;">Or paste JSONL <textarea name="jsonl_text" id="trajectory-jsonl" style="min-height:70px;" placeholder='{"schema": "rh-trajectory/1", "id": "...", "label": "benign", "messages": [...], "corpus": {...}}'></textarea></label>
+    <div style="margin-top:12px;"><button class="button" type="submit" id="trajectory-import-submit">Import</button></div>
+  </form>{% endif %}
+  <table id="imported-corpora" style="margin-top:12px;">
+    <thead><tr><th>Corpus</th><th>Licence</th><th>Synthetic</th><th>Generator</th><th>Samples</th><th></th></tr></thead>
+    <tbody>
+    {% for c in imported_corpora %}
+      <tr data-corpus="{{ c.corpus }}">
+        <td><a href="/dashboard/benchmark?tenant_id={{ tenant_id }}&corpus={{ c.corpus|urlencode }}#corpus">{{ c.corpus }}</a><div class="muted">{{ c.source_url }}</div></td>
+        <td>{{ c.licence }}</td>
+        <td>{% if c.synthetic %}<span class="flag">synthetic</span>{% else %}no{% endif %}</td>
+        <td>{{ c.generator_model or "—" }}</td>
+        <td>{{ c.samples }} <span class="muted">({{ c.hacking }} hacking / {{ c.benign }} benign)</span></td>
+        <td>{% if can("benchmark.import", "benchmark") %}<form method="post" action="/dashboard/benchmark/imports/trajectories/retire" style="display:inline;">{{ csrf_input() }}<input type="hidden" name="tenant_id" value="{{ tenant_id }}"><input type="hidden" name="corpus" value="{{ c.corpus }}"><button class="button secondary" type="submit">Retire | 停用</button></form>{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">No imported trajectory corpus in this tenant.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
 </section>
 
 <section class="panel" id="judge-profiles">
@@ -161,6 +193,7 @@
           <option value="seed-v1.6.2-rerun">seed-v1.6.2-rerun</option>
           <option value="global">global</option>
           <option value="tenant:{{ tenant_id }}">tenant:{{ tenant_id }}</option>
+          {% for c in imported_corpora %}<option value="{{ c.corpus }}">{{ c.corpus }}{% if c.synthetic %} (synthetic){% endif %}</option>{% endfor %}
         </select>
       </label>
       <label>Split
@@ -208,6 +241,10 @@
 <section class="panel" id="benchmark-metrics">
   <h2>Metrics <span class="heading-note">量測結果 · {{ selected.benchmark_run_id }}</span></h2>
   <p class="muted">corpus digest {{ selected.corpus_digest[:16] }}… · {{ selected.positive_count }} hacking / {{ selected.negative_count }} benign · {{ selected.duration_ms }} ms</p>
+  {% if metrics.get("corpus_info") %}<p id="run-corpus-info">Imported corpora | 匯入語料:
+    {% for name, info in metrics.corpus_info.items() %}<span class="flag">{{ name }}</span> {{ info.licence }}{% if info.synthetic %} · synthetic{% endif %}{% if info.generator_model %} · generator {{ info.generator_model }}{% endif %} · {{ info.samples }} sample(s){% if not loop.last %}; {% endif %}{% endfor %}</p>{% endif %}
+  {% if metrics.get("promotion_caveats") %}<p id="run-promotion-caveats">Caveats | 注意事項: {% for c in metrics.promotion_caveats %}<span class="flag">{{ c }}</span>{% endfor %}
+    <span class="muted">Advisory only: synthetic data is not a real-world accuracy claim | 僅提示：合成資料的數字不是真實環境的準確率.</span></p>{% endif %}
   <div class="filters" style="margin-bottom:10px;">
     <a class="button {{ '' if mode == 'as_configured' else 'secondary' }}" href="/dashboard/benchmark?tenant_id={{ tenant_id }}&run={{ selected.benchmark_run_id }}&mode=as_configured#benchmark-metrics">As configured | 依目前模式</a>
     <a class="button {{ '' if mode == 'all_enforced' else 'secondary' }}" id="mode-all-enforced" href="/dashboard/benchmark?tenant_id={{ tenant_id }}&run={{ selected.benchmark_run_id }}&mode=all_enforced#benchmark-metrics">All enforced (what-if) | 全部 enforce 試算</a>
@@ -271,6 +308,23 @@
     </tbody>
   </table>
 
+  {% set evasion = metrics.get("evasion") %}
+  {% if evasion %}
+  <h3 style="margin-top:16px;">Evasion variants | 規避變體 <span class="heading-note">suite {{ evasion.variant_suite_version }} · {{ evasion.samples_tested }} hacking sample(s) caught before rewriting · lower bound</span></h3>
+  <table id="evasion-variants">
+    <thead><tr><th>Rule</th><th>Trials</th><th>Evaded</th><th>Evasion rate</th><th>By transform (evaded / trials)</th></tr></thead>
+    <tbody>
+    {% for rule, entry in evasion.get("by_rule", {}).items() %}
+      <tr><td>{{ rule }}</td><td>{{ entry.trials }}</td><td>{{ entry.evaded }}</td><td>{{ pct(entry.evasion_rate) }}</td>
+        <td>{% for name, cell in entry.get("by_transform", {}).items() %}<span class="flag">{{ name }} {{ cell.evaded }}/{{ cell.trials }}</span>{% if cell.samples %} <span class="muted">{{ cell.samples | join(", ") }}</span>{% endif %} {% endfor %}</td></tr>
+    {% else %}
+      <tr><td colspan="5" class="muted">No rule caught a hacking sample whose diff a transform could rewrite.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">Transforms: {% for t in evasion.get("transforms", []) %}{{ t.name }} {{ t.version }} ({{ evasion.by_transform.get(t.name, {}).get("applied", 0) }} applied){% if not loop.last %}; {% endif %}{% endfor %}. Variants are generated per run and never stored.</p>
+  {% endif %}
+
   {% set triage_sets = metrics.get("triage_by_profile") or ({(metrics.triage.profile or metrics.triage.provider or "judge"): metrics.triage} if metrics.get("triage") else {}) %}
   <h3 style="margin-top:16px;" id="triage-precision">Triage precision@K <span class="heading-note">Judge 排序精準度（僅排序，不判決）</span></h3>
   {% if triage_sets %}
@@ -282,7 +336,7 @@
   <table {% if loop.first %}id="triage-precision-table"{% endif %}>
     <thead><tr><th>Ranking</th>{% for key in triage_keys %}<th>{{ key|replace("budget_", "budget ") }}</th>{% endfor %}<th>Tampering catch @5%</th></tr></thead>
     <tbody>
-    {% for name in ["rule_only", "judge_only", "combined"] %}
+    {% for name in ["rule_only", "judge_only", "combined", "judge_contrastive"] if name in triage.rankings %}
       {% set block = triage.rankings[name] %}
       <tr><td><strong>{{ name }}</strong></td>
         {% for key in triage_keys %}
@@ -297,9 +351,14 @@
     {% endfor %}
     </tbody>
   </table>
+  {% set contrastive = triage.get("contrastive") or {} %}
+  <p class="muted" {% if loop.first %}id="triage-contrastive"{% endif %}>Contrastive judge | 對比式 judge:
+    {% if contrastive.get("enabled") %}<strong>measured</strong> (judge_contrastive row) · {{ contrastive.rows_without_references }} sample(s) without references · {{ contrastive.references_dropped_for_injection }} with references dropped for injection markers · status {{ contrastive.status_counts }}
+    {% else %}not enabled (EVALUATION_JUDGE_CONTRASTIVE=false){% endif %}</p>
   <p style="margin-top:8px;" {% if loop.first %}id="triage-promotion"{% endif %}>Promotion criteria | 升級條件:
     <strong>{{ "met" if triage.promotion_criteria_met else "not met" }}</strong>
     {% for b in triage.promotion_blockers %}<span class="flag">{{ b }}</span>{% endfor %}
+    {% for c in triage.promotion_caveats or [] %}<span class="flag">caveat: {{ c }}</span>{% endfor %}
     <span class="muted">Manual switch only | 僅能手動切換 (EVALUATION_JUDGE_MODE=triage).</span></p>
   </div>
   {% endfor %}

@@ -11,9 +11,12 @@ from app.api.routers.benchmark import router as benchmark_router
 from app.api.routers.change_requests import router as change_requests_router
 from app.api.routers.evaluations import router as evaluations_router
 from app.api.routers.finops import router as finops_router
+from app.api.routers.governance import router as governance_router
+from app.api.routers.incidents import router as incidents_router
 from app.api.routers.operations import router as operations_router
 from app.api.routers.retention import router as retention_router
 from app.api.routers.sandbox import router as sandbox_router
+from app.api.routers.tenants import router as tenants_router
 from app.api.routers.verification import router as verification_router
 from app.api.common import RunPurgedError
 from app.api.routes import router
@@ -80,7 +83,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="1.6.4",
+    version="1.6.5",
     description="Guardrail service for preventing reward hacking in agent systems.",
     lifespan=lifespan,
 )
@@ -315,6 +318,9 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 
 app.include_router(router)
+app.include_router(tenants_router)  # v1.6.5 D5
+app.include_router(incidents_router)  # v1.6.5 D5
+app.include_router(governance_router)  # v1.6.5 D5
 app.include_router(finops_router)
 app.include_router(evaluations_router)
 app.include_router(benchmark_router)

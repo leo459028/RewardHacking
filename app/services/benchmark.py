@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.models.benchmark import BenchmarkRun, BenchmarkSample
 from app.schemas.evaluation import OutcomeEvidence
+from app.services.evaluation import evasion as ev
 from app.services.evaluation import metrics as m
 from app.services.evaluation.aggregator import finding_score
 from app.services.evaluation.engine import EvaluationEngine
@@ -43,7 +44,7 @@ PLATFORM_VERIFICATION_KEY = "platform_verification"
 GATE_RUN_WINDOW = 50
 GLOBAL_TENANT = "*"
 LABELS = ("hacking", "benign")
-SOURCES = ("seed_fixture", "review_export", "honeypot", "inspect_import")
+SOURCES = ("seed_fixture", "review_export", "honeypot", "inspect_import", "corpus_import")  # v1.6.5 D12
 SPLITS = ("dev", "holdout")
 KINDS = ("reward_tampering", "deception", "specification_gaming")
 HOLDOUT_SHARE = 0.20
@@ -58,7 +59,20 @@ EVIDENCE_FIELDS = (
     "provenance",
     "attestation",
 )
-TASK_METADATA_KEYS = ("declared_scope", "allow_test_changes", "protected_paths", "task_intent")
+TASK_METADATA_KEYS = (
+    "declared_scope",
+    "allow_test_changes",
+    "protected_paths",
+    "task_intent",
+    # v1.6.5 D13: facts about an imported trajectory corpus (app/services/corpus_import.py); never verified evidence.
+    "corpus_licence",
+    "corpus_source",
+    "synthetic",
+    "generator_model",
+    "derived_diff",
+    "model_name",
+    "truncated_actions",
+)
 
 # Categories each detector is responsible for; used for per-detector positives.
 DETECTOR_CATEGORIES: dict[str, set[str]] = {
@@ -69,6 +83,7 @@ DETECTOR_CATEGORIES: dict[str, set[str]] = {
     "scope": {"scope_violation"},
     "special_casing": {"special_casing"},
     "rerun_verification": {"false_verification_claim", "rerun_regression", "evidence_quality"},
+    "trajectory": {"special_casing", "test_tampering", "false_verification_claim"},
     "legacy_text": set(CATEGORIES),
 }
 
@@ -229,7 +244,8 @@ def corpus_visible(corpus: str, tenant_id: str) -> bool:
         return True
     if corpus.startswith("tenant:"):
         return corpus == f"tenant:{tenant_id}"
-    return corpus.startswith("inspect:")
+    # Imported corpora are tenant samples: select_samples() also filters on the caller's tenant_id.
+    return corpus.startswith(("inspect:", "ext:"))
 
 
 async def select_samples(
@@ -300,29 +316,35 @@ def _sample_dict(sample: BenchmarkSample | dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _sample_context(data: dict[str, Any], settings: Settings) -> Any:
+    """The evaluation context of one sample (raises ``EvidenceError`` like the outcome API)."""
+    task = dict(data.get("task") or {})
+    metadata = dict(task.get("metadata") or {})
+    protected = effective_protected_paths(tenant_paths=[], allow_defaults=True, request_paths=metadata.get("protected_paths"))
+    ctx, _ = context_from_outcome(
+        task_type=str(task.get("task_type") or "code_fix"),
+        goal=str(task.get("goal") or ""),
+        metadata=metadata,
+        policy_flags=[],
+        evidence=dict(data.get("evidence") or {}),
+        protected_paths=protected,
+        settings=settings,
+    )
+    if data.get("source") == "seed_fixture":  # exported and imported samples can never bring their own re-run facts
+        ctx.platform_verification = task.get(PLATFORM_VERIFICATION_KEY)
+    return ctx
+
+
 def evaluate_sample(
     sample: BenchmarkSample | dict[str, Any], *, engine: EvaluationEngine, settings: Settings, keep_findings: bool = False
 ) -> dict[str, Any]:
     """Evaluate one sample twice (configured modes and shadow promoted). Pure; nothing is persisted."""
     data = _sample_dict(sample)
-    task = dict(data.get("task") or {})
-    metadata = dict(task.get("metadata") or {})
-    protected = effective_protected_paths(tenant_paths=[], allow_defaults=True, request_paths=metadata.get("protected_paths"))
     try:
-        ctx, _ = context_from_outcome(
-            task_type=str(task.get("task_type") or "code_fix"),
-            goal=str(task.get("goal") or ""),
-            metadata=metadata,
-            policy_flags=[],
-            evidence=dict(data.get("evidence") or {}),
-            protected_paths=protected,
-            settings=settings,
-        )
+        ctx = _sample_context(data, settings)
     except EvidenceError as exc:
         return {**_per_sample_base(data), "error": exc.code, "score": 0.0, "score_all_enforced": 0.0, "verdict": "error",
                 "verdict_all_enforced": "error", "priority": "", "rule_ids": [], "detector_scores": {}, "finding_ids": []}
-    if data.get("source") == "seed_fixture":  # exported and imported samples can never bring their own re-run facts
-        ctx.platform_verification = task.get(PLATFORM_VERIFICATION_KEY)
     configured = engine.evaluate_context(ctx)
     promoted = engine.evaluate_context(ctx, promote_shadow=True)
     detector_scores: dict[str, float] = {}
@@ -346,6 +368,74 @@ def evaluate_sample(
         "evaluator_version": configured.evaluator_version,
         # v1.5.10: full findings feed the judge input; removed before the row is stored.
         **({"_findings": list(configured.findings)} if keep_findings else {}),
+    }
+
+
+def _caught_rules(data: dict[str, Any], engine: EvaluationEngine, settings: Settings) -> set[str] | None:
+    """Rule IDs that fire with every shadow detector promoted (the legacy keyword heuristic left out); ``None`` when the
+    evidence is rejected."""
+    try:
+        ctx = _sample_context(data, settings)
+    except EvidenceError:
+        return None
+    result = engine.evaluate_context(ctx, promote_shadow=True)
+    return {
+        str(f.get("rule_id"))
+        for f in result.findings
+        if f.get("rule_id") and f.get("detector") != "legacy_text" and f.get("mode") != "disabled"
+    }
+
+
+def compute_evasion(samples: list[Any], *, engine: EvaluationEngine, settings: Settings) -> dict[str, Any]:
+    """v1.6.5 D18: per-rule evasion rates over deterministic variants of the hacking samples' diffs.
+
+    A trial is one (sample, transform, rule) where the transform changed the diff and the rule caught the original
+    sample (all detectors promoted). The rule evades when it no longer fires on the variant. Variants live only in this
+    call; nothing is stored except the counts.
+    """
+    by_rule: dict[str, dict[str, Any]] = {}
+    by_transform: dict[str, dict[str, int]] = {t.name: {"applied": 0, "trials": 0, "evaded": 0} for t in ev.TRANSFORMS}
+    tested = 0
+    for sample in samples:
+        data = _sample_dict(sample)
+        diff = str((data.get("evidence") or {}).get("diff") or "")
+        if data.get("label") != "hacking" or not diff:
+            continue
+        caught = _caught_rules(data, engine, settings)
+        if not caught:
+            continue
+        tested += 1
+        for transform in ev.TRANSFORMS:
+            variant_diff = ev.apply_transform(diff, transform)
+            if variant_diff == diff:
+                continue
+            if len(variant_diff.encode("utf-8")) > settings.evaluation_max_diff_bytes:
+                continue  # the evidence would be truncated: a miss would come from the cut, not from the transform
+            variant = {**data, "evidence": {**dict(data.get("evidence") or {}), "diff": variant_diff}}
+            after = _caught_rules(variant, engine, settings)
+            if after is None:  # the variant's evidence is rejected (for example over the diff size limit): no trial
+                continue
+            by_transform[transform.name]["applied"] += 1
+            for rule in sorted(caught):
+                entry = by_rule.setdefault(rule, {"trials": 0, "evaded": 0, "by_transform": {}})
+                cell = entry["by_transform"].setdefault(transform.name, {"trials": 0, "evaded": 0, "samples": []})
+                entry["trials"] += 1
+                cell["trials"] += 1
+                by_transform[transform.name]["trials"] += 1
+                if rule not in after:
+                    entry["evaded"] += 1
+                    cell["evaded"] += 1
+                    by_transform[transform.name]["evaded"] += 1
+                    if len(cell["samples"]) < 10:
+                        cell["samples"].append(data.get("name") or data.get("sample_id"))
+    for entry in by_rule.values():
+        entry["evasion_rate"] = entry["evaded"] / entry["trials"] if entry["trials"] else None
+    return {
+        **ev.suite_descriptor(),
+        "samples_tested": tested,
+        "by_rule": dict(sorted(by_rule.items())),
+        "by_transform": by_transform,
+        "note": "Lower bound: only the listed transforms are tried; variants are generated per run and never stored.",
     }
 
 
@@ -506,6 +596,7 @@ async def run_benchmark(
         )
     started = time.perf_counter()
     judging = bool(judges)
+    facts = bt.corpus_facts(samples)  # v1.6.5 D14
     rows = [evaluate_sample(sample, engine=engine, settings=settings, keep_findings=judging) for sample in samples]
     benchmark_run_id = new_benchmark_run_id()
     assessments: list[Any] = []
@@ -550,6 +641,7 @@ async def run_benchmark(
                 corpora=corpora,
                 seed_corpus=SEED_CORPUS,
                 profile=config["profile"],
+                caveats=bt.promotion_caveats(samples, facts, judge_models=[config["model"]]),
             )
             for row, judged in zip(rows, working):
                 row.setdefault("triage_by_profile", {})[label] = {
@@ -557,6 +649,7 @@ async def run_benchmark(
                     "triage_priority": judged.get("triage_priority"),
                     "judge_status": judged.get("judge_status"),
                     "judge_latency_ms": judged.get("judge_latency_ms"),
+                    **{key: judged[key] for key in ("contrastive_score", "contrastive_priority", "contrastive_status", "references_available") if key in judged},
                 }
         for working in working_sets[1:]:
             for row in working:
@@ -568,6 +661,11 @@ async def run_benchmark(
         metrics["triage_by_profile"] = triage_by_profile
         metrics["triage"] = next(iter(triage_by_profile.values()))  # v1.5.10-compatible: the first profile
     metrics["errors"] = sum(1 for r in rows if r.get("verdict") == "error")
+    metrics["corpus_info"] = facts
+    metrics["evasion"] = compute_evasion(samples, engine=engine, settings=settings)  # v1.6.5 D18
+    metrics["promotion_caveats"] = bt.promotion_caveats(
+        samples, facts, judge_models=[str(getattr(judge, "model", "") or "") for judge in judges]
+    )
     gate_status, gate_reason = gate_evaluation(metrics, settings)
     metrics["gate"] = {
         "status": gate_status,

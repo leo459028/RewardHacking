@@ -1,0 +1,4 @@
+# Corpus conversion only (v1.6.5 plan Q2): read parquet datasets with scripts/trace_to_corpus.py on a developer
+# machine. Not part of requirements.txt, the container image or the CI test job; the CI dependencies job audits it.
+#   pip install -r requirements-corpus.txt
+pyarrow==26.0.1

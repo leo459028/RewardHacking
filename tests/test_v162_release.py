@@ -36,7 +36,7 @@ def test_release_version_stays_in_the_v16_series():
     from app.services.finops import FINOPS_CALCULATION_VERSION
 
     assert app.version.startswith("1.6.") and FINOPS_CALCULATION_VERSION == f"v{app.version}"
-    assert ENGINE_VERSION == "v1.6.2"
+    assert ENGINE_VERSION == "v1.6.5"
 
 
 def test_browser_suite_covers_the_v162_scenarios():

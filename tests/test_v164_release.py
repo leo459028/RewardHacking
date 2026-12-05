@@ -1,5 +1,5 @@
-"""v1.6.4 P4: release anchors, the release documents, the Known Boundaries Revisit lines and the Alembic head
-(no browser is started)."""
+"""v1.6.4 P4 (series checks since v1.6.5): release anchors, the release documents, the Known Boundaries Revisit lines
+and the Alembic head (no browser is started)."""
 
 from __future__ import annotations
 
@@ -25,17 +25,13 @@ def _known_boundaries() -> str:
     return _read("docs/security.md").split("## Known Boundaries & Limitations", 1)[1].split("\n## ", 1)[0]
 
 
-def test_v164_release_version_anchors():
+def test_release_version_stays_in_the_v16_series():
+    """Exact anchors live in the latest release test (v1.6.5)."""
     from app.services.finops import FINOPS_CALCULATION_VERSION
 
-    assert app.version == "1.6.4" and FINOPS_CALCULATION_VERSION == "v1.6.4"
-    assert ENGINE_VERSION == "v1.6.2"  # no detector change in this release
-    assert 'version = "1.6.4"' in _read("pyproject.toml")
-    assert "(v1.6.4)" in _read("scripts/security_check.py")
-    assert 'value="v1.6.4"' in _read("app/ui/templates/operations.html")
-    assert 'release_version", "v1.6.4"' in _read("app/ui/routers/operations.py")
-    assert 'assert release_ver == "v1.6.4"' in BROWSER
-    assert "rewardhacking:v1.6.4" in _read("deploy/docker-compose.release.example.yml")
+    assert app.version.startswith("1.6.") and FINOPS_CALCULATION_VERSION == f"v{app.version}"
+    assert ENGINE_VERSION.startswith("v1.6.")
+    assert f"rewardhacking:v{app.version}" in _read("deploy/docker-compose.release.example.yml")
 
 
 def test_alembic_head_is_the_finops_alignment_and_the_documents_say_so():
@@ -43,29 +39,19 @@ def test_alembic_head_is_the_finops_alignment_and_the_documents_say_so():
     config.set_main_option("script_location", str(ROOT / "migrations"))
     assert ScriptDirectory.from_config(config).get_current_head() == HEAD
     assert f"Current Alembic head: `{HEAD}`" in _read("AGENTS.md")
-    current = _read("README.md").split("### Release History", 1)[0]
-    assert f"Alembic head `{HEAD}`" in current
+    assert f"Alembic head `{HEAD}`" in _read("README.md")
     assert f"Alembic head `{HEAD}`" in _read("docs/OVERVIEW.md").split("- **`v1.6.3` (Historical)**", 1)[0]
 
 
-def test_release_documents_name_this_release_as_current():
+def test_release_documents_keep_v164_in_the_history():
     readme = _read("README.md")
-    assert "## Current Release: `v1.6.4`" in readme and "- **`v1.6.3` (Historical)**" in readme
+    assert "- **`v1.6.4` (Historical)**" in readme and "- **`v1.6.3` (Historical)**" in readme
     assert "In development on the" not in readme  # the development note is replaced by the release notes
-    current = readme.split("### Release History", 1)[0]
-    for note in ("ACCESS EXCLUSIVE", "`end_user` keys now get `403", "`approver`", "`DASHBOARD_CSRF_SECRET`",
-                 "`admin` / `admin` included", "checks the tenant before writing", "`key:<id>`"):
-        assert note in current, note  # plan D29: the upgrade notes
-    overview = _read("docs/OVERVIEW.md")
-    assert "> **Current Version**: `v1.6.4`" in overview and "> **Previous Version**: `v1.6.3`" in overview
+    assert "ACCESS EXCLUSIVE" in readme.split("- **`v1.6.3` (Historical)**", 1)[0]  # the v1.6.4 lock warning stays
+    assert "- **`v1.6.4` (Historical)**" in _read("docs/OVERVIEW.md")
     roadmap = _read("docs/roadmap.md")
-    assert "> **Roadmap Baseline**: `v1.6.4`" in roadmap
-    assert re.search(r"^\| `v1\.6\.4` \| \*\*Current\*\* \|", roadmap, re.M)
-    assert re.search(r"^\| `v1\.6\.5` \| \*\*Next\*\* \|", roadmap, re.M)
+    assert re.search(r"^\| `v1\.6\.4` \| Completed \|", roadmap, re.M)
     assert re.search(r"^\| `v1\.6\.3` \| Completed \|", roadmap, re.M)
-    assert "only the next release (`v1.6.5`) has a fixed number" in roadmap
-    for document in ("docs/manual_test.md", "docs/testing_guide.md"):
-        assert "> **Testing Baseline**: `v1.6.4`" in _read(document), document
 
 
 def test_authentication_and_integrity_boundaries_carry_a_revisit_condition():

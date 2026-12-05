@@ -12,6 +12,10 @@ Commands:
         Lists keys with their creator (``app.services.api_key_provenance``), active keys only unless
         ``--include-revoked``. ``list --created-by env`` gives the same keys as the ``env_created_api_keys``
         operations check.
+    audit-scope
+        Read-only (v1.6.5 D8): active database keys with a platform role (``admin``, ``super_admin``; they act on
+        every tenant until v1.6.6), ``API_KEYS`` entries with role ``admin`` or no role (position, tenant and role
+        only, never the value), and governance events a database key wrote for another tenant. Writes nothing.
 
 Output is one JSON object per line. Exit codes: 0 success, 2 refused (the JSON carries the error code).
 
@@ -103,10 +107,21 @@ async def create_api_key(session: AsyncSession, *, tenant_id: str, role: str, na
     return key, plaintext_key
 
 
-async def run_command(args: argparse.Namespace, session_factory: async_sessionmaker[AsyncSession]) -> tuple[int, dict[str, Any]]:
+async def run_command(
+    args: argparse.Namespace,
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings | None = None,
+) -> tuple[int, dict[str, Any]]:
     command = args.command
     async with session_factory() as session:
         try:
+            if command == "audit-scope":
+                settings = settings or get_settings()
+                report = await api_key_provenance.audit_scope(
+                    session, env_api_keys=settings.api_keys or "", env_api_keys_allowed=settings.env_api_keys_allowed
+                )
+                await session.rollback()  # read-only: never leave anything to commit
+                return 0, {"action": "audit-scope", **report}
             if command == "create":
                 key, plaintext_key = await create_api_key(session, tenant_id=args.tenant, role=args.role, name=args.name)
                 creators = await api_key_provenance.creators_for_keys(session, [key])
@@ -141,6 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("--tenant", default=None)
     listing.add_argument("--created-by", default=None, choices=api_key_provenance.CREATOR_KINDS)
     listing.add_argument("--include-revoked", action="store_true")
+    sub.add_parser("audit-scope", allow_abbrev=False, help="read-only: list keys that act on every tenant (v1.6.5 D8)")
     return parser
 
 
@@ -155,12 +171,12 @@ def main(
 
     async def _run() -> tuple[int, dict[str, Any]]:
         if session_factory is not None:
-            return await run_command(args, session_factory)
+            return await run_command(args, session_factory, settings)
         from app.infra import postgres
 
         postgres.init_engine(settings)
         try:
-            return await run_command(args, postgres.SessionLocal)
+            return await run_command(args, postgres.SessionLocal, settings)
         finally:
             await postgres.close_engine()
 

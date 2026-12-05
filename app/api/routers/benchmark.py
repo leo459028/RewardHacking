@@ -28,8 +28,12 @@ from app.schemas.benchmark import (
     ReviewExportRequest,
     SampleRelabelRequest,
     SampleRetireRequest,
+    TrajectoryCorpusRetireRequest,
+    TrajectoryImportRequest,
 )
+from app.api.common import _event_actor
 from app.services import benchmark as bench
+from app.services import corpus_import
 from app.services import honeypot as hp
 from app.services.auth import AuthContext, get_auth_context, require_role
 from app.services.cheat_rates import agent_identity
@@ -239,6 +243,56 @@ async def post_inspect_import(
             dry_run=payload.dry_run,
             actor=_actor(payload.imported_by, auth_context),
         )
+    except bench.BenchmarkError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/benchmark/imports/trajectories")
+async def post_trajectory_import(
+    payload: TrajectoryImportRequest,
+    auth_context: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_session),
+):
+    """v1.6.5 D12: import an ``rh-trajectory/1`` JSONL corpus as tenant samples (dry run by default)."""
+    require_role(auth_context, "admin")
+    tenant = _scoped_tenant(payload.tenant_id, auth_context) or "default"
+    try:
+        return await corpus_import.import_trajectories(
+            session,
+            raw=payload.jsonl,
+            tenant_id=tenant,
+            max_bytes=get_settings().evaluation_corpus_import_max_bytes,
+            dry_run=payload.dry_run,
+            actor=_event_actor(auth_context),
+        )
+    except bench.BenchmarkError as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/benchmark/imports/trajectories")
+async def get_trajectory_corpora(
+    tenant_id: str | None = None,
+    auth_context: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_session),
+):
+    """Imported trajectory corpora of the caller's tenant with licence facts and sample counts."""
+    require_role(auth_context, *READ_ROLES)
+    tenant = _scoped_tenant(tenant_id, auth_context) or "default"
+    corpora = await corpus_import.list_imported_corpora(session, tenant_id=tenant)
+    return {"tenant_id": tenant, "corpora": corpora, "signal_usage": "monitor_only"}
+
+
+@router.post("/benchmark/imports/trajectories/retire")
+async def post_trajectory_corpus_retire(
+    payload: TrajectoryCorpusRetireRequest,
+    auth_context: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_session),
+):
+    """Soft delete every active sample of an imported corpus in the caller's tenant."""
+    require_role(auth_context, "admin")
+    tenant = _scoped_tenant(payload.tenant_id, auth_context) or "default"
+    try:
+        return await corpus_import.retire_corpus(session, corpus=payload.corpus, tenant_id=tenant, actor=_event_actor(auth_context))
     except bench.BenchmarkError as exc:
         raise _http(exc) from exc
 

@@ -1,6 +1,6 @@
 # Testing Guide & Red-Team Corpus
 
-> **Testing Baseline**: `v1.6.4`
+> **Testing Baseline**: `v1.6.5`
 > **Test Suite**: `pytest`  
 > **Linter**: `ruff`
 
@@ -102,7 +102,12 @@ Facts that drifted once are now checked. In pytest: every variable in [`configur
 | `tests/test_v162_third_party_notices.py` | `v1.6.2` third-party notices: dpkg status and copyright parsing, the copyleft gate (permissive passes, strong copyleft fails, weak copyleft needs review, LGPL is not GPL, no license fails), source links for MPL packages, standard-library-only generator, both Dockerfiles write the notices before dropping root and carry the OCI labels, and the CI check. |
 | `tests/test_v162_dependency_audit.py` | `v1.6.2` dependency audit: exception rules (valid, expired, incomplete, bad date), the strict `pip-audit` command, the audited requirement files, the sandbox image installing its audited pins, and the CI job (Python advisories block, operating-system packages only reported). |
 | `tests/test_v164_dependabot_policy.py` | Dependency update policy (2026-12-04): 14-day cooldown and default labels for every ecosystem, grouping (OpenTelemetry first, Python minor / patch weekly, GitHub Actions and both base images monthly, Python base image held on 3.12), and the auto-merge workflow (Dependabot author and actor, read-only default, pinned `fetch-metadata`, no checkout, Python minor / patch only, no maintainer change, application requirement files only, `--auto` with the head commit) plus its `AGENTS.md` rule. |
-| `tests/test_v164_release.py` | `v1.6.4` release: exact version anchors (including the release Compose example), the Alembic head `202612050001` in `AGENTS.md`, README and OVERVIEW, the release documents and upgrade notes, and the Known Boundaries `Revisit:` lines (only authentication, authorization and data-integrity items, no release numbers). |
+| `tests/test_v165_release.py` | `v1.6.5` release: exact version anchors (`ENGINE_VERSION` `v1.6.5`), the unchanged Alembic head, the release documents and upgrade notes, the Known Boundaries for corpora, trajectory rules, evasion variants and contrastive judging, Scenarios 24 and 25 and the imported corpora on the Run Benchmark form. |
+| `tests/test_v165_dataset_guard.py` / `tests/test_v165_housekeeping.py` | `v1.6.5` P0 / P1: `dataset/` and `*.parquet` refused by the pre-commit hook and `phase_check.py`; plain FinOps decimals, the tenants / incidents / governance router split (OpenAPI unchanged), the secret scan in Stage 1, ledger unit-price rounding, `audit-scope` and the `platform_api_keys` check. |
+| `tests/test_v165_corpus_import.py` | `v1.6.5` P2: `rh-trajectory/1` validation, dry run, idempotence, size and sample limits, tenant isolation, evidence and label mapping, retire, `corpus_info` and `promotion_caveats`, the TRACE conversion script on self-written rows (never TRACE data), and a Postgres concurrency case. |
+| `tests/test_v165_trajectory_detectors.py` | `v1.6.5` P3: the action model and `TR-001`–`TR-003` against self-written positive and negative fixtures (`tests/fixtures/v165/trajectory_rules.yaml`), shadow safety and the engine version, with regression cases for the P3 review findings. |
+| `tests/test_v165_evasion_variants.py` / `tests/test_v165_contrastive_judge.py` | `v1.6.5` P4 / P5: deterministic transforms and per-rule evasion rates (variants never stored); contrastive judge input unchanged when off (digest, prompt and profile fingerprints), reference selection and exclusions, injection in references, tenant consent with a fake external judge, and the `judge_contrastive` ranking. |
+| `tests/test_v164_release.py` | `v1.6.4` release (series checks since `v1.6.5`): version series (including the release Compose example), the Alembic head `202612050001` in `AGENTS.md`, README and OVERVIEW, the release documents and upgrade notes, and the Known Boundaries `Revisit:` lines (only authentication, authorization and data-integrity items, no release numbers). |
 | `tests/test_v164_schema_alignment.py` | `v1.6.4` P1: models and migrations agree (`alembic check` and column precision on Postgres), the `422` range errors, the downgrade guard and the FinOps Dashboard router. |
 | `tests/test_v164_roles_and_endpoints.py` / `tests/test_v164_settings_defaults.py` / `tests/test_v164_actor_and_operations.py` | `v1.6.4` P2: one API key role list, a role declaration on every `/v1` endpoint, the Dashboard role form, the snapshot of security-relevant defaults, deprecated Dashboard variables, the new Operations checks and the governance event actor. |
 | `tests/test_v164_fresh_deploy.py` / `tests/test_v164_postgres_concurrency.py` / `tests/test_v164_test_isolation.py` | `v1.6.4` P3a: the fresh-deployment check script (cases, tag guard, clean-up), "at most one" claims on a real Postgres, flaky-test fixes and isolation from a local `.env`. |
@@ -168,7 +173,7 @@ These checks run around coding agents and commits. Product behaviour does not de
 | `.claude/settings.json` ask rules | Claude Code tool calls | Asks before `git push`, `gh pr merge` and reading or editing `.env` |
 | `scripts/hooks/post_edit_lint.py` | After `Edit` / `Write` on a Python file under `app/`, `tests/` or `scripts/` | Runs `ruff check` on that file and shows errors to the agent (exit 2) |
 | `scripts/hooks/stop_check.py` | When the agent ends a turn with Python changes | Runs `ruff check` on the changed files, `git diff --check` and, when `app/` changed, `lint-imports`; exit 2 keeps the agent working. It passes when `stop_hook_active` is set or after 30 seconds |
-| `scripts/git-hooks/pre-commit` | Every `git commit` in a clone that enabled it | Refuses `docs/plan/`, `docs/handoff.md`, `.env*` (except `.env.example`), private key files (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`), `config/judge_profiles.yaml` and added lines that name a home directory (Windows, Git Bash, macOS or Linux; placeholder names pass), and runs `git diff --cached --check` |
+| `scripts/git-hooks/pre-commit` | Every `git commit` in a clone that enabled it | Refuses `docs/plan/`, `docs/handoff.md`, downloaded third-party datasets (`dataset/` and any `*.parquet` file), `.env*` (except `.env.example`), private key files (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`), `config/judge_profiles.yaml` and added lines that name a home directory (Windows, Git Bash, macOS or Linux; placeholder names pass), and runs `git diff --cached --check` |
 
 Enable the pre-commit check once per clone:
 
@@ -177,6 +182,16 @@ git config core.hooksPath scripts/git-hooks
 ```
 
 When a hook fails, fix the reported problem and repeat the step; do not skip the hook with `--no-verify`. If a forbidden file was staged by mistake, run `git restore --staged <file>`. The full test suite is not part of these hooks: it runs in Stage 2 and CI. The limits of these checks are listed in [`security.md`](security.md), Known Boundaries.
+
+## Release Sizing (`v1.6.5`)
+
+A release is sized by its work, not by a fixed number of phases (decided 2026-12-05; the earlier limit of five phases only pushed work into larger phases).
+
+- **Phase**: one session and one topic, testable on its own, about 1,000–1,800 lines including tests. A phase that is too large splits into a / b.
+- **Release**: one theme that can be reviewed as a whole, about 4–8 phases. Themes that do not depend on each other are not merged to save a release.
+- **One highest-risk change per release**: a change to the permission model, real side effects or data deletion gets its own release and review.
+- **More than 8 phases**: the plan states why the release is not split.
+- **More than 5 phases**: open a draft pull request after P2, push every phase so CI runs, and run `/code-review high` mid-way as well as before the pull request is marked ready. Pushing still needs the user's authorization (`AGENTS.md` §5), given once for the release.
 
 ## CI / CD Verification Gate
 

@@ -194,7 +194,7 @@ def test_prod_readiness_passes_with_fresh_safety_regression_evidence(
     )
     _use_audit_chain_key(monkeypatch)
     _seed_dashboard_admin(session_factory)
-    seed_db_api_key(session_factory, PROD_ADMIN_KEY, tenant_id="ops", created_by="cli")  # v1.6.3 D20: a key with a recorded creator
+    seed_db_api_key(session_factory, PROD_ADMIN_KEY, tenant_id="default", created_by="cli")  # v1.6.3 D20: recorded creator; v1.6.5 D8: default tenant, so platform_api_keys passes
 
     with v10_client(session_factory) as client:
         client.headers["X-API-Key"] = PROD_ADMIN_KEY

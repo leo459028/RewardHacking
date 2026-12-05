@@ -1,7 +1,7 @@
 """Git pre-commit check, independent of any coding tool (v1.6.2 D51).
 
-Refuses a commit that stages local working files, environment files, private keys, the local judge profiles or a
-developer's home directory path, and runs ``git diff --cached --check``. Enable once per clone with ``git config core.hooksPath scripts/git-hooks``.
+Refuses a commit that stages local working files, downloaded third-party datasets, environment files, private keys,
+the local judge profiles or a developer's home directory path, and runs ``git diff --cached --check``. Enable once per clone with ``git config core.hooksPath scripts/git-hooks``.
 """
 
 from __future__ import annotations
@@ -10,10 +10,13 @@ import re
 import subprocess
 import sys
 
-FORBIDDEN_PREFIXES = ("docs/plan/",)
+# dataset/ holds third-party corpora (v1.6.5) whose licences do not allow redistribution under this repository's licence.
+FORBIDDEN_PREFIXES = ("docs/plan/", "dataset/")
 FORBIDDEN_FILES = ("docs/handoff.md", "config/judge_profiles.yaml")
 ALLOWED_ENV_FILES = (".env.example",)
 KEY_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
+# A dataset file copied out of dataset/ (for example into tests/fixtures) is refused as well.
+DATASET_SUFFIXES = (".parquet",)
 _ENV_RE = re.compile(r"(^|/)\.env(\.[^/]+)?$")
 _KEY_NAME_RE = re.compile(r"(^|/)id_rsa[^/]*$")
 # Windows, Git Bash, macOS and Linux home directories; placeholder names pass.
@@ -31,6 +34,7 @@ def is_forbidden(path: str) -> bool:
         path.startswith(FORBIDDEN_PREFIXES)
         or path in FORBIDDEN_FILES
         or path.lower().endswith(KEY_SUFFIXES)
+        or path.lower().endswith(DATASET_SUFFIXES)
         or _KEY_NAME_RE.search(path) is not None
         or _ENV_RE.search(path) is not None
     )

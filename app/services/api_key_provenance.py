@@ -186,3 +186,127 @@ async def active_unattributed_keys(
     """D20: active database keys whose creator is ``unknown``, sorted by ``key_id`` (Operations and Dashboard)."""
     rows = await list_keys_with_creators(session, tenant_id=tenant_id, created_by=CREATOR_UNKNOWN, active_only=True)
     return sorted(rows, key=lambda row: row[0].key_id)
+
+
+# --- v1.6.5 D8: platform-scope audit (read-only) -------------------------------------------------------------------
+# ``admin`` and ``super_admin`` keys act on every tenant (Gap 18; the role change is v1.6.6). Nothing here changes a
+# permission or writes a row: the CLI ``audit-scope`` and the Operations check ``platform_api_keys`` only list them.
+PLATFORM_ROLES: tuple[str, ...] = ("admin", "super_admin")
+DEFAULT_TENANT = "default"
+AUDIT_SCOPE_ROWS = 200
+
+
+async def active_platform_role_keys(session: AsyncSession) -> list[TenantApiKey]:
+    """Active database keys whose role acts on every tenant, sorted by ``(tenant_id, key_id)``."""
+    keys = (await session.scalars(select(TenantApiKey).where(TenantApiKey.role.in_(PLATFORM_ROLES)))).all()
+    return sorted((key for key in keys if is_active(key)), key=lambda key: (key.tenant_id, key.key_id))
+
+
+def env_platform_key_entries(raw: str) -> list[dict[str, Any]]:
+    """``API_KEYS`` entries with a platform role (``admin`` written out or the role omitted), never the key value.
+
+    Environment keys have no key id, so an entry is named by its 1-based position in ``API_KEYS``."""
+    entries: list[dict[str, Any]] = []
+    position = 0
+    for item in (raw or "").split(","):
+        if ":" not in item:
+            continue
+        parts = [part.strip() for part in item.split(":")]
+        if not parts[0] or len(parts) < 2 or not parts[1]:
+            continue
+        position += 1
+        role_written = len(parts) > 2 and bool(parts[2])
+        role = parts[2] if role_written else "admin"
+        if role in PLATFORM_ROLES:
+            entries.append({"entry": position, "tenant_id": parts[1], "role": role, "role_omitted": not role_written})
+    return entries
+
+
+async def cross_tenant_key_activity(session: AsyncSession) -> list[dict[str, Any]]:
+    """Governance events written by a database key for a tenant other than the key's own, grouped by key.
+
+    The actor key is ``details.actor_key_id`` (or ``user_id == "key:<id>"``); environment keys (``legacy``) have no
+    tenant of their own and are not listed."""
+    events = (
+        await session.scalars(
+            select(GovernanceEvent).where(GovernanceEvent.user_id.like("key:%")).order_by(GovernanceEvent.id)
+        )
+    ).all()
+    actor_ids: dict[int, str] = {}
+    for event in events:
+        details = event.details if isinstance(event.details, dict) else {}
+        actor = details.get("actor_key_id")
+        if not isinstance(actor, str) or not actor:
+            actor = (event.user_id or "")[len("key:"):]
+        if actor and actor != ENV_ACTOR_KEY_ID:
+            actor_ids[event.id] = actor
+    if not actor_ids:
+        return []
+    key_rows = (
+        await session.scalars(select(TenantApiKey).where(TenantApiKey.key_id.in_(sorted(set(actor_ids.values())))))
+    ).all()
+    key_tenant = {key.key_id: key for key in key_rows}
+    grouped: dict[str, dict[str, Any]] = {}
+    for event in events:
+        actor = actor_ids.get(event.id)
+        key = key_tenant.get(actor or "")
+        if key is None or key.tenant_id == event.tenant_id:
+            continue
+        row = grouped.setdefault(
+            key.key_id,
+            {
+                "actor_key_id": key.key_id,
+                "actor_tenant_id": key.tenant_id,
+                "actor_role": key.role,
+                "event_count": 0,
+                "event_tenant_ids": set(),
+                "event_types": set(),
+                "last_event_id": 0,
+            },
+        )
+        row["event_count"] += 1
+        row["event_tenant_ids"].add(event.tenant_id)
+        row["event_types"].add(event.event_type)
+        row["last_event_id"] = max(row["last_event_id"], event.id)
+    result = []
+    for key_id in sorted(grouped):
+        row = grouped[key_id]
+        row["event_tenant_ids"] = sorted(row["event_tenant_ids"])
+        row["event_types"] = sorted(row["event_types"])
+        result.append(row)
+    return result
+
+
+async def audit_scope(session: AsyncSession, *, env_api_keys: str, env_api_keys_allowed: bool) -> dict[str, Any]:
+    """The read-only ``audit-scope`` report (D8). Lists at most ``AUDIT_SCOPE_ROWS`` rows per section; counts are real."""
+    keys = await active_platform_role_keys(session)
+    env_entries = env_platform_key_entries(env_api_keys)
+    activity = await cross_tenant_key_activity(session)
+    return {
+        "platform_roles": list(PLATFORM_ROLES),
+        "database_keys": {
+            "count": len(keys),
+            "truncated": len(keys) > AUDIT_SCOPE_ROWS,
+            "keys": [
+                {
+                    "key_id": key.key_id,
+                    "tenant_id": key.tenant_id,
+                    "role": key.role,
+                    "name": key.name,
+                    "outside_default_tenant": key.tenant_id != DEFAULT_TENANT,
+                }
+                for key in keys[:AUDIT_SCOPE_ROWS]
+            ],
+        },
+        "environment_keys": {
+            "count": len(env_entries),
+            "accepted": env_api_keys_allowed,
+            "entries": env_entries[:AUDIT_SCOPE_ROWS],
+        },
+        "cross_tenant_activity": {
+            "count": len(activity),
+            "truncated": len(activity) > AUDIT_SCOPE_ROWS,
+            "keys": activity[:AUDIT_SCOPE_ROWS],
+        },
+        "notice": "Read-only: nothing was changed. admin keys act on every tenant until v1.6.6 (docs/security.md).",
+    }

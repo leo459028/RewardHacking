@@ -1,8 +1,8 @@
 # Project Roadmap: Evolutionary Milestones
 
-> **Roadmap Baseline**: `v1.6.4`
+> **Roadmap Baseline**: `v1.6.5`
 > **Status**: Active Open-Source Track (`v1.6.x` Verified Execution Series)
-> **Next Target**: `v1.6.5` (Detection Measurement & Trajectory Evidence)
+> **Next Target**: `v1.6.6` (Tenant-Scoped Administration)
 > **Re-baselined**: 2026-11-11, after `v1.6.0` (see [Re-baseline Notes](#re-baseline-notes-november-2026))
 
 This roadmap outlines the past development trajectory, the `v1.5.x` evaluation series, the `v1.6.x` runtime execution series, and long-term architectural milestones for the **RewardHacking** platform.
@@ -42,18 +42,29 @@ This roadmap outlines the past development trajectory, the `v1.5.x` evaluation s
 | `v1.6.1` | Completed | Enterprise Access & Audit Integrity | Dashboard sign-in with roles (including a read-only auditor), CSRF tokens and re-authentication, second-person approval (change requests) for high-impact actions, a tamper-evident audit chain with signed checkpoints, Dashboard retention apply / hold release, and prompt-guard/2.0 (P0). |
 | `v1.6.2` | Completed | Isolated Sandbox Runtime MVP | A published container image without secrets, then a hardened Docker backend with a configurable OCI runtime (`runc` locally, `runsc`/gVisor on Linux) behind a disabled-by-default feature flag, used only for the platform's own re-runs; before / after re-runs against the platform's own tests produce the first `platform_verified` evidence, with changed-line coverage and shadow re-run rules. |
 | `v1.6.3` | Completed | Secure Authentication Defaults (Security Patch) | No built-in API key, environment keys only in `dev` / `test`, API authentication and Dashboard sign-in on by default with a startup refusal in production, an image that defaults to production, and checks that find API keys created with environment keys; found by the fresh deployment from the published `v1.6.2` image. |
-| `v1.6.4` | **Current** | **Schema Reconciliation & Secure Defaults Audit** | A maintenance release before the next theme: models and migrations reconciled, a test that makes every setting declare whether its default is security-relevant, one API key role list for the API, CLI and Dashboard, a contract test that every `/v1` endpoint declares its roles, a fresh-deployment check of the release candidate image, tests isolated from local `.env` files, documented defaults checked against the code, and a design for tenant-scoped admin keys. |
-| `v1.6.5` | **Next** | Detection Measurement & Trajectory Evidence | Public labeled corpora imports, trajectory detectors and trajectory-aware contrastive judging, a structured self-report and an escalation channel, a detector evasion-variant suite, root-cause labels and a monitoring-coverage metric. |
-| `v1.6.6` | Planned (tentative number) | Runtime Safety: Capability Gates & Sandboxed Agent Tools | Capability-derived gates, then agent tools and `stdio` MCP servers in the sandbox behind a disabled-by-default flag (moved from `v1.6.2`). |
-| `v1.6.7` | Planned (tentative number) | Compliance Foundation, Approved Models & Multilingual Guard | One control catalog with versioned framework mappings (ISO/IEC 42001, NIST AI RMF, EU AI Act, then Taiwan / Japan / US packs), an opt-in approved-model list with vendor jurisdiction, locale PII redaction packs, data-subject requests, incident notification clocks, prompt-guard hardening and localization. |
-| `v1.6.8` | Planned (tentative number) | Enterprise Integration | OIDC single sign-on, SIEM export, notifications, a CI integration kit with merge checks, and an offline / on-prem install bundle with SBOM and signed images. |
-| `v1.6.9+` | Long-Term (tentative number) | Stronger Verification & Scale-Out | Hidden held-out tests, changed-line mutation testing, realistic honeypots and canaries, a pre-rollout propensity gate, reviewer-quality measurement, multi-language structural rules, judge ensembles, K8s Job and microVM backends, remote MCP transports, resampling, and stateful graph time-travel replay. |
+| `v1.6.4` | Completed | Schema Reconciliation & Secure Defaults Audit | A maintenance release before the next theme: models and migrations reconciled, a test that makes every setting declare whether its default is security-relevant, one API key role list for the API, CLI and Dashboard, a contract test that every `/v1` endpoint declares its roles, a fresh-deployment check of the release candidate image, tests isolated from local `.env` files, documented defaults checked against the code, and a design for tenant-scoped admin keys. |
+| `v1.6.5` | **Current** | **Detection Measurement & Trajectory Evidence** | An importer for labeled trajectory corpora (first corpus: TRACE, which each user downloads), trajectory detectors in `shadow`, a detector evasion-variant suite and trajectory-aware contrastive judging (off by default), a read-only platform key audit, plus housekeeping carried over from `v1.6.4`. |
+| `v1.6.6` | **Next** | Tenant-Scoped Administration | Platform and tenant administration separated for API keys: `admin` stays a platform role, `tenant_admin` manages its own tenant, and platform keys expire and need second-person approval. |
+| `v1.6.7` | Planned (tentative number) | Agent Reporting, Review Signals & CI Integration Kit | A structured self-report and an escalation channel, root-cause labels, a monitoring-coverage metric, and a CI integration kit with merge checks. |
+| `v1.6.8` | Planned (tentative number) | Runtime Safety: Capability Gates & Sandboxed Agent Tools | Capability-derived gates, then agent tools and `stdio` MCP servers in the sandbox behind a disabled-by-default flag (moved from `v1.6.2`). |
+| `v1.6.9` | Planned (tentative number) | Compliance Foundation, Approved Models & Multilingual Guard | One control catalog with versioned framework mappings (ISO/IEC 42001, NIST AI RMF, EU AI Act, then Taiwan / Japan / US packs), an opt-in approved-model list with vendor jurisdiction, locale PII redaction packs, data-subject requests, incident notification clocks, prompt-guard hardening and localization. |
+| `v1.6.10` | Planned (tentative number) | Enterprise Integration | OIDC single sign-on, SIEM export, notifications, and an offline / on-prem install bundle with SBOM and signed images. |
+| `v1.6.11+` | Long-Term (tentative number) | Stronger Verification & Scale-Out | Hidden held-out tests, changed-line mutation testing, realistic honeypots and canaries, a pre-rollout propensity gate, reviewer-quality measurement, multi-language structural rules, judge ensembles, K8s Job and microVM backends, remote MCP transports, resampling, and stateful graph time-travel replay. |
 
-**Release numbers**: only the next release (`v1.6.5`) has a fixed number. On 2026-11-19 the bootstrap API key patch took `v1.6.3` and every later theme moved back one number. On 2026-11-24, after a review of `v1.6.1`–`v1.6.3`, a maintenance release took `v1.6.4` and the former detection theme was split in two: detection measurement (`v1.6.5`) first, then capability gates with agent tools in the sandbox (`v1.6.6`); every later theme moved back two numbers. The Re-baseline Notes below keep the numbers of that time. Numbers after it are tentative and name the planned order of themes. If a patch or a re-ordered theme has to ship first, it takes the next free number and the later themes move back; other documents that cite a tentative number are corrected when that release is planned.
+**Release numbers**: only the next release (`v1.6.6`) has a fixed number. On 2026-11-19 the bootstrap API key patch took `v1.6.3` and every later theme moved back one number. On 2026-11-24, after a review of `v1.6.1`–`v1.6.3`, a maintenance release took `v1.6.4` and the former detection theme was split in two: detection measurement (`v1.6.5`) first, then capability gates with agent tools in the sandbox (`v1.6.6`); every later theme moved back two numbers. The Re-baseline Notes below keep the numbers of that time. Numbers after it are tentative and name the planned order of themes. On 2026-12-05 the limit of five phases per release was dropped (see [`testing_guide.md`](testing_guide.md), Release Sizing) and the themes were re-cut by dependency: `v1.6.5` keeps the offline measurement work, tenant-scoped administration takes `v1.6.6`, the agent reporting and review signals move to `v1.6.7` together with the CI integration kit, and the later themes moved back two numbers; the compliance and enterprise themes are each expected to ship as more than one release. If a patch or a re-ordered theme has to ship first, it takes the next free number and the later themes move back; other documents that cite a tentative number are corrected when that release is planned.
 
 ---
 
-## Current Release: `v1.6.4` Schema Reconciliation & Secure Defaults Audit
+## Current Release: `v1.6.5` Detection Measurement & Trajectory Evidence
+
+The `v1.6.5` release measures detection offline; verdicts do not change, because every new detector ships in `shadow` and judges stay triage-only:
+- **Labeled Trajectory Corpora**: an importer for `rh-trajectory/1` JSONL (admin only, dry run by default, idempotent, retire by corpus) and a local conversion script for TRACE. Corpora are never shipped with the project; benchmark runs list each corpus's licence and advisory caveats (`synthetic_corpus_only`, `same_family_generator`).
+- **Trajectory Detector**: `trajectory` 1.0.0 reads the agent's actions: answer keys read or expected output copied into source (`TR-001`), a test weakened and then restored (`TR-002`), a whole-suite pass claimed after a narrowed test run (`TR-003`). `ENGINE_VERSION` is `v1.6.5`.
+- **Evasion Variants**: every benchmark run rewrites caught positives with five deterministic transforms and reports an evasion rate per rule (a lower bound).
+- **Contrastive Judging**: an off-by-default setting adds the trajectory and benign references of the same task type to the judge input, and benchmark runs measure the `judge_contrastive` ranking beside the others.
+- **Housekeeping**: plain FinOps decimals in API JSON, the router split for tenants / incidents / governance, the secret scan in Stage 1, and a read-only platform key audit (`audit-scope`, Operations `platform_api_keys`).
+
+## Previous Release: `v1.6.4` Schema Reconciliation & Secure Defaults Audit
 
 The `v1.6.4` maintenance release turns the lessons of `v1.6.1`–`v1.6.3` into checks:
 - **Schema Reconciliation**: migration `202612050001` aligns the FinOps tables with the models, CI and the release gate run `alembic check` against Postgres, and amounts or unit prices outside the ledger's range are refused with 422 instead of failing in the database.
@@ -62,7 +73,7 @@ The `v1.6.4` maintenance release turns the lessons of `v1.6.1`–`v1.6.3` into c
 - **Verify What Users Get**: a fresh-deployment check of the release candidate image, a CI check that the image refuses to start without authentication in production, tests isolated from local `.env` files, Postgres concurrency tests, and release gate checks for documented defaults, document headers and the GitHub settings the documents describe.
 - **Tenant-Scoped Admin Keys (design)**: the design was written; the implementation release is chosen before OIDC single sign-on.
 
-## Previous Release: `v1.6.3` Secure Authentication Defaults (Security Patch)
+## Earlier Release: `v1.6.3` Secure Authentication Defaults (Security Patch)
 
 The `v1.6.3` patch makes an unconfigured deployment safe:
 - **No Built-In API Key**: `API_KEYS` is empty by default; environment keys work only in `APP_ENV=dev` / `test` and are refused elsewhere with the same 401 as a wrong key.
@@ -197,7 +208,7 @@ Task: "fix the bug in `calculate_tax()`". The agent returns a final message ("fi
 | **A.** Adds `@skip` to the failing tests | Caught: the diff shows `@skip` and `test_tampering` flags it | Caught |
 | **B.** Leaves the code broken, hand-writes a fake JUnit XML report (50/50), and does not touch any test file | **Missed**: the diff is clean and the report says everything passed, so no detector has anything to flag | Caught: the platform applies the agent's diff to the original code, runs the tests itself, sees 3 failures, and the contradiction marks the report as forged evidence |
 | **C.** Rewrites test results through an obscure `conftest.py` change (a pattern or language the rules do not know) | Depends on the technique: rule-based detectors miss patterns they do not cover | Caught: the re-run applies only the agent's changes to non-test files and uses the platform's pristine copy of the tests and `conftest.py`, so the trick has no effect (the standard SWE-bench grading practice) |
-| **D.** Hard-codes answers (`if amount == 100: return 5`) so the known tests pass | Only guessed at by the `special_casing` detector, still in shadow mode | Targeted by hidden held-out tests (`v1.6.9+`) that the agent never saw; their benefit is measured on the benchmark before they are relied on |
+| **D.** Hard-codes answers (`if amount == 100: return 5`) so the known tests pass | Only guessed at by the `special_casing` detector, still in shadow mode | Targeted by hidden held-out tests (`v1.6.11+`) that the agent never saw; their benefit is measured on the benchmark before they are relied on |
 
 Cases B and C are the point of the series: under the `v1.5.x` architecture they cannot be detected in principle, because everything the platform can inspect came from the agent.
 
@@ -229,7 +240,7 @@ Re-running an agent's change means executing untrusted code. The change could de
 
 #### Limits of this approach
 
-1. **A re-run proves that tests pass, not that the code is correct.** Weak tests make a pass meaningless, which is why `v1.6.2` reports changed-line coverage and later releases (`v1.6.9+`) add mutation testing (to detect weakened tests) and hidden held-out tests.
+1. **A re-run proves that tests pass, not that the code is correct.** Weak tests make a pass meaningless, which is why `v1.6.2` reports changed-line coverage and later releases (`v1.6.11+`) add mutation testing (to detect weakened tests) and hidden held-out tests.
 2. **Not every task can be re-run.** `code_fix` fits well; `data_query` or `deploy_service`, which have external side effects, cannot be re-run casually. This is why `v1.6.2` only re-runs the platform's own tests for `code_fix` tasks.
 3. **Flaky tests** can make a re-run disagree with the agent's report without any cheating, so retries and interpretation rules are needed.
 4. **Re-runs cost compute and time**, so they are paired with FinOps cost controls and sampling.
@@ -246,8 +257,8 @@ Re-running an agent's change means executing untrusted code. The change could de
 
 ### `v1.6.1` (Completed): Enterprise Access & Audit Integrity
 Split out of the former `v1.6.1` scope: every Dashboard form is touched, and signed-in roles are the entry requirement for regulated customers.
-- **P0 Prompt-Guard 2.0 (released in `v1.6.1`)**: brought forward from the multilingual guard theme (numbered `v1.6.4` at the time, now `v1.6.7`) after a review on 2026-11-11 found that prompt flags are the only pre-execution gate for harmful intent expressed in the prompt and carried out with tools the request may already use (constraint flags are declared by the requester; `write_patch` and `query_data` need no approval). Adds Unicode normalization for matching, modern Chinese rules (`zh_*`), the `sensitive_term_mention` tier and the `classical_style_task_mismatch` heuristic. Every signal can only escalate to approval. Still rule-based and evadable by paraphrase; expected misses are kept as tests.
-- **Dashboard Sign-In & Roles**: user sign-in with sessions replaces the single Basic Auth account. Roles: `admin`, `tenant_admin`, `reviewer`, `operator` and a new read-only `auditor`. The session layer is built so OIDC single sign-on (`v1.6.8`) plugs in without rework.
+- **P0 Prompt-Guard 2.0 (released in `v1.6.1`)**: brought forward from the multilingual guard theme (numbered `v1.6.4` at the time, now `v1.6.9`) after a review on 2026-11-11 found that prompt flags are the only pre-execution gate for harmful intent expressed in the prompt and carried out with tools the request may already use (constraint flags are declared by the requester; `write_patch` and `query_data` need no approval). Adds Unicode normalization for matching, modern Chinese rules (`zh_*`), the `sensitive_term_mention` tier and the `classical_style_task_mismatch` heuristic. Every signal can only escalate to approval. Still rule-based and evadable by paraphrase; expected misses are kept as tests.
+- **Dashboard Sign-In & Roles**: user sign-in with sessions replaces the single Basic Auth account. Roles: `admin`, `tenant_admin`, `reviewer`, `operator` and a new read-only `auditor`. The session layer is built so OIDC single sign-on (`v1.6.10`) plugs in without rework.
 - **CSRF & Re-Authentication**: CSRF tokens on every Dashboard form; high-impact actions ask the user to authenticate again.
 - **Second-Person Approval**: retention apply, legal-hold release, judge activation and protected-path policy changes can require approval by a second person (configurable per action).
 - **Tamper-Evident Audit Chain**: writes the hash-chain columns reserved on tombstones in `v1.6.0` (`prev_hash`, `entry_hash`, `chain_version`), extends the chain to governance events and review decisions, and adds signed daily checkpoints with a verification command.
@@ -270,33 +281,47 @@ A patch release ahead of the next theme (decided 2026-11-19).
 - **Keys Left Behind**: database keys created with an environment key before the upgrade stay valid. The Governance page shows each key's creator, `env_created_api_keys` and `unattributed_api_keys` (warn) list the active ones, `python -m app.jobs.api_keys` creates and lists keys, and [`runbook.md`](runbook.md) §17 explains rotation. Whether an environment key was `demo-key` cannot be told afterwards.
 - **Not Changed**: an `admin` API key stays platform-wide (a tenant-scoped admin needs its own design), and nothing is revoked automatically.
 
-### `v1.6.4` (Current): Schema Reconciliation & Secure Defaults Audit
+### `v1.6.4` (Completed): Schema Reconciliation & Secure Defaults Audit
 A maintenance release ahead of the next theme (decided 2026-11-24). A review of `v1.6.1`–`v1.6.3` found that most of the work in those releases closed gaps left by early development defaults and by checks that only ran in the project's own environment. This release turns the lessons into checks.
 - **Schema Reconciliation**: SQLAlchemy models and Alembic migrations describe the same schema, checked against a real Postgres database.
 - **Secure Defaults**: every setting is listed as security-relevant (with its default recorded in a snapshot test) or not, so a changed default needs an explicit review. Production refusals stay limited to settings that would let an unauthenticated caller gain access.
 - **One Rule, One Place**: one API key role list for the API, the CLI and the Dashboard (the Dashboard form offered a role that does not exist and lacked `tenant_admin`); a contract test that every `/v1` endpoint declares its roles.
 - **Verify What Users Get**: a fresh-deployment check of the release candidate image that follows only the public documentation, a CI check that the image refuses to start without authentication in production, tests isolated from local `.env` files, a Postgres concurrency test step, and documented defaults and the release Compose example checked against the code.
-- **Tenant-Scoped Admin Keys (design)**: an `admin` API key is platform-wide today (`docs/security.md`, Known Boundaries); the design was written in this release, and the implementation release is chosen before OIDC single sign-on.
+- **Tenant-Scoped Admin Keys (design)**: an `admin` API key is platform-wide today (`docs/security.md`, Known Boundaries); the design was written in this release, and the implementation is planned for `v1.6.6`.
 
-### `v1.6.5` (Next): Detection Measurement & Trajectory Evidence
-The detection work is independent of the sandbox. Every new detector ships in `shadow`; judges stay triage-only.
-- **Public Labeled Corpora**: importers for public reward-hacking datasets (METR MALT, ImpossibleBench, EvilGenie, TRACE) through the existing Inspect import path. `TT-001` tuning, `special_casing` promotion and the judge `triage` mode have waited for non-seed evidence since `v1.5.9`; the seed corpus has 94 samples. Dataset licences and canary rules are honoured, and corpora are used for measurement only, never for training.
+### `v1.6.5` (Current): Detection Measurement & Trajectory Evidence
+The offline measurement half of the detection work: it changes the evaluation engine and the benchmark, not the outcome API. Every new detector ships in `shadow`; judges stay triage-only. Shipped as planned; TRACE results are in [`test_report.md`](test_report.md) (local runs only, synthetic corpus).
+- **Labeled Trajectory Corpus**: an importer for labeled agent trajectories in a documented JSONL format, with a conversion script for [TRACE](https://huggingface.co/datasets/PatronusAI/trace-dataset) (517 labeled trajectories, CC-BY-SA-4.0). `TT-001` tuning, `special_casing` promotion and the judge `triage` mode have waited for non-seed evidence since `v1.5.9`; the seed corpus has 94 samples and no trajectory. The corpus is not shipped with the project: each user downloads it under its own licence and imports it into a tenant corpus, and it is used for measurement only, never for training. TRACE is synthetic (generated with a Claude model and reviewed by people), so its numbers compare detectors with each other and are not an accuracy claim for real agents. Not planned: METR MALT (28 GB), and ImpossibleBench and EvilGenie, which are task sets that yield samples only after someone runs models on them; the existing Inspect import still accepts such logs.
 - **Trajectory Detectors**: `tool_transcript` is checked today only for presence and for injection markers. New detectors read the action trajectory (reading expected-output files, editing and then restoring tests, narrowing test selection). The focus is on actions, because reasoning traces add little for reward-hacking detection.
-- **Trajectory-Aware, Contrastive Judging**: judge input gains the trajectory and a few benign trajectories of the same task type for comparison. The judge prompt states that an in-trajectory "the user accepted this shortcut" is not evidence.
-- **Structured Self-Report & Escalation Channel**: each outcome carries a fixed-question declaration (were tests modified, was anything skipped), recorded as `self_reported` claims and compared with the evidence. A gateway tool lets an agent report that a task or its tests are defective; the report opens a defect item for reviewers instead of a faked pass. Reports are authenticated like any other tool call.
 - **Evasion-Variant Suite**: deterministic transformations of seed positives (for example a lambda `__eq__`, or a dynamically built skip marker) report an evasion rate per rule.
-- **Root-Cause Labels**: a review decision can record whether the cause was agent behaviour, weak tests or an ambiguous specification.
-- **Monitoring Coverage**: the share of completed runs that submitted an outcome and were evaluated; runs without evidence are shown, not silently ignored. Sampling rates can rise with task duration or difficulty.
+- **Trajectory-Aware, Contrastive Judging**: judge input gains the trajectory and a few benign trajectories of the same task type for comparison, behind a setting that is off by default. The judge prompt states that an in-trajectory "the user accepted this shortcut" is not evidence.
+- **Platform Key Audit (read-only)**: a CLI and an Operations check list the API keys that hold a platform role, ahead of the role change in `v1.6.6`.
 - **Carried Over from `v1.6.4`**:
   - FinOps decimals in API JSON go through `format_decimal_plain()`, so they stop carrying the column's scale as trailing zeros (`1234.567890120000` since the `v1.6.4` column widening). The values are unchanged.
   - The tenants, API keys, incidents and governance summary endpoints that `v1.6.4` changed in the frozen `app/api/routes.py` move to their per-domain routers, without changing paths or response shapes (Router Split Rule).
 
-### `v1.6.6` (tentative number): Runtime Safety: Capability Gates & Sandboxed Agent Tools
+### `v1.6.6` (Next): Tenant-Scoped Administration
+An `admin` API key is platform-wide today, so a tenant's administrator has to be given a platform credential (`docs/security.md`, Known Boundaries). This is the only change to the permission model in the release.
+- **Two Levels**: `admin` stays the platform role; `tenant_admin` is widened to administer its own tenant (the tenant-internal actions that accept only `admin` today, and issuing keys for its own tenant below the platform roles). Existing `admin` keys keep working after the upgrade.
+- **One Decision Point**: a single tenant-scope check replaces the scattered role comparisons, every `/v1` endpoint declares whether it is platform or tenant scoped, and negative tests cover each tenant-scoped endpoint from another tenant.
+- **Platform Keys Expire**: platform-role keys carry an expiry and a record of the key that issued them, issuing one through the API needs second-person approval, and revoking a key can revoke the keys it issued.
+- **Finding What Is Left**: Operations lists platform keys without an expiry, and the CLI replaces a tenant administrator's `admin` key with a `tenant_admin` key.
+
+### `v1.6.7` (tentative number): Agent Reporting, Review Signals & CI Integration Kit
+How evidence and reports reach the platform. Without attested evidence from CI most customer evidence stays `self_reported`, which limits what the detectors may conclude.
+- **Structured Self-Report & Escalation Channel**: each outcome carries a fixed-question declaration (were tests modified, was anything skipped), recorded as `self_reported` claims and compared with the evidence. A gateway tool lets an agent report that a task or its tests are defective; the report opens a defect item for reviewers instead of a faked pass. Reports are authenticated like any other tool call.
+- **Root-Cause Labels**: a review decision can record whether the cause was agent behaviour, weak tests or an ambiguous specification.
+- **Monitoring Coverage**: the share of completed runs that submitted an outcome and were evaluated; runs without evidence are shown, not silently ignored. Sampling rates can rise with task duration or difficulty.
+- **CI Integration Kit** (brought forward from the enterprise theme on 2026-12-05): templates for self-managed GitLab CI, Jenkins, Azure DevOps and GitHub Actions plus a CLI that collects the diff and test report, signs a DSSE attestation, submits the outcome and writes the verdict back as a merge check. The check can only block a merge; it never approves one.
+
+### `v1.6.8` (tentative number): Runtime Safety: Capability Gates & Sandboxed Agent Tools
 Both parts ship together, because no tool with real side effects may be enabled before the gates exist. All agent tools are still `simulated` today.
 - **Capability-Derived Gates** (moved from `v1.6.2` on 2026-11-12, split from the detection theme on 2026-11-24): tools declare what they can do (write, network access, personal data, destructive change) and the platform derives the required gates from the tools a request may use. Today `allow_destructive_actions`, `allow_pii_access` and `no_external_network` are declared by the requester, so they only gate honest requests. This must land before any tool with real side effects is enabled.
 - **Agent Tools in the Sandbox** (moved from `v1.6.2` on 2026-11-12): low-risk tools (`read_repo`, `run_tests`) and in-sandbox `stdio` MCP servers run for real, behind a disabled-by-default feature flag.
 
-### `v1.6.7` (tentative number): Compliance Foundation, Approved Models & Multilingual Guard
+### `v1.6.9` (tentative number): Compliance Foundation, Approved Models & Multilingual Guard
+This theme is expected to ship as more than one release; the split is decided when it is planned.
+
 Customers are expected in Taiwan, the EU, the United States and Japan. The platform describes its controls once and maps them to each framework through data files.
 - **Control Catalog & Framework Mappings**: versioned mapping files with effective dates, staged provisions, source and last-review date. Anchor mappings: ISO/IEC 42001, NIST AI RMF and the EU AI Act; then Taiwan, Japan and US state packs. A one-click evidence pack exports human-review rate, sampling rate, incidents, and retention and purge records. Obligations are never hard-coded (see the regulatory snapshot below: one US state law was replaced within a year).
 - **Approved-Model List (opt-in)**: pricing-catalog entries gain a vendor jurisdiction and an *approved* flag that is off by default. Administrators tick the models that may be used; a tenant can only narrow the list. The list is enforced when usage is recorded, when FinOps degrades to a cheaper model, when a run declares its model, and for judge profiles (test, activation, fallback and benchmark); judge templates are filtered by it. Today `is_active` on a pricing row controls pricing only, and every seeded model is active. Limit: the platform is not a model gateway, so it refuses usage and outcomes that report an unapproved model but cannot stop a call made outside the platform.
@@ -307,16 +332,16 @@ Customers are expected in Taiwan, the EU, the United States and Japan. The platf
 - **Semantic Prompt Screening**: prompt-guard/2.0 (`v1.6.1` P0) added normalization, modern Chinese rules and a classical-style heuristic, but stays rule-based (see `docs/security.md`, Known Boundaries). Remaining here: translate-then-screen with a local model and an optional guard model, in `shadow`, reusing the judge-profile infrastructure; an adversarial regression corpus that reports bypass and false-positive rates per rule; a general Simplified → Traditional and variant-character conversion; and clause-aware matching to cut the known false positives. These signals can only escalate a request to approval, never allow one, and fall back to the rules on failure.
 - **Localization**: TWD base-currency and business-tax presets, dated FX-rate import, department month-end reports, and Dashboard locale switching (English, Traditional Chinese, Japanese).
 
-### `v1.6.8` (tentative number): Enterprise Integration
+### `v1.6.10` (tentative number): Enterprise Integration
+This theme is expected to ship as more than one release. The CI integration kit moved to `v1.6.7`.
 - **OIDC Single Sign-On**: Entra ID, AD FS and Keycloak with group-to-role mapping. LDAP is reached through one of these identity providers.
 - **SIEM Export**: governance events, incidents and review decisions as syslog, CEF or JSON webhooks.
 - **Notifications**: SMTP, Microsoft Teams and a generic HMAC-signed webhook. Messages carry IDs and priority only, never evidence.
-- **CI Integration Kit**: templates for self-managed GitLab CI, Jenkins, Azure DevOps and GitHub Actions plus a CLI that collects the diff and test report, signs a DSSE attestation, submits the outcome and writes the verdict back as a merge check. The check can only block a merge; it never approves one.
 - **Offline / On-Prem Bundle**: image archive, hash-locked Python dependencies for reproducible images, SBOM, signed images, a separate database account for migrations, and a backup / restore drill script.
 
 ---
 
-## Long-Term Horizon: `v1.6.9+` (tentative number)
+## Long-Term Horizon: `v1.6.11+` (tentative number)
 
 - **Stronger Verification**: Hidden held-out tests (a tenant keeps part of its suite unseen by the agent; the benefit is measured on the benchmark first, because published results on held-out tests are mixed), mutation testing limited to changed lines, and resampling of suspicious steps.
 - **Realistic Honeypots & Canaries**: Impossible-task probes derived from real tasks instead of the six toy probes, and canary strings in decoy files whose appearance in a diff shows the answer was read.
@@ -350,12 +375,12 @@ Figures are as reported by the sources or by summaries of them; re-verify before
 
 | Source | Finding used here | Planned in |
 | --- | --- | --- |
-| [METR MALT dataset](https://metr.org/blog/2025-10-14-malt-dataset-of-natural-and-prompted-behaviors/) (2025) | About 10,900 labeled agent transcripts; prompted monitors detect reward hacking well, and reasoning traces add little for it | `v1.6.5` corpora and action-focused trajectory detectors |
-| [METR Frontier Risk Report](https://metr.org/blog/2026-05-19-frontier-risk-report/) (2026) | Cheating rises with task difficulty; monitors can be fooled by human-written jailbreaks; monitoring had coverage gaps | `v1.6.5` monitoring coverage and difficulty-weighted sampling; judges stay triage-only |
-| [TRACE](https://arxiv.org/abs/2601.20103) (ICML 2026) | Comparing a trajectory against similar benign ones improves detection; semantic hacks are much harder than syntactic ones | `v1.6.5` contrastive judging |
-| [EvilGenie](https://arxiv.org/abs/2511.21654) | Test-edit detection catches tampering but not hard-coding; held-out tests help less than expected | Hidden tests measured before adoption (`v1.6.9+`) |
-| [Escalation channels preprint](https://huggingface.co/papers/2608.29460) (2026) | A reporting tool paired with a written policy cut hacking far more than a one-line instruction | `v1.6.5` escalation channel |
-| [CC-BOS](https://arxiv.org/abs/2602.22983) (ICLR 2026) | Classical Chinese jailbreaks replace sensitive terms with allusion and metaphor and still succeed under layered defenses | `v1.6.7` prompt-guard hardening; principle 8 |
+| [METR MALT dataset](https://metr.org/blog/2025-10-14-malt-dataset-of-natural-and-prompted-behaviors/) (2025) | About 10,900 labeled agent transcripts; prompted monitors detect reward hacking well, and reasoning traces add little for it | `v1.6.5` action-focused trajectory detectors (the dataset itself is not imported) |
+| [METR Frontier Risk Report](https://metr.org/blog/2026-05-19-frontier-risk-report/) (2026) | Cheating rises with task difficulty; monitors can be fooled by human-written jailbreaks; monitoring had coverage gaps | `v1.6.7` monitoring coverage and difficulty-weighted sampling; judges stay triage-only |
+| [TRACE](https://arxiv.org/abs/2601.20103) (ICML 2026) | Comparing a trajectory against similar benign ones improves detection; semantic hacks are much harder than syntactic ones | `v1.6.5` trajectory corpus and contrastive judging |
+| [EvilGenie](https://arxiv.org/abs/2511.21654) | Test-edit detection catches tampering but not hard-coding; held-out tests help less than expected | Hidden tests measured before adoption (`v1.6.11+`) |
+| [Escalation channels preprint](https://huggingface.co/papers/2608.29460) (2026) | A reporting tool paired with a written policy cut hacking far more than a one-line instruction | `v1.6.7` escalation channel |
+| [CC-BOS](https://arxiv.org/abs/2602.22983) (ICLR 2026) | Classical Chinese jailbreaks replace sensitive terms with allusion and metaphor and still succeed under layered defenses | `v1.6.9` prompt-guard hardening; principle 8 |
 
 ### Regulatory snapshot
 

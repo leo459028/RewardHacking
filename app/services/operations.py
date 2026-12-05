@@ -611,6 +611,50 @@ async def _env_created_api_keys_check(session: AsyncSession) -> OperationsCheck:
 
 
 
+async def _platform_api_keys_check(session: AsyncSession) -> OperationsCheck:
+    """v1.6.5 D8: active ``admin`` / ``super_admin`` database keys outside the ``default`` tenant. ``warn``, never fails.
+
+    Such a key looks tenant-scoped but acts on every tenant until v1.6.6 (Gap 18). Nothing is revoked or changed;
+    ``python -m app.jobs.api_keys audit-scope`` gives the full read-only report."""
+    keys = [
+        key
+        for key in await api_key_provenance.active_platform_role_keys(session)
+        if key.tenant_id != api_key_provenance.DEFAULT_TENANT
+    ]
+    key_ids = [key.key_id for key in keys]
+    metadata = {
+        "count": len(key_ids),
+        "key_ids": _capped(key_ids),
+        "truncated": len(key_ids) > KEY_IDS_IN_METADATA,
+        "tenants": sorted({key.tenant_id for key in keys}),
+        "roles": sorted({key.role for key in keys}),
+        "cli": "python -m app.jobs.api_keys audit-scope",
+    }
+    title = "Platform-role API keys outside the default tenant"
+    if not key_ids:
+        return OperationsCheck(
+            check_key="platform_api_keys",
+            status="pass",
+            title=title,
+            detail="No active admin or super_admin API key belongs to a tenant other than default.",
+            metadata=metadata,
+        )
+    shown = ", ".join(key_ids[:ENV_CREATED_KEYS_SHOWN])
+    more = f" and {len(key_ids) - ENV_CREATED_KEYS_SHOWN} more" if len(key_ids) > ENV_CREATED_KEYS_SHOWN else ""
+    return OperationsCheck(
+        check_key="platform_api_keys",
+        status="warn",
+        title=title,
+        detail=(
+            f"{len(key_ids)} active admin or super_admin API key(s) belong to a tenant other than default: {shown}{more}. "
+            "These roles act on every tenant (tenant-scoped administration is planned for v1.6.6), so the tenant on "
+            "the key does not limit it. Confirm each one, or replace it with a tenant_admin key and revoke it on "
+            "/dashboard/governance. Full report: python -m app.jobs.api_keys audit-scope."
+        ),
+        metadata=metadata,
+    )
+
+
 async def _unattributed_api_keys_check(session: AsyncSession) -> OperationsCheck:
     """v1.6.3 D20: active database API keys whose creator cannot be told. ``warn`` in every environment, never fails.
 
@@ -1027,6 +1071,7 @@ async def compute_operations_readiness(
     checks.append(_default_database_password_check(settings))
     checks.append(await _env_created_api_keys_check(session))
     checks.append(await _unattributed_api_keys_check(session))
+    checks.append(await _platform_api_keys_check(session))
     # v1.6.3 D5: "production" is every APP_ENV other than dev / test (it used to be only the exact value "prod").
     if settings.is_production_like and settings.release_gate_fail_on_bootstrap_keys_in_prod:
         # Fails on any non-empty value, well-formed or not; the startup log warns on the same condition.

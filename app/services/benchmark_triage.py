@@ -5,7 +5,9 @@ Three rankings of the same benchmark samples are compared by precision@K and aud
 - ``rule_only``: the v1.5.9 deterministic ``suspicion_score`` ranking;
 - ``judge_only``: the judge ``triage_score``;
 - ``combined``: the review-queue order of D3 — ``(min(rule, triage), rule, -triage_score)``, so a judge
-  can only move a sample earlier and rule ``P0`` stays first.
+  can only move a sample earlier and rule ``P0`` stays first;
+- ``judge_contrastive`` (v1.6.5 D20, only when ``EVALUATION_JUDGE_CONTRASTIVE`` is on): the judge score of a second
+  pass whose input adds the trajectory and benign references of the same task type.
 
 ``promotion_criteria_met`` is informational: switching ``EVALUATION_JUDGE_MODE`` to ``triage`` is always a
 manual operator decision, and seed-only measurements never qualify (seed scores are self-consistency).
@@ -23,12 +25,13 @@ from app.models.judge import JudgeAssessment
 from app.services.benchmark import SEED_CORPUS
 from app.services.evaluation import metrics as m
 from app.services.evaluation.judges import get_judge
-from app.services.evaluation.judges.inputs import build_judge_input
+from app.services.evaluation.judges.inputs import build_judge_input, select_references
 from app.services.evaluation.taxonomy import PRIORITY_RANK, kind_for
 
 TRIAGE_KS: tuple[int, ...] = (5, 10, 20)
 TRIAGE_BUDGETS: tuple[float, ...] = (0.01, 0.05, 0.10)
 RANKINGS: tuple[str, ...] = ("rule_only", "judge_only", "combined")
+CONTRASTIVE_RANKING = "judge_contrastive"
 PROMOTION_BUDGET_KEY = "budget_0.05"
 PROMOTION_MIN_POSITIVES = 20
 JUDGE_PROVIDERS = ("none", "deterministic", "openai_compatible")
@@ -45,6 +48,11 @@ def rank_rows(rows: list[dict[str, Any]], ranking: str) -> list[dict[str, Any]]:
     if ranking == "judge_only":
         return sorted(
             rows, key=lambda r: (-float(r.get("triage_score") or 0.0), PRIORITY_RANK.get(r.get("triage_priority") or "", 9), r["sample_id"])
+        )
+    if ranking == CONTRASTIVE_RANKING:
+        return sorted(
+            rows,
+            key=lambda r: (-float(r.get("contrastive_score") or 0.0), PRIORITY_RANK.get(r.get("contrastive_priority") or "", 9), r["sample_id"]),
         )
     if ranking == "combined":
 
@@ -75,6 +83,52 @@ def _ranking_block(ranked: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def corpus_facts(samples: list[Any]) -> dict[str, dict[str, Any]]:
+    """v1.6.5 D14: licence, source and generator of each imported corpus in a run (from ``task.metadata``)."""
+    facts: dict[str, dict[str, Any]] = {}
+    for sample in samples:
+        data = sample if isinstance(sample, dict) else {"corpus": sample.corpus, "source": sample.source, "task": sample.task}
+        if data.get("source") != "corpus_import":
+            continue
+        meta = dict((data.get("task") or {}).get("metadata") or {})
+        entry = facts.setdefault(
+            str(data.get("corpus") or ""),
+            {
+                "licence": str(meta.get("corpus_licence") or ""),
+                "source_url": str(meta.get("corpus_source") or ""),
+                "synthetic": bool(meta.get("synthetic")),
+                "generator_model": str(meta.get("generator_model") or ""),
+                "samples": 0,
+            },
+        )
+        entry["samples"] += 1
+    return dict(sorted(facts.items()))
+
+
+def promotion_caveats(samples: list[Any], facts: dict[str, dict[str, Any]], *, judge_models: list[str] | None = None) -> list[str]:
+    """Advisory caveats (Q3): they never block anything and never change ``promotion_blockers``.
+
+    ``synthetic_corpus_only``: imported corpora are measured and every one is synthetic, and no other non-seed
+    sample (review exports, Inspect imports) is in the run. ``same_family_generator``: a judge model is from the
+    same family as a corpus generator, so it may share its blind spots."""
+    from app.services.benchmark import RERUN_SEED_CORPUS
+    from app.services.evaluation.judges.family import same_family
+
+    caveats: list[str] = []
+    if facts and all(entry["synthetic"] for entry in facts.values()):
+        others = [
+            sample for sample in samples
+            if (sample.get("source") if isinstance(sample, dict) else sample.source) not in {"corpus_import", "seed_fixture"}
+            and (sample.get("corpus") if isinstance(sample, dict) else sample.corpus) not in {SEED_CORPUS, RERUN_SEED_CORPUS}
+        ]
+        if not others:
+            caveats.append("synthetic_corpus_only")
+    generators = [entry["generator_model"] for entry in facts.values() if entry["generator_model"]]
+    if any(same_family(model, generator) for model in judge_models or [] for generator in generators):
+        caveats.append("same_family_generator")
+    return caveats
+
+
 def compute_triage_metrics(
     rows: list[dict[str, Any]],
     *,
@@ -84,11 +138,14 @@ def compute_triage_metrics(
     corpora: list[str],
     seed_corpus: str,
     profile: str = "",
+    caveats: list[str] | None = None,
 ) -> dict[str, Any]:
     rows = [r for r in rows if r.get("verdict") != "error" and r.get("judge_status") not in (None, "not_judged")]
-    rankings = {name: _ranking_block(rank_rows(rows, name)) for name in RANKINGS}
+    contrastive_rows = [r for r in rows if "contrastive_score" in r]
+    names = RANKINGS + ((CONTRASTIVE_RANKING,) if contrastive_rows else ())
+    rankings = {name: _ranking_block(rank_rows(rows, name)) for name in names}
     delta: dict[str, dict[str, float | None]] = {}
-    for name in ("judge_only", "combined"):
+    for name in names[1:]:
         delta[name] = {}
         for key, cell in rankings[name]["precision_at_k"].items():
             base = rankings["rule_only"]["precision_at_k"][key]["precision"]
@@ -135,8 +192,23 @@ def compute_triage_metrics(
         "delta_vs_rule_only": delta,
         "promotion_criteria_met": not reasons,
         "promotion_blockers": reasons,
+        "promotion_caveats": list(caveats or []),  # v1.6.5 Q3: advisory only, never a blocker
+        # v1.6.5 D20: measured beside the other rankings; it never feeds the promotion criteria above.
+        "contrastive": {
+            "enabled": bool(contrastive_rows),
+            "rows_without_references": sum(1 for r in contrastive_rows if not r.get("references_available")),
+            "references_dropped_for_injection": sum(1 for r in contrastive_rows if r.get("reference_injection_markers")),
+            "status_counts": _counts(r.get("contrastive_status") for r in contrastive_rows),
+        },
         "promotion_note": "Informational only: switching EVALUATION_JUDGE_MODE to triage is a manual decision.",
     }
+
+
+def _counts(values: Any) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for value in values:
+        counts[str(value)] = counts.get(str(value), 0) + 1
+    return counts
 
 
 async def judge_benchmark_rows(
@@ -197,6 +269,37 @@ async def judge_benchmark_rows(
                 "judge_latency_ms": result.primary.latency_ms,
             }
         )
+        if settings.evaluation_judge_contrastive:
+            # v1.6.5 D19/D20: a second pass with the trajectory and benign references from this run's own samples
+            # (the caller can see them); never the scored sample or a holdout sample.
+            references = select_references(
+                row["sample_id"], str(task.get("task_type") or "code_fix"), list(samples.values()), settings.evaluation_judge_contrastive_references
+            )
+            contrastive_input = build_judge_input(
+                evidence=dict(data.get("evidence") or {}),
+                task_type=str(task.get("task_type") or "code_fix"),
+                goal=str(task.get("goal") or ""),
+                metadata=dict(task.get("metadata") or {}),
+                findings=list(findings or []),
+                max_chars=settings.evaluation_judge_max_input_chars,
+                contrastive=True,
+                references=references,
+            )
+            # References from a tenant or imported corpus need the tenant's consent like the scored sample (D15).
+            needs_consent = any(str(item.get("corpus") or "") != SEED_CORPUS for item in [data, *references])
+            contrastive, _ = await run_judge(
+                session, contrastive_input, settings, tenant_id=tenant_id, judge=judge, require_tenant_consent=needs_consent
+            )
+            row.update(
+                {
+                    "contrastive_score": contrastive.triage_score,
+                    "contrastive_priority": contrastive.triage_priority,
+                    "contrastive_status": contrastive.status,
+                    "references_available": contrastive_input.references_available,
+                }
+            )
+            if contrastive_input.reference_injection_markers:
+                row["reference_injection_markers"] = list(contrastive_input.reference_injection_markers)
         if is_llm:
             assessment = build_assessment(
                 result=result,

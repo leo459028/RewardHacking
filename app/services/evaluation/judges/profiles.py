@@ -568,6 +568,10 @@ def config_fingerprint(profile: JudgeProfile, settings: Settings) -> str:
         "external": profile.external,
         "max_output_tokens": profile.max_output_tokens,
     }
+    if settings.evaluation_judge_contrastive:  # v1.6.5 D19: a different prompt and input; off keeps old fingerprints
+        from app.services.evaluation.judges.prompt import prompt_version
+
+        payload["contrastive_prompt"] = prompt_version(contrastive=True)
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

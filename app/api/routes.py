@@ -1,4 +1,3 @@
-import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from prometheus_client import generate_latest
@@ -23,20 +22,11 @@ from app.observability.metrics import (
 )
 from app.schemas.agent import AgentRequest, AgentResponse
 from app.schemas.audit import (
-    ApiKeyCreateRequest,
-    ApiKeyCreateResponse,
-    ApiKeyRecord,
     ApprovalDecisionRequest,
     DashboardSummaryResponse,
     DlqResolveRequest,
     ExpireStaleApprovalsResponse,
-    GovernanceEventRecord,
-    GovernanceSummaryResponse,
-    IncidentRecord,
     RunRecord,
-    TenantCreateRequest,
-    TenantRecord,
-    TenantUpdateRequest,
     ToolExecutionRecord,
     WorkerAttemptRecord,
 )
@@ -64,40 +54,26 @@ from app.schemas.checkpoint import (
 )
 from app.services.events import EventPublisher
 from app.services.auth import (
-    API_KEY_ROLES,
     AuthContext,
     auth_error,
-    generate_api_key,
     get_auth_context,
-    hash_api_key,
     require_role,
 )
 from app.services.audit_log import (
     ApprovalStateError,
     apply_approval_decision,
-    create_tenant,
-    create_tenant_api_key,
     dashboard_summary,
     expire_stale_approvals,
     get_tenant,
-    get_tenant_api_key,
     get_run,
-    governance_summary,
-    incidents_for_run,
     list_approvals,
-    list_governance_events,
-    list_incidents,
     list_runs,
-    list_tenant_api_keys,
-    list_tenants,
     list_tool_executions,
     list_worker_attempts,
     persist_governance_event,
     persist_orchestration_result,
     requeue_dlq_run,
     resolve_dlq_run,
-    revoke_tenant_api_key,
-    update_tenant,
 )
 from app.services.mcp_gateway import (
     get_mcp_server_map,
@@ -144,7 +120,7 @@ from app.services.finops import (
 )
 from app.services.orchestrator import OrchestrationResult
 from app.workers.producer import make_event
-from app.api.common import _actor, _event_actor, _query_tenant, _trace_id, raise_if_purged, run_missing
+from app.api.common import _actor, _query_tenant, _trace_id, raise_if_purged, run_missing
 
 router = APIRouter(prefix="/v1", tags=["agent"])
 
@@ -607,154 +583,7 @@ async def post_close_tool_breaker(
     )
 
 
-@router.get("/tenants", response_model=list[TenantRecord])
-async def get_tenants(
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")
-    if auth_context.enabled and auth_context.role != "admin":
-        tenant = await get_tenant(session, auth_context.tenant_id or "default")
-        return [tenant] if tenant is not None else []
-    return await list_tenants(session)
-
-
-@router.post("/tenants", response_model=TenantRecord)
-async def post_tenant(
-    payload: TenantCreateRequest,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "admin")
-    settings = get_settings()
-    tenant = await create_tenant(
-        session,
-        tenant_id=payload.tenant_id,
-        display_name=payload.display_name,
-        request_limit_per_minute=(
-            payload.request_limit_per_minute
-            if payload.request_limit_per_minute is not None
-            else settings.tenant_request_limit_per_minute
-        ),
-        high_risk_limit_per_hour=(
-            payload.high_risk_limit_per_hour
-            if payload.high_risk_limit_per_hour is not None
-            else settings.tenant_high_risk_limit_per_hour
-        ),
-    )
-    await persist_governance_event(
-        session,
-        tenant_id=tenant.tenant_id,
-        user_id=_event_actor(auth_context),
-        event_type="tenant.created",
-        decision="created",
-        reason=f"Tenant {tenant.tenant_id} created.",
-        limit_value=tenant.request_limit_per_minute,
-        details={"display_name": tenant.display_name, "actor_key_id": auth_context.key_id},
-    )
-    return tenant
-
-
-@router.patch("/tenants/{tenant_id}", response_model=TenantRecord)
-async def patch_tenant(
-    tenant_id: str,
-    payload: TenantUpdateRequest,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "admin")
-    tenant = await get_tenant(session, tenant_id)
-    if tenant is None:
-        raise HTTPException(status_code=404, detail="Tenant not found.")
-    tenant = await update_tenant(
-        session,
-        tenant,
-        display_name=payload.display_name,
-        status=payload.status,
-        request_limit_per_minute=payload.request_limit_per_minute,
-        high_risk_limit_per_hour=payload.high_risk_limit_per_hour,
-    )
-    await persist_governance_event(
-        session,
-        tenant_id=tenant.tenant_id,
-        user_id=_event_actor(auth_context),
-        event_type="tenant.updated",
-        decision="updated",
-        reason=f"Tenant {tenant.tenant_id} updated.",
-        limit_value=tenant.request_limit_per_minute,
-        details={"status": tenant.status, "actor_key_id": auth_context.key_id},
-    )
-    return tenant
-
-
-@router.get("/tenants/{tenant_id}/api-keys", response_model=list[ApiKeyRecord])
-async def get_tenant_api_keys(
-    tenant_id: str,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "admin")
-    return await list_tenant_api_keys(session, tenant_id=tenant_id)
-
-
-@router.post("/tenants/{tenant_id}/api-keys", response_model=ApiKeyCreateResponse)
-async def post_tenant_api_key(
-    tenant_id: str,
-    payload: ApiKeyCreateRequest,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "admin")
-    if payload.role not in API_KEY_ROLES:  # v1.6.4 D10: one list for the API, the CLI and the Dashboard
-        raise auth_error(422, "invalid_role", "Role must be a supported RBAC role.")
-    tenant = await get_tenant(session, tenant_id)
-    if tenant is None:
-        raise HTTPException(status_code=404, detail="Tenant not found.")
-    plaintext_key = generate_api_key()
-    api_key = await create_tenant_api_key(
-        session,
-        tenant_id=tenant.tenant_id,
-        key_id=f"key_{uuid.uuid4().hex[:12]}",
-        name=payload.name,
-        key_prefix=plaintext_key[:8],
-        key_hash=hash_api_key(plaintext_key),
-        role=payload.role,
-    )
-    await persist_governance_event(
-        session,
-        tenant_id=tenant.tenant_id,
-        user_id=_event_actor(auth_context),
-        event_type="api_key.created",
-        decision="created",
-        reason=f"API key {api_key.key_id} created.",
-        details={"key_id": api_key.key_id, "role": api_key.role, "actor_key_id": auth_context.key_id},
-    )
-    key_payload = ApiKeyRecord.model_validate(api_key).model_dump()
-    return ApiKeyCreateResponse(**key_payload, plaintext_key=plaintext_key)
-
-
-@router.post("/tenants/{tenant_id}/api-keys/{key_id}/revoke", response_model=ApiKeyRecord)
-async def post_revoke_tenant_api_key(
-    tenant_id: str,
-    key_id: str,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "admin")
-    api_key = await get_tenant_api_key(session, tenant_id=tenant_id, key_id=key_id)
-    if api_key is None:
-        raise HTTPException(status_code=404, detail="API key not found.")
-    api_key = await revoke_tenant_api_key(session, api_key)
-    await persist_governance_event(
-        session,
-        tenant_id=tenant_id,
-        user_id=_event_actor(auth_context),
-        event_type="api_key.revoked",
-        decision="revoked",
-        reason=f"API key {key_id} revoked.",
-        details={"actor_key_id": auth_context.key_id},
-    )
-    return api_key
+# v1.6.5 D5: /tenants and /tenants/{tenant_id}/api-keys moved to app/api/routers/tenants.py (router split rule).
 
 
 @router.post("/agent/submit", response_model=AgentResponse)
@@ -1523,39 +1352,7 @@ async def post_expire_stale_approvals(
 # v1.5.8: GET /v1/evaluations moved to app/api/routers/evaluations.py (router split rule).
 
 
-@router.get("/incidents", response_model=list[IncidentRecord])
-async def get_incidents(
-    severity: str | None = None,
-    tenant_id: str | None = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")  # v1.6.4 D11: end_user keys get 403
-    tenant_id = _query_tenant(tenant_id, auth_context)
-    return await list_incidents(
-        session,
-        severity=severity,
-        tenant_id=tenant_id,
-        limit=limit,
-        offset=offset,
-    )
-
-
-@router.get("/runs/{run_id}/incidents", response_model=list[IncidentRecord])
-async def get_run_incidents(
-    run_id: str,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")
-    run = await get_run(session, run_id)
-    if run is not None:
-        _query_tenant(run.tenant_id, auth_context)
-    else:
-        await raise_if_purged(session, run_id, auth_context)
-    return await incidents_for_run(session, run_id)
+# v1.6.5 D5: /incidents and /runs/{run_id}/incidents moved to app/api/routers/incidents.py.
 
 
 @router.get("/dashboard/summary", response_model=DashboardSummaryResponse)
@@ -1579,37 +1376,4 @@ async def get_dashboard_summary(
     )
 
 
-@router.get("/governance/events", response_model=list[GovernanceEventRecord])
-async def get_governance_events(
-    tenant_id: str | None = None,
-    event_type: str | None = None,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")  # v1.6.1 D21 (Gap 16)
-    tenant_id = _query_tenant(tenant_id, auth_context)
-    return await list_governance_events(
-        session,
-        tenant_id=tenant_id,
-        event_type=event_type,
-    )
-
-
-@router.get("/governance/summary", response_model=GovernanceSummaryResponse)
-async def get_governance_summary(
-    tenant_id: str | None = None,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")  # v1.6.4 D11: same roles as /governance/events
-    tenant_id = _query_tenant(tenant_id, auth_context) or "default"
-    summary = await governance_summary(session, tenant_id=tenant_id)
-    return GovernanceSummaryResponse(
-        tenant_id=summary.tenant_id,
-        total_runs=summary.total_runs,
-        awaiting_approval=summary.awaiting_approval,
-        denied=summary.denied,
-        quota_limited=summary.quota_limited,
-        average_risk_score=summary.average_risk_score,
-        recent_events=summary.recent_events,
-    )
+# v1.6.5 D5: /governance/events and /governance/summary moved to app/api/routers/governance.py.

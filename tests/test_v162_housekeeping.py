@@ -37,7 +37,13 @@ def test_agents_md_has_the_release_and_phase_rules():
     assert "gh release create vX.Y.Z --target <merge commit>" in agents
     assert "git merge-base --is-ancestor" in agents and "release-image.yml" in agents
     assert "one phase is one session and one topic" in agents and "1,000–1,800 lines" in agents
-    assert "more than 5 means splitting the release" in agents
+    # 2026-12-05: the limit of five phases was replaced by sizing a release by its work (docs/testing_guide.md).
+    assert "one reviewable theme of about 4–8 phases with one highest-risk change at most" in agents
+    assert "more than 5 means splitting the release" not in agents
+    sizing = _read("docs/testing_guide.md").split("## Release Sizing", 1)[1].split("\n## ", 1)[0]
+    for rule in ("about 1,000–1,800 lines", "about 4–8 phases", "One highest-risk change per release", "More than 8 phases",
+                 "open a draft pull request after P2", "Pushing still needs the user's authorization"):
+        assert rule in sizing, rule
 
 
 def test_skills_point_to_the_release_and_phase_rules():
@@ -49,15 +55,16 @@ def test_skills_point_to_the_release_and_phase_rules():
 def test_roadmap_keeps_capability_gates_with_sandboxed_agent_tools():
     roadmap = _read("docs/roadmap.md")
     current = _section(roadmap, "### `v1.6.2` (Completed)", "### `v1.6.3` (")  # v1.6.3: Current, then Completed
-    # 2026-11-19 moved the gates to v1.6.4; on 2026-11-24 they were split from the detection theme into v1.6.6.
-    following = roadmap.split("### `v1.6.6` (tentative number): Runtime Safety", 1)[1].split("\n### ", 1)[0]
+    # 2026-11-19 moved the gates to v1.6.4; on 2026-11-24 they were split from the detection theme into v1.6.6;
+    # on 2026-12-05 tenant-scoped administration and agent reporting went ahead of them, so they are v1.6.8.
+    following = roadmap.split("### `v1.6.8` (tentative number): Runtime Safety", 1)[1].split("\n### ", 1)[0]
     assert "Capability-Derived Gates" not in current and "`stdio` MCP" not in current
     assert "Capability-Derived Gates" in following and "`stdio` MCP" in following
 
 
 def test_security_known_boundary_names_the_new_release_for_capability_gates():
     security = _read("docs/security.md")
-    assert "instead of requester-declared constraints for `v1.6.6`" in security
+    assert "instead of requester-declared constraints for `v1.6.8`" in security
 
 
 def test_starlette_httpx_deprecation_is_an_error():

@@ -7,9 +7,9 @@ Usage:
         --commit "wip(v1.6.0): P3 retention service" --paths app/services/retention.py tests/test_v160_retention.py \\
         --trailer "Co-Authored-By: Name <email>"
 
-Checks run in order and stop at the first failure: ruff, lint-imports, git diff --check, pytest
-(-W error::DeprecationWarning). ``--commit`` stages only the listed paths after every check passed, refuses
-git-ignored working files (docs/plan/, docs/handoff.md, .env), prints ``git diff --cached --stat`` and commits only
+Checks run in order and stop at the first failure: ruff, lint-imports, git diff --check, the secret scan
+(``scripts/security_check.py``, v1.6.5 D6; no skip flag), pytest (-W error::DeprecationWarning). ``--commit`` stages only the listed paths after every check passed, refuses
+git-ignored working files (docs/plan/, docs/handoff.md, .env) and downloaded datasets (dataset/, *.parquet), prints ``git diff --cached --stat`` and commits only
 when staging succeeded. It never pushes, resets or amends.
 """
 
@@ -23,8 +23,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGE_RE = re.compile(r"^(wip\(v\d+\.\d+\.\d+\): P\d+[a-z]?([.-]\d+[a-z]?)? \S.*|feat\(v\d+\.\d+\.\d+\): \S.*)$")
-FORBIDDEN_PREFIXES = ("docs/plan/",)
+FORBIDDEN_PREFIXES = ("docs/plan/", "dataset/")
 FORBIDDEN_FILES = ("docs/handoff.md",)
+FORBIDDEN_SUFFIXES = (".parquet",)
 _ENV_RE = re.compile(r"(^|/)\.env(\..+)?$")
 
 
@@ -41,6 +42,7 @@ def check_steps(test_files: list[str], full: bool) -> list[list[str]]:
         ["ruff", "check", "app", "tests", "scripts"],
         ["lint-imports"],
         ["git", "diff", "--check"],
+        [sys.executable, "scripts/security_check.py"],  # v1.6.5 D6: catch secrets before Stage 2
         pytest_cmd,
     ]
 
@@ -69,7 +71,12 @@ def forbidden_paths(paths: list[str]) -> list[str]:
     bad = []
     for raw in paths:
         path = _normalize(raw)
-        if path.startswith(FORBIDDEN_PREFIXES) or path in FORBIDDEN_FILES or _ENV_RE.search(path):
+        if (
+            path.startswith(FORBIDDEN_PREFIXES)
+            or path in FORBIDDEN_FILES
+            or path.lower().endswith(FORBIDDEN_SUFFIXES)
+            or _ENV_RE.search(path)
+        ):
             if path != ".env.example":
                 bad.append(raw)
     return bad

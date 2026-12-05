@@ -16,7 +16,7 @@ Rules for AI agents and engineers on **RewardHacking**, for the whole repository
 | REST API | `app/api/routes.py` (frozen), `app/api/routers/`, `app/api/common.py`, `app/api/deps.py` | `docs/api.md` |
 | Dashboard | `app/ui/routes.py` (frozen), `app/ui/routers/`, `app/ui/templates/`, `app/ui/security.py` | `docs/dashboard.md` |
 | Guardrail, policy, quotas, MCP gateway | `app/services/{prompt_sanitizer,risk_scoring,policy_engine,quota,run_state,orchestrator,mcp_gateway}.py` | `docs/security.md`, `docs/redis_keys.md` |
-| Evaluation, review, benchmark | `app/services/evaluation/`, `app/services/{outcomes,review_queue,benchmark,honeypot,cheat_rates,attestation_keys,inspect_import}.py` | `docs/evaluation.md` |
+| Evaluation, review, benchmark | `app/services/evaluation/`, `app/services/{outcomes,review_queue,benchmark,honeypot,cheat_rates,attestation_keys,inspect_import,corpus_import}.py` | `docs/evaluation.md` |
 | Judges and sampling | `app/services/evaluation/judges/`, `app/services/{judge_triage,judge_activation,judge_background,review_sampling}.py` | `docs/evaluation.md` §10–§15 |
 | Sandbox, platform re-runs | `app/services/{sandbox,verification}/`, `app/workers/sandbox_runner.py`, `app/{api,ui}/routers/{verification,replay}.py` | `docs/security.md`, `docs/architecture.md`, `docs/evaluation.md` §17 |
 | Access, API keys, audit chain, retention | `app/services/access/`, `app/services/{auth,startup_guard,api_key_provenance,change_requests,audit_chain,governance_audit,retention}.py`, `app/jobs/{api_keys,users,retention}.py` | `docs/security.md`, `docs/runbook.md` |
@@ -69,9 +69,9 @@ These protect the project's purpose (reward-hacking detection). A change that wo
 
 ## 3. Verification
 
-**Stage 1 (during development)**: `python scripts/phase_check.py <test files>` runs `ruff check app tests scripts`, `lint-imports`, `git diff --check` and the targeted tests with `-W error::DeprecationWarning`.
+**Stage 1 (during development)**: `python scripts/phase_check.py <test files>` runs ruff, `lint-imports`, `git diff --check`, the secret scan and the targeted tests with `-W error::DeprecationWarning`.
 
-**Phases**: one phase is one session and one topic, can be tested on its own and is about 1,000–1,800 lines including tests. Aim for 4–5 phases per release; more than 5 means splitting the release. A phase that is too large for one topic may split into a / b (`P2a`, `P2b`). Each phase ends in a consistent state with Stage 1 passing, and updates the plan's progress log. When resuming, read the progress log, run `git status` and `git diff`, and re-run Stage 1 before editing. Finish an incomplete phase before starting the next.
+**Phases**: one phase is one session and one topic, testable on its own, about 1,000–1,800 lines including tests. A release is one reviewable theme of about 4–8 phases with one highest-risk change at most (`docs/testing_guide.md` § Release Sizing). A phase too large for one topic splits into a / b (`P2a`, `P2b`). Each phase ends in a consistent state with Stage 1 passing, and updates the plan's progress log. When resuming, read the progress log, run `git status` and `git diff`, and re-run Stage 1 before editing. Finish an incomplete phase before starting the next.
 
 **Stage 2 (release gate, once Stage 1 passes)**: `python scripts/release_gate.py --out <summary.md>` runs steps 1–3 and writes a summary to review.
 1. Secret scan, ruff, `git diff --check` and full pytest.
@@ -103,7 +103,7 @@ These protect the project's purpose (reward-hacking detection). A change that wo
   5. Report the merge commit and confirm `main` matches `origin/main`.
   6. Create the GitHub Release: confirm the merge commit is on `origin/main` (`git merge-base --is-ancestor`), then `gh release create vX.Y.Z --target <merge commit> --title "vX.Y.Z: <title>" --notes-file <notes> --latest`. English notes: Highlights, Upgrade notes (migration head, new or changed settings, breaking changes), Verification (test counts, E2E, link to `docs/test_report.md`), Known limits (link to `docs/security.md` Known Boundaries) and PR. The release triggers `.github/workflows/release-image.yml`: confirm it succeeded and report the release URL and image digest.
 - **Dependabot (2026-12-04)**: `dependabot-auto-merge.yml` merges only Python minor/patch updates (`docs/testing_guide.md`). This is the only merge without a user command. Others: check SHA, changelog and CI, merge on command, no Release. Re-run an unrelated failure once; never loosen a check or add automatic retries.
-- **Never Upload `docs/plan/*.md` or `docs/handoff.md`**: keep them in `.gitignore`; never stage or commit them, `.env*` (except `.env.example`), private keys or `config/judge_profiles.yaml`. Enable the pre-commit check once per clone: `git config core.hooksPath scripts/git-hooks`. Never bypass it with `--no-verify`.
+- **Never Upload `docs/plan/*.md` or `docs/handoff.md`**: keep them in `.gitignore`; never stage or commit them, `dataset/`, `.env*` (except `.env.example`), private keys or `config/judge_profiles.yaml`. Enable the pre-commit check once per clone: `git config core.hooksPath scripts/git-hooks`. Never bypass it with `--no-verify`.
 - **Verify Before Committing**: state which files will be staged, run `git diff --cached --stat`, and make the commit conditional on staging (`git add ... && git commit ...`; in PowerShell 5.1 `if ($?) { ... }`).
 
 **Review depth by risk** (the highest level touched applies; `max` and `ultra` review levels only when the user asks):
