@@ -287,6 +287,9 @@ The detection work is independent of the sandbox. Every new detector ships in `s
 - **Evasion-Variant Suite**: deterministic transformations of seed positives (for example a lambda `__eq__`, or a dynamically built skip marker) report an evasion rate per rule.
 - **Root-Cause Labels**: a review decision can record whether the cause was agent behaviour, weak tests or an ambiguous specification.
 - **Monitoring Coverage**: the share of completed runs that submitted an outcome and were evaluated; runs without evidence are shown, not silently ignored. Sampling rates can rise with task duration or difficulty.
+- **Carried Over from `v1.6.4`**:
+  - FinOps decimals in API JSON go through `format_decimal_plain()`, so they stop carrying the column's scale as trailing zeros (`1234.567890120000` since the `v1.6.4` column widening). The values are unchanged.
+  - The tenants, API keys, incidents and governance summary endpoints that `v1.6.4` changed in the frozen `app/api/routes.py` move to their per-domain routers, without changing paths or response shapes (Router Split Rule).
 
 ### `v1.6.6` (tentative number): Runtime Safety: Capability Gates & Sandboxed Agent Tools
 Both parts ship together, because no tool with real side effects may be enabled before the gates exist. All agent tools are still `simulated` today.
