@@ -226,6 +226,10 @@ def run_manual_test_suite(
             anonymous.dispose()
             if api_auth_on and env_key:
                 env_api = p.request.new_context(base_url=base_url, extra_http_headers={"X-API-Key": env_key})
+                # v1.6.4: a fresh database has no manual-qa-tenant when Scenario 21 runs alone (Scenario 1 does not create it).
+                if key_tenant not in [row["tenant_id"] for row in env_api.get("/v1/tenants").json()]:
+                    made = env_api.post("/v1/tenants", data={"tenant_id": key_tenant, "display_name": "Manual QA Tenant"})
+                    assert made.status == 200, f"creating {key_tenant} with E2E_ENV_API_KEY answered {made.status}"
                 created = env_api.post(f"/v1/tenants/{key_tenant}/api-keys", data={"name": f"{key_prefix_tag}-env", "role": "viewer"})
                 assert created.status == 200, f"creating a key with E2E_ENV_API_KEY answered {created.status}"
                 env_key_id = created.json()["key_id"]

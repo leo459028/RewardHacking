@@ -392,7 +392,7 @@ The QA stack keeps `/v1` authentication off for Scenarios 1–20 (with it on, `/
      -e APP_ENV=dev -e AUTH_ENABLED=true -e API_KEYS="$E2E_ENV_API_KEY:default:admin" api
    ```
 
-2. Run `python scripts/browser_manual_test.py --only-scenario-21 --base-url http://localhost:8001` with the same `E2E_*` accounts and `E2E_ENV_API_KEY`. In this mode the runner fails (not skips) when `/v1` authentication is off or `E2E_ENV_API_KEY` is unset, and since `v1.6.4` also when the second API runs with Dashboard sign-in `off` (the auditor check needs `DASHBOARD_AUTH_MODE=session`).
+2. Run `python scripts/browser_manual_test.py --only-scenario-21 --base-url http://localhost:8001` with the same `E2E_*` accounts and `E2E_ENV_API_KEY`. On a fresh database the runner first creates `manual-qa-tenant` with the environment key (`v1.6.4`). In this mode the runner fails (not skips) when `/v1` authentication is off or `E2E_ENV_API_KEY` is unset, and since `v1.6.4` also when the second API runs with Dashboard sign-in `off` (the auditor check needs `DASHBOARD_AUTH_MODE=session`).
 3. Stop the second API (`docker stop rh-e2e-auth`) and record both created and revoked `key_id`s.
 
 
