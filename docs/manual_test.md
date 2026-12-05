@@ -1,6 +1,6 @@
 # Manual QA & Interactive Browser Testing Guide
 
-> **Testing Baseline**: `v1.6.3`
+> **Testing Baseline**: `v1.6.4`
 > **Target Environment**: Local Docker Compose Stack (`http://localhost:8000`)
 > **Primary Interface**: Web Browser (`/dashboard`) & REST API (`/v1`)
 > **Automated Browser Runner**: `python scripts/browser_manual_test.py` (supports `--qa-currency TWD|USD|CNY`, default `TWD`)
@@ -425,6 +425,7 @@ Before signing off a release via manual browser testing, verify all items below:
 - [ ] All primary navigation tabs (`Overview`, `Runs`, `Approvals`, `Reviews`, `Benchmark`, `Judge Profiles`, `Worker`, `Observability`, `Governance`, `Control Plane`, `Costs`, `Admin FinOps`, `Operations`, `Retention`, `Playground`, since `v1.6.1` `Users`, `Change Requests`, `Audit Chain`, and since `v1.6.2` `Sandbox` and `Verification`: 23 views) return HTTP 200 with zero server tracebacks.
 - [ ] In session mode the runner reports 0 unexpected re-authentication redirects, and Scenarios 12–15 ran (an off-mode run lists them as skipped).
 - [ ] Since `v1.6.3`: `--only-scenario-21` passed against the authenticated second API, so the environment-key part of Scenario 21 ran.
+- [ ] Since `v1.6.4`: Scenarios 22 (large budgets and range errors) and 23 (API key roles on the Dashboard) passed, and the release gate's `alembic_check`, `fresh_deploy`, `doc_headers` and `github_settings` steps passed.
 - [ ] Browser Developer Tools (`F12` $\rightarrow$ **Console** & **Network**) show `0` unhandled JavaScript errors or broken asset requests (`404`/`500`).
 - [ ] No scientific notation artifacts (`0E-8` or `0E-12`) appear on `/dashboard/costs`, `/dashboard/runs/{run_id}`, `/dashboard/admin/finops/pricing`, or `/dashboard/admin/finops/budgets`.
 - [ ] Budget violation inline buttons (**Acknowledge**, **Resolve**, **Ignore**) transition violation state and persist across page reloads.

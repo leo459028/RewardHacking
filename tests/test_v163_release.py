@@ -1,4 +1,4 @@
-"""v1.6.3 P3: release anchors, the Scenario 21 E2E mode and the release documents (no browser is started)."""
+"""v1.6.3 P3 (series checks since v1.6.4): release anchors, the Scenario 21 E2E mode and the release documents (no browser is started)."""
 
 from __future__ import annotations
 
@@ -20,15 +20,11 @@ def _read(relative: str) -> str:
     return (ROOT / relative).read_text(encoding="utf-8")
 
 
-def test_v163_release_version_anchors():
+def test_release_version_stays_in_the_v16_series():
+    """Exact anchors live in the latest release test (v1.6.4)."""
     from app.services.finops import FINOPS_CALCULATION_VERSION
 
-    assert app.version == "1.6.3" and FINOPS_CALCULATION_VERSION == "v1.6.3"
-    assert 'version = "1.6.3"' in _read("pyproject.toml")
-    assert "(v1.6.3)" in _read("scripts/security_check.py")
-    assert 'value="v1.6.3"' in _read("app/ui/templates/operations.html")
-    assert 'release_version", "v1.6.3"' in _read("app/ui/routers/operations.py")
-    assert 'assert release_ver == "v1.6.3"' in BROWSER
+    assert app.version.startswith("1.6.") and FINOPS_CALCULATION_VERSION == f"v{app.version}"
 
 
 def test_patch_leaves_the_evaluation_engine_and_schema_alone():
@@ -60,16 +56,12 @@ def _header_at_least(document: str, label: str, minimum: tuple[int, int, int]) -
     return bool(match) and tuple(int(part) for part in match.groups()) >= minimum
 
 
-def test_release_documents_name_this_release_as_current():
+def test_release_documents_keep_v163_in_the_history():
     readme = _read("README.md")
-    assert "## Current Release: `v1.6.3`" in readme and "- **`v1.6.2` (Historical)**" in readme
+    assert "- **`v1.6.3` (Historical)**" in readme and "- **`v1.6.2` (Historical)**" in readme
     assert "Zookeeper" not in readme  # the compose stack runs Kafka in KRaft mode
-    assert "> **Current Version**: `v1.6.3`" in _read("docs/OVERVIEW.md")
-    roadmap = _read("docs/roadmap.md")
-    assert "> **Roadmap Baseline**: `v1.6.3`" in roadmap
-    assert re.search(r"^\| `v1\.6\.3` \| \*\*Current\*\* \|", roadmap, re.M)
-    assert re.search(r"^\| `v1\.6\.4` \| \*\*Next\*\* \|", roadmap, re.M)
-    assert re.search(r"^\| `v1\.6\.2` \| Completed \|", roadmap, re.M)
+    assert "- **`v1.6.3` (Historical)**" in _read("docs/OVERVIEW.md")
+    assert re.search(r"^\| `v1\.6\.3` \| Completed \|", _read("docs/roadmap.md"), re.M)
     for document in ("docs/manual_test.md", "docs/testing_guide.md"):
         assert _header_at_least(document, "> **Testing Baseline**: ", (1, 6, 3)), document
 

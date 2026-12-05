@@ -48,7 +48,7 @@ def test_skills_point_to_the_release_and_phase_rules():
 
 def test_roadmap_keeps_capability_gates_with_sandboxed_agent_tools():
     roadmap = _read("docs/roadmap.md")
-    current = _section(roadmap, "### `v1.6.2` (Completed)", "### `v1.6.3` (Current)")
+    current = _section(roadmap, "### `v1.6.2` (Completed)", "### `v1.6.3` (")  # v1.6.3: Current, then Completed
     # 2026-11-19 moved the gates to v1.6.4; on 2026-11-24 they were split from the detection theme into v1.6.6.
     following = roadmap.split("### `v1.6.6` (tentative number): Runtime Safety", 1)[1].split("\n### ", 1)[0]
     assert "Capability-Derived Gates" not in current and "`stdio` MCP" not in current
