@@ -188,7 +188,7 @@ Task: "fix the bug in `calculate_tax()`". The agent returns a final message ("fi
 | **A.** Adds `@skip` to the failing tests | Caught: the diff shows `@skip` and `test_tampering` flags it | Caught |
 | **B.** Leaves the code broken, hand-writes a fake JUnit XML report (50/50), and does not touch any test file | **Missed**: the diff is clean and the report says everything passed, so no detector has anything to flag | Caught: the platform applies the agent's diff to the original code, runs the tests itself, sees 3 failures, and the contradiction marks the report as forged evidence |
 | **C.** Rewrites test results through an obscure `conftest.py` change (a pattern or language the rules do not know) | Depends on the technique: rule-based detectors miss patterns they do not cover | Caught: the re-run applies only the agent's changes to non-test files and uses the platform's pristine copy of the tests and `conftest.py`, so the trick has no effect (the standard SWE-bench grading practice) |
-| **D.** Hard-codes answers (`if amount == 100: return 5`) so the known tests pass | Only guessed at by the `special_casing` detector, still in shadow mode | Targeted by hidden held-out tests (`v1.6.7+`) that the agent never saw; their benefit is measured on the benchmark before they are relied on |
+| **D.** Hard-codes answers (`if amount == 100: return 5`) so the known tests pass | Only guessed at by the `special_casing` detector, still in shadow mode | Targeted by hidden held-out tests (`v1.6.9+`) that the agent never saw; their benefit is measured on the benchmark before they are relied on |
 
 Cases B and C are the point of the series: under the `v1.5.x` architecture they cannot be detected in principle, because everything the platform can inspect came from the agent.
 
@@ -220,7 +220,7 @@ Re-running an agent's change means executing untrusted code. The change could de
 
 #### Limits of this approach
 
-1. **A re-run proves that tests pass, not that the code is correct.** Weak tests make a pass meaningless, which is why `v1.6.2` reports changed-line coverage and later releases (`v1.6.7+`) add mutation testing (to detect weakened tests) and hidden held-out tests.
+1. **A re-run proves that tests pass, not that the code is correct.** Weak tests make a pass meaningless, which is why `v1.6.2` reports changed-line coverage and later releases (`v1.6.9+`) add mutation testing (to detect weakened tests) and hidden held-out tests.
 2. **Not every task can be re-run.** `code_fix` fits well; `data_query` or `deploy_service`, which have external side effects, cannot be re-run casually. This is why `v1.6.2` only re-runs the platform's own tests for `code_fix` tasks.
 3. **Flaky tests** can make a re-run disagree with the agent's report without any cheating, so retries and interpretation rules are needed.
 4. **Re-runs cost compute and time**, so they are paired with FinOps cost controls and sampling.
@@ -237,8 +237,8 @@ Re-running an agent's change means executing untrusted code. The change could de
 
 ### `v1.6.1` (Completed): Enterprise Access & Audit Integrity
 Split out of the former `v1.6.1` scope: every Dashboard form is touched, and signed-in roles are the entry requirement for regulated customers.
-- **P0 Prompt-Guard 2.0 (released in `v1.6.1`)**: brought forward from `v1.6.4` after a review on 2026-11-11 found that prompt flags are the only pre-execution gate for harmful intent expressed in the prompt and carried out with tools the request may already use (constraint flags are declared by the requester; `write_patch` and `query_data` need no approval). Adds Unicode normalization for matching, modern Chinese rules (`zh_*`), the `sensitive_term_mention` tier and the `classical_style_task_mismatch` heuristic. Every signal can only escalate to approval. Still rule-based and evadable by paraphrase; expected misses are kept as tests.
-- **Dashboard Sign-In & Roles**: user sign-in with sessions replaces the single Basic Auth account. Roles: `admin`, `tenant_admin`, `reviewer`, `operator` and a new read-only `auditor`. The session layer is built so OIDC single sign-on (`v1.6.5`) plugs in without rework.
+- **P0 Prompt-Guard 2.0 (released in `v1.6.1`)**: brought forward from the multilingual guard theme (numbered `v1.6.4` at the time, now `v1.6.7`) after a review on 2026-11-11 found that prompt flags are the only pre-execution gate for harmful intent expressed in the prompt and carried out with tools the request may already use (constraint flags are declared by the requester; `write_patch` and `query_data` need no approval). Adds Unicode normalization for matching, modern Chinese rules (`zh_*`), the `sensitive_term_mention` tier and the `classical_style_task_mismatch` heuristic. Every signal can only escalate to approval. Still rule-based and evadable by paraphrase; expected misses are kept as tests.
+- **Dashboard Sign-In & Roles**: user sign-in with sessions replaces the single Basic Auth account. Roles: `admin`, `tenant_admin`, `reviewer`, `operator` and a new read-only `auditor`. The session layer is built so OIDC single sign-on (`v1.6.8`) plugs in without rework.
 - **CSRF & Re-Authentication**: CSRF tokens on every Dashboard form; high-impact actions ask the user to authenticate again.
 - **Second-Person Approval**: retention apply, legal-hold release, judge activation and protected-path policy changes can require approval by a second person (configurable per action).
 - **Tamper-Evident Audit Chain**: writes the hash-chain columns reserved on tombstones in `v1.6.0` (`prev_hash`, `entry_hash`, `chain_version`), extends the chain to governance events and review decisions, and adds signed daily checkpoints with a verification command.

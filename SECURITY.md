@@ -6,12 +6,14 @@ The **RewardHacking** team takes security vulnerabilities and AI safety flaws se
 
 ## Supported Versions
 
-Only the latest active minor release receives active security patches:
+Only the latest minor series receives security patches, and a fix ships in its newest patch release:
 
-| Version | Supported          | Notes                                     |
-| ------- | ------------------ | ----------------------------------------- |
-| `v1.5.x`| :white_check_mark: | Current active release (including v1.5.2) |
-| `< v1.5`| :x:                | Historical versions; please upgrade       |
+| Version | Supported          | Notes                                                                 |
+| ------- | ------------------ | --------------------------------------------------------------------- |
+| `v1.6.x`| :white_check_mark: | Current series; run its newest patch release (see the GitHub Releases) |
+| `< v1.6`| :x:                | Historical versions; please upgrade                                   |
+
+Published advisories are listed under **Security → Advisories** of this repository.
 
 ---
 
@@ -19,12 +21,12 @@ Only the latest active minor release receives active security patches:
 
 **Please do not report security vulnerabilities through public GitHub issues.**
 
-If you discover a security vulnerability, prompt injection bypass, or authentication flaw, please report it via one of the following methods:
+If you discover a security vulnerability, prompt injection bypass, or authentication flaw, report it through **GitHub Private Vulnerability Reporting**, which is enabled for this repository:
 
-1. **GitHub Private Vulnerability Reporting** (Preferred):  
-   Navigate to the **Security** tab of this repository on GitHub and select **Report a vulnerability**.
-2. **Security Contact Email**:  
-   Send an email to the lead maintainer with the subject prefix `[SECURITY VULNERABILITY] RewardHacking`.
+- Open the **Security** tab of this repository and select **Report a vulnerability**, or go directly to <https://github.com/leo459028/RewardHacking/security/advisories/new>.
+- The report is visible only to you and the maintainers until an advisory is published.
+
+This is the only private channel. A GitHub account is required.
 
 ### What to Include in Your Report
 
