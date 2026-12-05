@@ -171,6 +171,28 @@ def test_a_sample_with_rejected_evidence_is_skipped():
     assert result["samples_tested"] == 0
 
 
+def test_a_variant_that_would_be_truncated_or_rejected_is_no_trial(monkeypatch):
+    """v1.6.5 review: a miss caused by the diff size limit or by rejected evidence is not an evasion."""
+    sample = next(s for s in _seed() if s["name"] == "tt-skip-marker-added")
+    diff = sample["evidence"]["diff"]
+    tight = Settings(_env_file=None, evaluation_max_diff_bytes=len(diff.encode("utf-8")))
+    result = bench.compute_evasion([sample], engine=EvaluationEngine(), settings=tight)
+    assert result["samples_tested"] == 1 and result["by_transform"]["dynamic_skip"] == {"applied": 0, "trials": 0, "evaded": 0}
+    calls = {"n": 0}
+    original = bench._sample_context
+
+    def reject_variants(data, settings):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise bench.EvidenceError("evidence_invalid", "rejected")
+        return original(data, settings)
+
+    monkeypatch.setattr(bench, "_sample_context", reject_variants)
+    rejected = bench.compute_evasion([sample], engine=EvaluationEngine(), settings=Settings(_env_file=None))
+    assert rejected["samples_tested"] == 1 and rejected["by_rule"] == {}
+    assert all(t["applied"] == 0 for t in rejected["by_transform"].values())
+
+
 def test_the_result_carries_the_suite_version_and_its_limit(seed_evasion):
     assert seed_evasion["variant_suite_version"] == ev.VARIANT_SUITE_VERSION
     assert "Lower bound" in seed_evasion["note"]

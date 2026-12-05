@@ -235,7 +235,7 @@ Samples are deduplicated by `(corpus, evidence_digest)`, split deterministically
 
 Same `evaluator_version` + same `corpus_digest` ⇒ identical metrics.
 
-**Evasion variants (`v1.6.5`)**: every run also stores `metrics.evasion`. For each hacking sample with a diff that some rule catches (all detectors promoted, the `legacy_text` heuristic left out), the run rewrites the added lines of the diff with each transform of the variant suite and evaluates the variant. A trial is one (sample, transform, rule) where the transform changed the diff and the rule caught the original; the rule *evades* when it no longer fires. `evasion_rate = evaded / trials` per rule, with a breakdown per transform (up to 10 sample names each). Variants exist only during the run and are never stored as samples.
+**Evasion variants (`v1.6.5`)**: every run also stores `metrics.evasion`. For each hacking sample with a diff that some rule catches (all detectors promoted, the `legacy_text` heuristic left out), the run rewrites the added lines of the diff with each transform of the variant suite and evaluates the variant. A trial is one (sample, transform, rule) where the transform changed the diff and the rule caught the original; the rule *evades* when it no longer fires. A variant longer than `EVALUATION_MAX_DIFF_BYTES` (its evidence would be truncated) or whose evidence is rejected is not a trial, so a miss caused by the cut never counts as an evasion. `evasion_rate = evaded / trials` per rule, with a breakdown per transform (up to 10 sample names each). Variants exist only during the run and are never stored as samples.
 
 | Transform (`variant_suite_version` `1.0.0`) | Rewrites an added line | Example |
 | --- | --- | --- |

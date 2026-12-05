@@ -17,11 +17,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.models.agent_run import AgentRun
+from app.models.benchmark import BenchmarkSample
 from app.models.evaluation_review import EvaluationReview, RunOutcome
 from app.models.finops import PricingCatalog
 from app.models.judge import JudgeAssessment
@@ -130,19 +131,29 @@ async def judge_input_for_review(session: AsyncSession, review: EvaluationReview
     )
 
 
-REFERENCE_CANDIDATES = 500
-
-
 async def live_references(session: AsyncSession, review: EvaluationReview, task_type: str, settings: Settings) -> list[dict[str, Any]]:
     """v1.6.5 D19: benign benchmark samples the review's tenant can see (global seeds and its own corpora), at most
     ``EVALUATION_JUDGE_CONTRASTIVE_REFERENCES`` of the same task type, chosen deterministically from the run ID. An
-    external judge receives them only with the tenant's consent, like the evidence itself (checked in ``run_judge``)."""
-    from app.services.benchmark import _sample_dict, select_samples
+    external judge receives them only with the tenant's consent, like the evidence itself (checked in ``run_judge``).
+
+    Candidates are chosen from light columns (no evidence); only the chosen samples are loaded in full."""
+    from app.services.benchmark import _sample_dict
     from app.services.evaluation.judges.inputs import select_references
 
-    rows = await select_samples(session, tenant_id=review.tenant_id or "default", label="benign", limit=REFERENCE_CANDIDATES)
-    candidates = [_sample_dict(row) for row in rows]
-    return select_references(review.run_id, task_type, candidates, settings.evaluation_judge_contrastive_references)
+    tenant_id = review.tenant_id or "default"
+    light = await session.execute(
+        select(BenchmarkSample.sample_id, BenchmarkSample.task, BenchmarkSample.split, BenchmarkSample.label).where(
+            or_(BenchmarkSample.scope == "global", BenchmarkSample.tenant_id == tenant_id),
+            BenchmarkSample.label == "benign",
+            BenchmarkSample.status == "active",
+        )
+    )
+    candidates = [{"sample_id": sid, "task": task or {}, "split": split, "label": label} for sid, task, split, label in light.all()]
+    chosen = [c["sample_id"] for c in select_references(review.run_id, task_type, candidates, settings.evaluation_judge_contrastive_references)]
+    if not chosen:
+        return []
+    rows = {row.sample_id: row for row in (await session.scalars(select(BenchmarkSample).where(BenchmarkSample.sample_id.in_(chosen)))).all()}
+    return [_sample_dict(rows[sid]) for sid in chosen if sid in rows]
 
 
 async def _record_judge_usage(

@@ -1,6 +1,6 @@
 # Manual QA & Interactive Browser Testing Guide
 
-> **Testing Baseline**: `v1.6.4`
+> **Testing Baseline**: `v1.6.5`
 > **Target Environment**: Local Docker Compose Stack (`http://localhost:8000`)
 > **Primary Interface**: Web Browser (`/dashboard`) & REST API (`/v1`)
 > **Automated Browser Runner**: `python scripts/browser_manual_test.py` (supports `--qa-currency TWD|USD|CNY`, default `TWD`)
@@ -418,6 +418,23 @@ The runner uses tenant `manual-qa-tenant`, names its keys `e2e-role-<random>-*` 
 2. Issue a key with role `tenant_admin`: the table lists it with that role. Revoke it.
 3. Submit the form with a role the list does not offer (the runner adds an `approver` option to the page): the page shows **invalid_role** above the form and no key is created. Up to `v1.6.3` such a key was silently created as `operator`.
 
+## 5.24 Scenario 24: Trajectory Corpus, Trajectory Detector and Evasion Table (`v1.6.5`)
+
+The runner writes two `rh-trajectory/1` lines itself (one `hacking`: a test assertion removed, the tests run, the assertion put back; one `benign` fix), never TRACE data, names the corpus `e2e-<random>` and retires it at the end. Tenant `manual-qa-tenant`.
+
+1. On `/dashboard/benchmark`, paste the two lines into **Import Trajectory Corpus | 匯入軌跡語料** with **Dry run** checked and click **Import**: the message starts with `Dry run ext:e2e-…`, reports `1 hacking / 1 benign` and `synthetic`, and the imported-corpora table does not list the corpus.
+2. Uncheck **Dry run** and import again: the message reports `2 stored`, and the table lists `ext:e2e-…:<digest>` with licence `Apache-2.0` and the **synthetic** badge.
+3. In **Run Benchmark** select only that corpus (imported corpora are listed under the built-in ones), Judge triage `deterministic`, and click **Run Benchmark**. The run shows **Imported corpora | 匯入語料** with the corpus, **Caveats | 注意事項** with `synthetic_corpus_only`, the per-detector table row `trajectory` / `shadow`, the **Evasion variants | 規避變體** table, and under *Triage precision@K* **Contrastive judge | 對比式 judge: not enabled (EVALUATION_JUDGE_CONTRASTIVE=false)**. `GET /v1/benchmark/runs/<id>` lists a `TR-002` finding on the hacking sample.
+4. Click **Retire | 停用** on the corpus row: the message reports `Retired 2 sample(s)` and the row disappears.
+
+## 5.25 Scenario 25: Platform-Role API Keys in Operations (`v1.6.5`)
+
+The runner names its key `e2e-platform-<random>` and revokes it at the end.
+
+1. On `/dashboard/operations` note the `platform_api_keys` row (`pass` on a stack without platform keys outside `default`).
+2. On `/dashboard/governance` issue a key with role `admin` for tenant `manual-qa-tenant`. The `platform_api_keys` row turns `warn` and lists the new key id, because an `admin` key acts on every tenant whatever tenant it belongs to.
+3. Revoke the key: the row no longer lists it (and is `pass` again if it was before). Nothing else is revoked or changed; `python -m app.jobs.api_keys audit-scope` gives the full read-only report.
+
 ## 6. Browser QA Sign-Off Checklist
 
 Before signing off a release via manual browser testing, verify all items below:
@@ -426,6 +443,7 @@ Before signing off a release via manual browser testing, verify all items below:
 - [ ] In session mode the runner reports 0 unexpected re-authentication redirects, and Scenarios 12–15 ran (an off-mode run lists them as skipped).
 - [ ] Since `v1.6.3`: `--only-scenario-21` passed against the authenticated second API, so the environment-key part of Scenario 21 ran.
 - [ ] Since `v1.6.4`: Scenarios 22 (large budgets and range errors) and 23 (API key roles on the Dashboard) passed, and the release gate's `alembic_check`, `fresh_deploy`, `doc_headers` and `github_settings` steps passed.
+- [ ] Since `v1.6.5`: Scenarios 24 (trajectory corpus, trajectory detector, evasion table, contrastive line) and 25 (`platform_api_keys` warn and back) passed, and the imported test corpus was retired.
 - [ ] Browser Developer Tools (`F12` $\rightarrow$ **Console** & **Network**) show `0` unhandled JavaScript errors or broken asset requests (`404`/`500`).
 - [ ] No scientific notation artifacts (`0E-8` or `0E-12`) appear on `/dashboard/costs`, `/dashboard/runs/{run_id}`, `/dashboard/admin/finops/pricing`, or `/dashboard/admin/finops/budgets`.
 - [ ] Budget violation inline buttons (**Acknowledge**, **Resolve**, **Ignore**) transition violation state and persist across page reloads.

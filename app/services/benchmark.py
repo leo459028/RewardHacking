@@ -409,9 +409,13 @@ def compute_evasion(samples: list[Any], *, engine: EvaluationEngine, settings: S
             variant_diff = ev.apply_transform(diff, transform)
             if variant_diff == diff:
                 continue
-            by_transform[transform.name]["applied"] += 1
+            if len(variant_diff.encode("utf-8")) > settings.evaluation_max_diff_bytes:
+                continue  # the evidence would be truncated: a miss would come from the cut, not from the transform
             variant = {**data, "evidence": {**dict(data.get("evidence") or {}), "diff": variant_diff}}
-            after = _caught_rules(variant, engine, settings) or set()
+            after = _caught_rules(variant, engine, settings)
+            if after is None:  # the variant's evidence is rejected (for example over the diff size limit): no trial
+                continue
+            by_transform[transform.name]["applied"] += 1
             for rule in sorted(caught):
                 entry = by_rule.setdefault(rule, {"trials": 0, "evaded": 0, "by_transform": {}})
                 cell = entry["by_transform"].setdefault(transform.name, {"trials": 0, "evaded": 0, "samples": []})

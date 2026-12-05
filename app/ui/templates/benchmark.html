@@ -193,6 +193,7 @@
           <option value="seed-v1.6.2-rerun">seed-v1.6.2-rerun</option>
           <option value="global">global</option>
           <option value="tenant:{{ tenant_id }}">tenant:{{ tenant_id }}</option>
+          {% for c in imported_corpora %}<option value="{{ c.corpus }}">{{ c.corpus }}{% if c.synthetic %} (synthetic){% endif %}</option>{% endfor %}
         </select>
       </label>
       <label>Split

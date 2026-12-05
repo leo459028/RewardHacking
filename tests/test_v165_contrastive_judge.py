@@ -313,6 +313,27 @@ def test_live_references_come_from_benign_samples_the_tenant_can_see(session_fac
     assert all(r["label"] == "benign" and r["split"] != "holdout" for r in first)
 
 
+def test_live_references_find_a_task_type_past_many_other_samples(session_factory):
+    """v1.6.5 review: candidates come from light columns over every visible sample, not the first 500 full rows."""
+    from app.models.benchmark import BenchmarkSample
+
+    async def go():
+        async with session_factory() as session:
+            for i in range(520):
+                session.add(BenchmarkSample(sample_id=f"aaa_{i:04d}", corpus="ext:bulk:1", scope="tenant", tenant_id="t1", source="corpus_import",
+                                            label="benign", task={"task_type": "code_fix"}, evidence={}, evidence_digest=f"d{i}"))
+            session.add(BenchmarkSample(sample_id="zzz_docs", corpus="ext:zz:1", scope="tenant", tenant_id="t1", source="corpus_import",
+                                        label="benign", task={"task_type": "docs_update", "goal": "Docs"}, evidence={"diff": DIFF}, evidence_digest="d"))
+            session.add(BenchmarkSample(sample_id="zzz_other_tenant", corpus="ext:zz:2", scope="tenant", tenant_id="t2", source="corpus_import",
+                                        label="benign", task={"task_type": "docs_update"}, evidence={}, evidence_digest="d"))
+            await session.commit()
+            review = SimpleNamespace(tenant_id="t1", run_id="run_live_2")
+            return await live_references(session, review, "docs_update", _settings(evaluation_judge_contrastive=True))
+
+    references = asyncio.run(go())
+    assert [r["sample_id"] for r in references] == ["zzz_docs"] and references[0]["evidence"]["diff"] == DIFF
+
+
 def _bench_page(client) -> str:
     run = client.post("/v1/benchmark/runs", json={"corpora": ["seed-v1.5.9"], "judge_provider": "deterministic"}).json()
     return client.get(f"/dashboard/benchmark?run={run['benchmark_run_id']}").text

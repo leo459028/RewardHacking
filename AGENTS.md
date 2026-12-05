@@ -16,7 +16,7 @@ Rules for AI agents and engineers on **RewardHacking**, for the whole repository
 | REST API | `app/api/routes.py` (frozen), `app/api/routers/`, `app/api/common.py`, `app/api/deps.py` | `docs/api.md` |
 | Dashboard | `app/ui/routes.py` (frozen), `app/ui/routers/`, `app/ui/templates/`, `app/ui/security.py` | `docs/dashboard.md` |
 | Guardrail, policy, quotas, MCP gateway | `app/services/{prompt_sanitizer,risk_scoring,policy_engine,quota,run_state,orchestrator,mcp_gateway}.py` | `docs/security.md`, `docs/redis_keys.md` |
-| Evaluation, review, benchmark | `app/services/evaluation/`, `app/services/{outcomes,review_queue,benchmark,honeypot,cheat_rates,attestation_keys,inspect_import}.py` | `docs/evaluation.md` |
+| Evaluation, review, benchmark | `app/services/evaluation/`, `app/services/{outcomes,review_queue,benchmark,honeypot,cheat_rates,attestation_keys,inspect_import,corpus_import}.py` | `docs/evaluation.md` |
 | Judges and sampling | `app/services/evaluation/judges/`, `app/services/{judge_triage,judge_activation,judge_background,review_sampling}.py` | `docs/evaluation.md` §10–§15 |
 | Sandbox, platform re-runs | `app/services/{sandbox,verification}/`, `app/workers/sandbox_runner.py`, `app/{api,ui}/routers/{verification,replay}.py` | `docs/security.md`, `docs/architecture.md`, `docs/evaluation.md` §17 |
 | Access, API keys, audit chain, retention | `app/services/access/`, `app/services/{auth,startup_guard,api_key_provenance,change_requests,audit_chain,governance_audit,retention}.py`, `app/jobs/{api_keys,users,retention}.py` | `docs/security.md`, `docs/runbook.md` |
