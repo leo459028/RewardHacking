@@ -410,6 +410,14 @@ The runner uses a fresh tenant `qa-large-budget-<random>` and disables its budge
 2. Submit the form again with hard limit `1000000000000` (13 integer digits): the page shows **amount_out_of_range** above the form and no second budget exists.
 3. On a pricing item's detail page, **Simple Edit** with unit price `0.0000000000001` (13 decimal places) shows **unit_price_out_of_range** and keeps the old price; a pricing import with such a row reports it per row with reason `unit_price_out_of_range` and imports nothing.
 
+## 5.23 Scenario 23: API Key Roles on the Dashboard (`v1.6.4`)
+
+The runner uses tenant `manual-qa-tenant`, names its keys `e2e-role-<random>-*` and revokes the key it creates.
+
+1. On `/dashboard/governance` the **Role** list of the API key form offers `viewer`, `operator`, `admin`, `finops_admin`, `tenant_admin`, `reviewer`, `auditor` and `end_user`; `super_admin` (platform only) and the non-existent `approver` are not offered. `operator` is preselected.
+2. Issue a key with role `tenant_admin`: the table lists it with that role. Revoke it.
+3. Submit the form with a role the list does not offer (the runner adds an `approver` option to the page): the page shows **invalid_role** above the form and no key is created. Up to `v1.6.3` such a key was silently created as `operator`.
+
 ## 6. Browser QA Sign-Off Checklist
 
 Before signing off a release via manual browser testing, verify all items below:

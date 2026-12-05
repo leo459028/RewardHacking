@@ -33,22 +33,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings, get_settings
 from app.models.tenant import Tenant, TenantApiKey
 from app.services import api_key_provenance
-from app.services.auth import generate_api_key, hash_api_key
+from app.services.auth import API_KEY_ROLES, generate_api_key, hash_api_key
 from app.services.governance_audit import add_governance_event
 
 CLI_ACTOR = api_key_provenance.CLI_ACTOR
-# The same roles ``POST /v1/tenants/{tenant_id}/api-keys`` accepts.
-API_KEY_ROLES = (
-    "viewer",
-    "operator",
-    "admin",
-    "super_admin",
-    "finops_admin",
-    "tenant_admin",
-    "reviewer",
-    "auditor",
-    "end_user",
-)
+# v1.6.4 D10: the roles come from app.services.auth (the same list ``POST /v1/tenants/{tenant_id}/api-keys`` uses).
 MAX_NAME_LENGTH = 128
 
 

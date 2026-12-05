@@ -198,6 +198,7 @@ buttons with `can()`, but the server checks every request.
   supersede or disable the platform's budgets, adjust its own cost ledger or release leases (a Dashboard budget
   created by a tenant would supersede the platform's limit); `tenant_admin` may only acknowledge its own tenant's
   violations. A "tighten only" tenant budget rule is a possible later feature.
+- **API key roles** (`v1.6.4`): one list (`app.services.auth.API_KEY_ROLES`) for the API, the CLI and the Dashboard form (which offers all but `super_admin`). Up to `v1.6.3` the Dashboard form offered a non-existent `approver` role and silently issued an `operator` key for it (and for any other unknown value): such keys cannot be told apart afterwards, so review the `operator` keys created on the Dashboard. Every `/v1` endpoint declares its roles or is listed, with a reason, in the contract test `tests/test_v164_roles_and_endpoints.py`; `end_user` keys can no longer read `GET /v1/governance/summary`, `GET /v1/incidents` or `GET /v1/evaluations`.
 - **`auditor`** (D21): reads every view (including platform views) and exports, holds no write permission; every
   existing Dashboard POST answers 403 (sign-out and changing one's own password excepted). As an API key role it is
   treated like `viewer`.

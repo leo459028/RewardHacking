@@ -11,6 +11,7 @@ whose creator is unknown (``unattributed_api_keys``, D20). Seeing the column fol
 from __future__ import annotations
 
 import uuid
+from urllib.parse import urlencode
 from typing import Any, Sequence
 
 from fastapi import APIRouter, Depends, Request
@@ -37,7 +38,7 @@ from app.services.audit_log import (
     revoke_tenant_api_key,
     update_tenant,
 )
-from app.services.auth import generate_api_key, hash_api_key
+from app.services.auth import DASHBOARD_API_KEY_ROLES, generate_api_key, hash_api_key
 from app.ui.routes import dashboard_auth, templates
 from app.ui.security import actor_for, csrf_protect, ensure_permission, needs, principal_of, scoped_tenant
 
@@ -108,6 +109,8 @@ async def dashboard_governance(
             "selected_tenant": selected_tenant,
             "newly_created_key": "",
             "newly_created_key_name": "",
+            "api_key_roles": DASHBOARD_API_KEY_ROLES,
+            "governance_error": request.query_params.get("error", "") if request.query_params.get("error") in GOVERNANCE_ERRORS else "",
             "active": "governance",
             **await _key_provenance_context(session, principal, api_keys),
         },
@@ -189,6 +192,15 @@ async def dashboard_governance_tenant_upsert(
     return RedirectResponse(f"/dashboard/governance?tenant_id={tenant_id}", status_code=303)
 
 
+# v1.6.4 D10: the only error the Governance page echoes back from the query string.
+GOVERNANCE_ERRORS = {"invalid_role"}
+
+
+def _invalid_role(tenant_id: str) -> RedirectResponse:
+    """An unknown role creates no key. Up to v1.6.3 it silently became operator (the form offered "approver")."""
+    return RedirectResponse(f"/dashboard/governance?{urlencode({'tenant_id': tenant_id, 'error': 'invalid_role'})}", status_code=303)
+
+
 async def _issue_tenant_api_key_and_render(
     request: Request,
     session: AsyncSession,
@@ -255,6 +267,8 @@ async def _issue_tenant_api_key_and_render(
             "selected_tenant": tenant_id,
             "newly_created_key": raw_key,
             "newly_created_key_name": name,
+            "api_key_roles": DASHBOARD_API_KEY_ROLES,
+            "governance_error": "",
             "active": "governance",
             **await _key_provenance_context(session, principal_of(request), api_keys),
         },
@@ -273,8 +287,8 @@ async def dashboard_governance_api_key_create_form(
     tenant_id = str(form.get("tenant_id", "default")).strip() or "default"
     name = str(form.get("name", "dashboard-key")).strip() or "dashboard-key"
     role = str(form.get("role", "operator")).strip() or "operator"
-    if role not in {"admin", "operator", "viewer", "finops_admin", "reviewer", "auditor"}:
-        role = "operator"
+    if role not in DASHBOARD_API_KEY_ROLES:  # v1.6.4 D10: refuse, never fall back to operator
+        return _invalid_role(tenant_id)
     return await _issue_tenant_api_key_and_render(
         request,
         session,
@@ -294,8 +308,8 @@ async def dashboard_governance_api_key_create(
     eff_tenant = str(form.get("tenant_id", "")).strip() or tenant_id or "default"
     name = str(form.get("name", "dashboard-key")).strip() or "dashboard-key"
     role = str(form.get("role", "operator")).strip() or "operator"
-    if role not in {"admin", "operator", "viewer", "finops_admin", "reviewer", "auditor"}:
-        role = "operator"
+    if role not in DASHBOARD_API_KEY_ROLES:  # v1.6.4 D10: refuse, never fall back to operator
+        return _invalid_role(eff_tenant)
     return await _issue_tenant_api_key_and_render(
         request,
         session,

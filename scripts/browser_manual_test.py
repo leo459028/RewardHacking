@@ -1641,6 +1641,48 @@ def run_manual_test_suite(
         page.wait_for_load_state("networkidle")
         print(f"[Scenario 22] {large_budget_id} stores 25000000000 JPY for {large_tenant}; 13 integer digits -> amount_out_of_range, nothing created; disabled")
 
+        # Scenario 23 (v1.6.4 D10): the Dashboard API key form offers every API key role except super_admin and no
+        # longer offers the non-existent "approver"; a tampered unknown role answers invalid_role and creates no key
+        # (up to v1.6.3 it silently became operator).
+        role_tenant = "manual-qa-tenant"
+        role_url = f"/dashboard/governance?tenant_id={role_tenant}"
+        role_tag = f"e2e-role-{uuid.uuid4().hex[:8]}"
+        key_form = 'form[action="/dashboard/governance/api-keys"]'
+        step_up(role_url)
+        page.goto(f"{base_url}{role_url}")
+        offered = page.eval_on_selector_all('[data-testid="api-key-role"] option', "options => options.map(o => o.value)")
+        expected_roles = {"viewer", "operator", "admin", "finops_admin", "tenant_admin", "reviewer", "auditor", "end_user"}
+        assert set(offered) == expected_roles, offered
+        page.fill(f'{key_form} input[name="tenant_id"]', role_tenant)
+        page.fill(f'{key_form} input[name="name"]', f"{role_tag}-tenant-admin")
+        page.select_option(f'{key_form} select[name="role"]', "tenant_admin")
+        page.click(f'{key_form} button[type="submit"]')
+        page.wait_for_load_state("networkidle")
+        page.goto(f"{base_url}{role_url}")
+        role_row = page.locator(f'tr:has(td:text-is("{role_tag}-tenant-admin"))')
+        assert role_row.count() == 1 and "tenant_admin" in role_row.inner_text(), "the tenant_admin key is not listed"
+        role_key_id = (role_row.locator('form[action$="/revoke"]').get_attribute("action") or "").rstrip("/").split("/")[-2]
+        assert role_key_id.startswith("key_"), role_key_id
+        step_up(role_url)
+        page.goto(f"{base_url}{role_url}")
+        page.fill(f'{key_form} input[name="tenant_id"]', role_tenant)
+        page.fill(f'{key_form} input[name="name"]', f"{role_tag}-approver")
+        page.eval_on_selector(
+            '[data-testid="api-key-role"]',
+            "select => { const o = document.createElement('option'); o.value = 'approver'; o.text = 'approver'; select.add(o); select.value = 'approver'; }",
+        )
+        page.click(f'{key_form} button[type="submit"]')
+        page.wait_for_load_state("networkidle")
+        assert "invalid_role" in page.inner_text('[data-testid="api-key-role-error"]')
+        assert page.locator(f'tr:has(td:text-is("{role_tag}-approver"))').count() == 0, "an unknown role created a key"
+        step_up(role_url)
+        page.goto(f"{base_url}{role_url}")
+        page.locator(f'form[action="/dashboard/governance/tenants/{role_tenant}/api-keys/{role_key_id}/revoke"] button').click()
+        page.wait_for_load_state("networkidle")
+        page.goto(f"{base_url}{role_url}")
+        assert "Revoked" in page.locator(f'tr:has(td:text-is("{role_tag}-tenant-admin"))').inner_text()
+        print(f"[Scenario 23] Role list offers {len(offered)} roles (no approver, no super_admin); {role_key_id} created as tenant_admin and revoked; unknown role -> invalid_role, no key")
+
         page.goto(f"{base_url}/dashboard/observability")
         obs_html = page.content()
         assert "FinOps" in obs_html
@@ -1690,6 +1732,7 @@ def run_manual_test_suite(
         assert "retention_policy" in ops_html and "sandbox_backend_health" in ops_html and "sandbox_runner_health" in ops_html
         assert "dashboard_auth_mode" in ops_html and "audit_chain_integrity" in ops_html and "dual_control_configured" in ops_html
         assert "api_auth_enabled" in ops_html and "env_created_api_keys" in ops_html and "unattributed_api_keys" in ops_html  # v1.6.3
+        assert "dashboard_csrf_secret" in ops_html and "sandbox_verify_sample_secret" in ops_html and "default_database_password" in ops_html  # v1.6.4
         release_ver = page.input_value('input[name="release_version"]')
         assert release_ver == "v1.6.3"
 

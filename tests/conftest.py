@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import os
 
 import pytest
+from sqlalchemy import event as sa_event
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import asyncio
@@ -11,6 +13,7 @@ from app.core.config import get_settings
 from app.infra.postgres import get_session
 from app.main import app
 from app.models.base import Base
+from app.models.governance_event import GovernanceEvent
 from app.api.deps import get_event_publisher, get_state_store
 from app.services.events import InMemoryEventPublisher
 from app.services.run_state import InMemoryRunStateStore
@@ -71,6 +74,46 @@ def pytest_runtest_makereport(item, call):
         if postgres_required():
             report.outcome = "failed"
             report.longrepr = f"{REQUIRE_ENV}=1: a Postgres test was skipped ({report.longrepr})"
+
+# v1.6.4 D13: with API authentication on, every governance event must say who did it ("system" for the platform itself).
+# Checked here rather than refused at write time: a refused write would lose the audit event. The listener sees ORM
+# inserts, which is how every writer in app/ creates GovernanceEvent rows.
+BLANK_ACTOR_ALLOWLIST: frozenset[str] = frozenset()
+_blank_actor_events: list[str] = []
+_seeding_legacy_rows: list[bool] = [False]
+
+
+@contextlib.contextmanager
+def legacy_governance_rows():
+    """Seed rows the way older releases wrote them (no actor) without tripping the D13 check. Test data only."""
+    _seeding_legacy_rows[0] = True
+    try:
+        yield
+    finally:
+        _seeding_legacy_rows[0] = False
+
+
+def _authentication_on() -> bool:
+    """API authentication on. With it off an API caller is unknown and the event stays blank on purpose
+    (api_key_provenance reports ``no_actor``); Dashboard writers always name someone (``actor_for``)."""
+    return bool(get_settings().auth_enabled)
+
+
+@sa_event.listens_for(GovernanceEvent, "before_insert")
+def _record_blank_actor(mapper, connection, target):  # noqa: ARG001 - SQLAlchemy listener signature
+    if not (target.user_id or "").strip() and not _seeding_legacy_rows[0] and _authentication_on():
+        _blank_actor_events.append(target.event_type)
+
+
+@pytest.fixture(autouse=True)
+def _governance_actor_check():
+    _blank_actor_events.clear()
+    yield
+    found = sorted(set(_blank_actor_events) - BLANK_ACTOR_ALLOWLIST)
+    _blank_actor_events.clear()
+    if found:
+        pytest.fail(f"governance events written with a blank user_id while authentication is on: {found}")
+
 
 @pytest.fixture(autouse=True)
 def _judge_activation_isolation():

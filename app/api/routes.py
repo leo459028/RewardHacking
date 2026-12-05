@@ -64,6 +64,7 @@ from app.schemas.checkpoint import (
 )
 from app.services.events import EventPublisher
 from app.services.auth import (
+    API_KEY_ROLES,
     AuthContext,
     auth_error,
     generate_api_key,
@@ -143,7 +144,7 @@ from app.services.finops import (
 )
 from app.services.orchestrator import OrchestrationResult
 from app.workers.producer import make_event
-from app.api.common import _actor, _query_tenant, _trace_id, raise_if_purged, run_missing
+from app.api.common import _actor, _event_actor, _query_tenant, _trace_id, raise_if_purged, run_missing
 
 router = APIRouter(prefix="/v1", tags=["agent"])
 
@@ -644,6 +645,7 @@ async def post_tenant(
     await persist_governance_event(
         session,
         tenant_id=tenant.tenant_id,
+        user_id=_event_actor(auth_context),
         event_type="tenant.created",
         decision="created",
         reason=f"Tenant {tenant.tenant_id} created.",
@@ -675,6 +677,7 @@ async def patch_tenant(
     await persist_governance_event(
         session,
         tenant_id=tenant.tenant_id,
+        user_id=_event_actor(auth_context),
         event_type="tenant.updated",
         decision="updated",
         reason=f"Tenant {tenant.tenant_id} updated.",
@@ -702,18 +705,7 @@ async def post_tenant_api_key(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "admin")
-    allowed_roles = {
-        "viewer",
-        "operator",
-        "admin",
-        "super_admin",
-        "finops_admin",
-        "tenant_admin",
-        "reviewer",
-        "auditor",  # v1.6.1 D21: read-only key role
-        "end_user",
-    }
-    if payload.role not in allowed_roles:
+    if payload.role not in API_KEY_ROLES:  # v1.6.4 D10: one list for the API, the CLI and the Dashboard
         raise auth_error(422, "invalid_role", "Role must be a supported RBAC role.")
     tenant = await get_tenant(session, tenant_id)
     if tenant is None:
@@ -731,6 +723,7 @@ async def post_tenant_api_key(
     await persist_governance_event(
         session,
         tenant_id=tenant.tenant_id,
+        user_id=_event_actor(auth_context),
         event_type="api_key.created",
         decision="created",
         reason=f"API key {api_key.key_id} created.",
@@ -755,6 +748,7 @@ async def post_revoke_tenant_api_key(
     await persist_governance_event(
         session,
         tenant_id=tenant_id,
+        user_id=_event_actor(auth_context),
         event_type="api_key.revoked",
         decision="revoked",
         reason=f"API key {key_id} revoked.",
@@ -1538,6 +1532,7 @@ async def get_incidents(
     auth_context: AuthContext = Depends(get_auth_context),
     session: AsyncSession = Depends(get_session),
 ):
+    require_role(auth_context, "viewer", "operator", "admin")  # v1.6.4 D11: end_user keys get 403
     tenant_id = _query_tenant(tenant_id, auth_context)
     return await list_incidents(
         session,
@@ -1606,6 +1601,7 @@ async def get_governance_summary(
     auth_context: AuthContext = Depends(get_auth_context),
     session: AsyncSession = Depends(get_session),
 ):
+    require_role(auth_context, "viewer", "operator", "admin")  # v1.6.4 D11: same roles as /governance/events
     tenant_id = _query_tenant(tenant_id, auth_context) or "default"
     summary = await governance_summary(session, tenant_id=tenant_id)
     return GovernanceSummaryResponse(

@@ -63,6 +63,7 @@ configure_logging(settings.log_level)
 async def lifespan(app: FastAPI):
     # v1.6.3 D4 / D17: a production-like APP_ENV with the API or Dashboard authentication off refuses to start.
     startup_guard.enforce_startup_security(get_settings())
+    startup_guard.report_app_env_source(get_settings())
     # v1.5.11: invalid judge profiles (secrets inline, unknown fields, bad values) fail fast at startup.
     load_profiles(get_settings())
     init_engine(settings)

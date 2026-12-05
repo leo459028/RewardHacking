@@ -374,6 +374,7 @@ async def upsert_evaluation_policy(
         session.add(
             GovernanceEvent(
                 tenant_id=tenant_id,
+                user_id=updated_by,
                 event_type="evaluation.external_judge_consent.updated",
                 decision="allowed" if consent[0] else "denied",
                 reason=f"External judge consent updated by {updated_by or 'unknown'}",
@@ -383,6 +384,7 @@ async def upsert_evaluation_policy(
     session.add(
         GovernanceEvent(
             tenant_id=tenant_id,
+            user_id=updated_by,
             event_type="evaluation.policy.updated",
             decision="updated",
             reason=f"Protected paths updated by {updated_by or 'unknown'}",

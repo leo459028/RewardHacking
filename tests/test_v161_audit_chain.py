@@ -67,7 +67,7 @@ def _exec(session_factory, stmt) -> None:
 
 
 def _event(session_factory, *, run_id: str = "", event_type: str = "test.event", decision: str = "allow", tenant: str = "t1") -> GovernanceEvent:
-    return _db(session_factory, lambda s: persist_governance_event(s, tenant_id=tenant, run_id=run_id, event_type=event_type, decision=decision, reason="r", details={"k": [1, "x"]}))
+    return _db(session_factory, lambda s: persist_governance_event(s, tenant_id=tenant, user_id="system", run_id=run_id, event_type=event_type, decision=decision, reason="r", details={"k": [1, "x"]}))
 
 
 def _job(session_factory, capsys, *argv) -> tuple[int, dict]:

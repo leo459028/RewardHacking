@@ -444,6 +444,99 @@ async def _dashboard_auth_mode_check(session: AsyncSession, *, settings: Setting
     )
 
 
+def _dashboard_csrf_secret_check(settings: Settings) -> OperationsCheck:
+    """v1.6.4 D15(a): without DASHBOARD_CSRF_SECRET each API process signs CSRF tokens with its own random secret, so a
+    form rendered by one replica is refused by another. ``warn`` in production with session sign-in; never fails."""
+    configured = bool(settings.dashboard_csrf_secret.get_secret_value())
+    applies = settings.is_production_like and settings.dashboard_auth_mode == "session"
+    if configured or not applies:
+        status = "pass"
+        detail = (
+            "DASHBOARD_CSRF_SECRET is set: every API replica accepts the same Dashboard form tokens."
+            if configured
+            else "Not applicable: only production with Dashboard session sign-in needs a shared CSRF secret."
+        )
+    else:
+        status = "warn"
+        detail = (
+            "DASHBOARD_CSRF_SECRET is unset: each API process uses its own random secret, so with more than one replica "
+            "(or after a restart) Dashboard forms fail with a CSRF error. Set one secret for all replicas."
+        )
+    return OperationsCheck(
+        check_key="dashboard_csrf_secret",
+        status=status,
+        title="Shared Dashboard CSRF secret",
+        detail=detail,
+        metadata={"configured": configured, "applies": applies},
+    )
+
+
+def _sandbox_verify_sample_secret_check(settings: Settings) -> OperationsCheck:
+    """v1.6.4 D15(b): sampled platform re-runs draw with a per-process secret when SANDBOX_VERIFY_SAMPLE_SECRET is unset,
+    so replicas and restarts select different runs. ``warn`` in every environment; never fails."""
+    mode = str(settings.sandbox_verify_mode or "").strip().lower()
+    configured = bool(settings.sandbox_verify_sample_secret.get_secret_value())
+    if mode != "sampled" or configured:
+        status = "pass"
+        detail = (
+            "SANDBOX_VERIFY_SAMPLE_SECRET is set: sampled re-runs select the same runs on every replica."
+            if configured
+            else f"Not applicable: SANDBOX_VERIFY_MODE={mode or 'off'} does not sample."
+        )
+    else:
+        status = "warn"
+        detail = (
+            "SANDBOX_VERIFY_MODE=sampled without SANDBOX_VERIFY_SAMPLE_SECRET: each process draws with its own random "
+            "secret, so which runs are re-run differs between replicas and changes on restart. Set a shared secret."
+        )
+    return OperationsCheck(
+        check_key="sandbox_verify_sample_secret",
+        status=status,
+        title="Shared sandbox re-run sampling secret",
+        detail=detail,
+        metadata={"mode": mode or "off", "configured": configured},
+    )
+
+
+DEFAULT_DATABASE_PASSWORD = "app"  # docker-compose.yml and the POSTGRES_DSN default
+
+
+def _uses_default_database_password(dsn: str) -> bool:
+    from sqlalchemy.engine import make_url
+
+    try:
+        return make_url(dsn).password == DEFAULT_DATABASE_PASSWORD
+    except Exception:  # an unparsable DSN is reported elsewhere (the API cannot connect)
+        return False
+
+
+def _default_database_password_check(settings: Settings) -> OperationsCheck:
+    """v1.6.4 D15(c): production still uses the example database password. The DSN and the password are never
+    copied into the detail or the metadata; only a boolean. ``warn``; never fails."""
+    default_password = _uses_default_database_password(settings.postgres_dsn)
+    applies = settings.is_production_like
+    if default_password and applies:
+        status = "warn"
+        detail = (
+            "POSTGRES_DSN uses the example database password from docker-compose.yml. Change the database user's "
+            "password and update POSTGRES_DSN on every service."
+        )
+    else:
+        status = "pass"
+        detail = (
+            "POSTGRES_DSN does not use the example database password."
+            if not default_password
+            else "Not applicable: the example database password is accepted in dev / test."
+        )
+    return OperationsCheck(
+        check_key="default_database_password",
+        status=status,
+        title="Database password changed from the example",
+        detail=detail,
+        metadata={"default_password": default_password, "applies": applies},
+    )
+
+
 def _api_auth_enabled_check(settings: Settings) -> OperationsCheck:
     """v1.6.3 D4: the /v1 API must require API keys outside dev / test (the API also refuses to start then)."""
     production_like = settings.is_production_like
@@ -469,6 +562,12 @@ def _api_auth_enabled_check(settings: Settings) -> OperationsCheck:
 
 
 ENV_CREATED_KEYS_SHOWN = 10
+# v1.6.4 D16: metadata lists at most this many key IDs (count stays the real number, truncated says when cut).
+KEY_IDS_IN_METADATA = 50
+
+
+def _capped(key_ids: list[str]) -> list[str]:
+    return key_ids[:KEY_IDS_IN_METADATA]
 
 
 async def _env_created_api_keys_check(session: AsyncSession) -> OperationsCheck:
@@ -480,7 +579,8 @@ async def _env_created_api_keys_check(session: AsyncSession) -> OperationsCheck:
     key_ids = [key.key_id for key in keys]
     metadata = {
         "count": len(key_ids),
-        "key_ids": key_ids,
+        "key_ids": _capped(key_ids),
+        "truncated": len(key_ids) > KEY_IDS_IN_METADATA,
         "tenants": sorted({key.tenant_id for key in keys}),
         "runbook": api_key_provenance.RUNBOOK_SECTION,
     }
@@ -522,9 +622,10 @@ async def _unattributed_api_keys_check(session: AsyncSession) -> OperationsCheck
     no_event = [key.key_id for key, creator in rows if creator.reason != api_key_provenance.UNKNOWN_NO_ACTOR_REASON]
     metadata = {
         "count": len(key_ids),
-        "key_ids": key_ids,
-        "no_actor": no_actor,
-        "no_event": no_event,
+        "key_ids": _capped(key_ids),
+        "truncated": len(key_ids) > KEY_IDS_IN_METADATA,
+        "no_actor": _capped(no_actor),
+        "no_event": _capped(no_event),
         "tenants": sorted({key.tenant_id for key, _ in rows}),
         "runbook": api_key_provenance.RUNBOOK_SECTION,
     }
@@ -921,6 +1022,9 @@ async def compute_operations_readiness(
     ]
 
     checks.append(_api_auth_enabled_check(settings))
+    checks.append(_dashboard_csrf_secret_check(settings))
+    checks.append(_sandbox_verify_sample_secret_check(settings))
+    checks.append(_default_database_password_check(settings))
     checks.append(await _env_created_api_keys_check(session))
     checks.append(await _unattributed_api_keys_check(session))
     # v1.6.3 D5: "production" is every APP_ENV other than dev / test (it used to be only the exact value "prod").

@@ -61,8 +61,9 @@ class Settings(BaseSettings):
     # itself is set explicitly (true -> session, false -> off). With neither set, the mode is session.
     dashboard_auth_enabled: bool = False
     # Deprecated since v1.6.1 (Basic Auth was removed; D14). Ignored; the operations check warns when still set.
-    dashboard_username: str = "admin"
-    dashboard_password: str = "admin"
+    # v1.6.4 D14: None means unset, so any value (admin / admin included) counts as set.
+    dashboard_username: str | None = None
+    dashboard_password: str | None = None
     # v1.6.1 Enterprise Access (D9, D12, D13, D15, D17, D26): personal accounts and server-side sessions.
     # off = no sign-in (local development only; a synthetic local-admin principal) | session = sign-in required.
     dashboard_auth_mode: str = ""
@@ -394,8 +395,8 @@ class Settings(BaseSettings):
 
     @property
     def dashboard_legacy_credentials_set(self) -> bool:
-        """D14: DASHBOARD_USERNAME / DASHBOARD_PASSWORD changed from their defaults although they are no longer used."""
-        return (self.dashboard_username, self.dashboard_password) != ("admin", "admin")
+        """D14: DASHBOARD_USERNAME / DASHBOARD_PASSWORD are set although they are no longer used (v1.6.4: any value)."""
+        return self.dashboard_username is not None or self.dashboard_password is not None
 
     @property
     def judge_key_env_allowlist(self) -> frozenset[str]:

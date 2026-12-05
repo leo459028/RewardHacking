@@ -71,6 +71,7 @@
   </div>
   <div class="panel">
     <h2>Issue Tenant API Key <span class="heading-note">簽發租戶 API 金鑰</span></h2>
+    {% if governance_error %}<div class="error" role="alert" data-testid="api-key-role-error">{{ governance_error }}: choose one of the listed roles; no key was created. | 角色無效，未建立金鑰。</div>{% endif %}
     {% if can("api_keys.manage", "platform") %}<form method="post" action="/dashboard/governance/api-keys" class="form-grid">
       {{ csrf_input() }}
       <label>Tenant ID
@@ -80,13 +81,7 @@
         <input name="name" value="v156-portal-key" required>
       </label>
       <label>Role
-        <select name="role">
-          <option value="operator">operator</option>
-          <option value="viewer">viewer</option>
-          <option value="auditor">auditor</option>
-          <option value="approver">approver</option>
-          <option value="admin">admin</option>
-        </select>
+        <select name="role" data-testid="api-key-role">{% for role in api_key_roles %}<option value="{{ role }}"{% if role == 'operator' %} selected{% endif %}>{{ role }}</option>{% endfor %}</select>
       </label>
       <label>&nbsp;
         <button class="button" type="submit">Create API Key</button>

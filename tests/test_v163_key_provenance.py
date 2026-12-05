@@ -38,6 +38,7 @@ from app.services.governance_audit import add_governance_event
 from app.services.run_state import InMemoryRunStateStore
 from tests.auth_helpers import seed_db_api_key
 from tests.openapi_contract import route_owners
+from tests.conftest import legacy_governance_rows
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV_KEY = "env-" + "provenance-key-v163"
@@ -157,7 +158,8 @@ def _seed(session_factory, *, keys=(), events=()) -> None:
                 )
             await session.commit()
 
-    _run(scenario())
+    with legacy_governance_rows():  # v1.6.4 D13: these rows imitate events older releases wrote
+        _run(scenario())
 
 
 def _creators(session_factory, tenant_id: str | None = None) -> dict[str, provenance.KeyCreator]:

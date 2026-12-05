@@ -256,3 +256,13 @@ Migration `202612050001` widens seven FinOps columns to the types the models alr
 - **Values do not change**: the application writes amounts with 8 decimal places and quantities with 6, which fit both shapes; the measurement compared every `usage_events.quantity` and `cost_events` amount before and after (numerically equal).
 - **After the upgrade**: `alembic check` reports `No new upgrade operations detected.` Budgets of 10 billion or more (for example in JPY) can be stored; amounts with more than 12 integer digits and unit prices with more than 12 decimal places answer `422` (`amount_out_of_range`, `unit_price_out_of_range`).
 - **Rollback**: `alembic downgrade 202611180002` refuses (`downgrade_refused: ...`) while any row would not fit the old types; see [`migrations.md`](migrations.md).
+
+### 19. Settings Warnings on the Operations Page (`v1.6.4`)
+
+Three `warn` checks on `/dashboard/operations` report settings that work on one process but not across replicas or in production. None of them fails the page or stops the API.
+
+- **`dashboard_csrf_secret`** (production-like `APP_ENV` with Dashboard session sign-in): `DASHBOARD_CSRF_SECRET` is empty, so each API process signs the sign-in form with its own random key. With two or more replicas, or after a restart, the sign-in form fails with a CSRF error. Set the same secret on every replica that serves the Dashboard.
+- **`sandbox_verify_sample_secret`** (every environment, when `SANDBOX_VERIFY_MODE=sampled`): without `SANDBOX_VERIFY_SAMPLE_SECRET` each process draws with its own secret, so which runs get a platform re-run differs between replicas and changes on restart. Set a shared secret.
+- **`default_database_password`** (production-like `APP_ENV`): `POSTGRES_DSN` still uses the example password `app` from `docker-compose.yml`. Change the database user's password (`ALTER ROLE app PASSWORD '...'`), then update `POSTGRES_DSN` on the API, worker and sandbox runner. The check stores only a boolean; the DSN and the password never appear on the page.
+
+Also in `v1.6.4`: the `env_created_api_keys` and `unattributed_api_keys` checks list at most 50 key IDs in their metadata (`truncated: true` beyond that; the counts stay exact; `python -m app.jobs.api_keys list` gives the full list), and the API logs one `INFO` line at start-up when `APP_ENV` is not set and the program default applies.

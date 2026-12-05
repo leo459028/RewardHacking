@@ -18,7 +18,7 @@ Application configuration is loaded from environment variables and local `.env` 
 | `API_HOST` | `0.0.0.0` | Ingress binding host interface |
 | `API_PORT` | `8000` | Ingress HTTP port |
 | `RH_AUTO_MIGRATE` | `true` | `v1.6.2`, read by the container start command: `true` runs `alembic upgrade head` before the API starts and a failed migration stops the start; set `false` on all but one replica |
-| `POSTGRES_DSN` | `postgresql+asyncpg://app:app@localhost:5432/app` | SQLAlchemy asynchronous PostgreSQL connection string |
+| `POSTGRES_DSN` | `postgresql+asyncpg://app:app@localhost:5432/app` | SQLAlchemy asynchronous PostgreSQL connection string. `v1.6.4`: outside `dev` / `test`, the example password `app` is reported by the `default_database_password` operations check (warn) |
 | `REDIS_URL` | `redis://localhost:6379/0` | Redis URI for run states, circuit breakers, and tenant quotas |
 | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka broker endpoints for asynchronous event messaging |
 | `KAFKA_REQUEST_TOPIC` | `agent.requests` | Topic for queued agent execution requests |
@@ -42,12 +42,12 @@ Application configuration is loaded from environment variables and local `.env` 
 | `DASHBOARD_SESSION_IDLE_MINUTES` | `30` | A session ends after this much inactivity |
 | `DASHBOARD_SESSION_MAX_HOURS` | `8` | A session ends this long after sign-in, active or not |
 | `DASHBOARD_REAUTH_MAX_AGE_SECONDS` | `300` | High-risk Dashboard actions (`STEP_UP_PERMISSIONS`) need a sign-in or password re-entry this recent; otherwise they redirect to `/dashboard/reauth` and do not run |
-| `DASHBOARD_CSRF_SECRET` | *(empty)* | `v1.6.1`: signs the short-lived sign-in form cookie `rh_login_csrf`. Empty uses a random per-process key; set the same value on every API replica that serves the Dashboard. Signed-in forms use a per-session secret instead |
+| `DASHBOARD_CSRF_SECRET` | *(empty)* | `v1.6.1`: signs the short-lived sign-in form cookie `rh_login_csrf`. Empty uses a random per-process key; set the same value on every API replica that serves the Dashboard. Signed-in forms use a per-session secret instead. `v1.6.4`: outside `dev` / `test` with session sign-in, an empty value is reported by the `dashboard_csrf_secret` operations check (warn) |
 | `DASHBOARD_LOGIN_MAX_FAILURES` | `5` | Consecutive wrong passwords that lock an account |
 | `DASHBOARD_LOGIN_LOCKOUT_MINUTES` | `15` | Lock duration; during a lock even the right password is refused |
 | `DASHBOARD_PASSWORD_MIN_LENGTH` | `12` | Minimum password length (cannot be set below 12). Passwords may not equal the username or appear on the built-in common-password list; no character-class rules |
 | `DASHBOARD_PASSWORD_SCRYPT_N` / `_R` / `_P` | `32768` / `8` / `3` | scrypt cost (an OWASP Password Storage Cheat Sheet equivalent option, about 32 MiB per hash). `N` must be a power of 2. Hashes with a lower cost are upgraded at the next successful sign-in |
-| `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` | `admin` / `admin` | **Deprecated in `v1.6.1` and ignored** (Basic Auth was removed); the operations check `dashboard_auth_mode` warns while they differ from the defaults |
+| `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` | unset | **Deprecated in `v1.6.1` and ignored** (Basic Auth was removed); the operations check `dashboard_auth_mode` warns while either is set (since `v1.6.4` any value counts, `admin` / `admin` included) |
 | `QUOTA_ENABLED` | `true` | Enables Redis rate limiting and high-risk quotas |
 | `TENANT_REQUEST_LIMIT_PER_MINUTE` | `60` | Default sliding-window request quota per tenant |
 | `TENANT_HIGH_RISK_LIMIT_PER_HOUR` | `10` | Default hourly ceiling for high-risk requests per tenant |
@@ -79,7 +79,7 @@ Application configuration is loaded from environment variables and local `.env` 
 | `SANDBOX_IMAGES` | `{}` | JSON object of allowed sandbox images, for example `{"python": "ghcr.io/<owner>/rewardhacking-sandbox-python@sha256:<digest>"}` |
 | `SANDBOX_ARTIFACT_MAX_BYTES` | `20971520` | Size limit of one uploaded and one stored verification snapshot |
 | `SANDBOX_VERIFY_MODE` | `off` | Platform re-runs after an outcome: `off`, `sampled` or `all`. Any other value counts as `off`. Manual re-runs work in every mode |
-| `SANDBOX_VERIFY_SAMPLE_RATE`, `SANDBOX_VERIFY_SAMPLE_SECRET` | `0`, *(empty)* | Sampling rate (0 to 1) and HMAC secret for `sampled` mode. Without a secret the draw changes when the process restarts |
+| `SANDBOX_VERIFY_SAMPLE_RATE`, `SANDBOX_VERIFY_SAMPLE_SECRET` | `0`, *(empty)* | Sampling rate (0 to 1) and HMAC secret for `sampled` mode. Without a secret the draw changes when the process restarts. `v1.6.4`: `sampled` mode without a secret is reported by the `sandbox_verify_sample_secret` operations check (warn, every environment) |
 | `SANDBOX_VERIFY_DAILY_CAP_PER_TENANT` | `50` | Maximum platform re-runs per tenant and UTC day, manual requests included. Further requests are stored as `skipped` with `daily_cap` |
 | `SANDBOX_VERIFY_FLAKY_RETRIES` | `2` | Extra after runs when the first one has failures; tests whose result does not repeat are marked `flaky` |
 | `SANDBOX_VERIFY_TIMEOUT_SECONDS` | `300` | Time limit of each test run inside a re-run (capped by `SANDBOX_MAX_TIMEOUT_SECONDS`) |
