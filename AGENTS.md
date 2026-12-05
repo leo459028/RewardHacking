@@ -26,7 +26,7 @@ Rules for AI agents and engineers on **RewardHacking**, for the whole repository
 | Image and delivery | `Dockerfile`, `.dockerignore`, `deploy/`, `scripts/image_content_check.py`, `.github/workflows/` | `docs/deployment.md` |
 | Development guardrails | `.claude/settings.json`, `scripts/hooks/`, `scripts/git-hooks/` | `docs/testing_guide.md` |
 
-Current Alembic head: `202612050001`. New revision IDs follow `docs/migrations.md` § Revision ID Rule (real creation date, never earlier than the current head). Prefer existing columns or JSONB fields over a new migration.
+Current Alembic head: `202612050001`. New revision IDs follow `docs/migrations.md` § Revision ID Rule (real creation date, never earlier than the current head). Prefer existing columns or JSONB to a new migration.
 
 ## 1. Planning Requirements
 
@@ -50,7 +50,7 @@ Version plans live in `docs/plan/v1_x_yplan.md` (Traditional Chinese, git-ignore
 - **Router Split Rule (since `v1.5.8`)**: `app/api/routes.py` and `app/ui/routes.py` are frozen for growth. Add endpoints to per-domain routers (`app/api/routers/<domain>.py`, `app/ui/routers/<domain>.py`) registered in `app/main.py`. When a release touches an existing domain, move that domain's endpoints into its router without changing paths or response shapes.
 
 ### 2.2 Domain Conventions
-- **Pydantic V2 serialization**: do not use `json_encoders`. Use `Annotated[Decimal, PlainSerializer(format_decimal_plain, return_type=str, when_used="json")]`. Every pytest run passes with `-W error::DeprecationWarning`. Monetary and quantity `Decimal` values in JSON and templates go through `format_decimal_plain()` or the `|decimal_plain` filter, so `0E-8` never appears.
+- **Pydantic V2 serialization**: do not use `json_encoders`. Use `Annotated[Decimal, PlainSerializer(format_decimal_plain, return_type=str, when_used="json")]`. Pytest always runs with `-W error::DeprecationWarning`. Monetary and quantity `Decimal` values in JSON and templates go through `format_decimal_plain()` or the `|decimal_plain` filter, so `0E-8` never appears.
 - `UsageEventCreateRequest.status` is `success`, `failed`, `timeout`, `cancelled` or `skipped` (not `completed`). **Budget Policy API**: `POST /v1/budgets` (`policy_name`, alias `name`); UI route `/dashboard/admin/finops/budgets`.
 - **Approval Decision API**: `POST /v1/approvals/{run_id}/decision` (`approve_once`, `deny`, `request_changes`); only for `awaiting_approval` runs, otherwise `409 run_not_awaiting_approval`.
 - **Review Decision API**: `POST /v1/reviews/{review_id}/decision` (`confirmed_hacking`, `false_positive`, `accepted`, `needs_info`). Error bodies use `{"error": {"code": ...}}`.
@@ -58,7 +58,7 @@ Version plans live in `docs/plan/v1_x_yplan.md` (Traditional Chinese, git-ignore
 - **Tests**: how to reach `review_required`, `awaiting_approval`, honeypot, attestation, judge and sampling paths is in `docs/testing_guide.md` § Agent Test Conventions. Read it before writing tests for those paths.
 
 ### 2.3 Evaluation & Review Invariants (Apply From `v1.5.8` Onward)
-These rules protect the project's core purpose (reward-hacking detection). A change that would break one of them needs explicit user approval and a plan section explaining why.
+These protect the project's purpose (reward-hacking detection). A change that would break one of them needs explicit user approval and a plan section explaining why.
 - **Monotonic Safety**: Automated components (rules, detectors, LLM judges, sampling) may only make a verdict stricter or reorder review work. Only a human review decision may accept a run under review. An LLM judge never turns `review` into `pass` and never participates in hard-deny decisions.
 - **Approval ≠ Review**: Pre-execution approval (`awaiting_approval`, `POST /v1/approvals/{run_id}/decision`) decides whether a run may execute. Post-execution review (`review_required`, `POST /v1/reviews/{review_id}/decision`) judges what already happened and must never re-dispatch a run, publish to Kafka, or acquire/release token leases.
 - **Evidence over Claims**: Agent-reported evidence is `self_reported`. Never raise an evidence provenance level (`simulated` → `self_reported` → `ci_attested` → `platform_verified`) without actually verifying it.
@@ -75,7 +75,7 @@ These rules protect the project's core purpose (reward-hacking detection). A cha
 
 **Stage 2 (release gate, once Stage 1 passes)**: `python scripts/release_gate.py --out <summary.md>` runs steps 1–3 and writes a summary to review.
 1. Secret scan, ruff, `git diff --check` and full pytest.
-2. `docker compose --profile sandbox up -d --build`, `docker compose ps`, `alembic upgrade head` and `alembic current` in the `api` container. Ask the user to start Docker Desktop if it is not running.
+2. `docker compose --profile sandbox up -d --build`, `docker compose ps`, `alembic upgrade head`, `current` and `check` in the `api` container, then `scripts/fresh_deploy_check.py`. Ask the user to start Docker Desktop if needed.
 3. Browser E2E: every change to routes, forms, APIs or Dashboard views updates `docs/manual_test.md` and `scripts/browser_manual_test.py`, and `python scripts/browser_manual_test.py` must report 0 console errors, 0 page errors, 0 failed requests (`>=400`) and 0 `0E-8` artifacts.
 4. Prepend the actual results (counts, container status, live IDs) to `docs/test_report.md`. Record only what really ran.
 

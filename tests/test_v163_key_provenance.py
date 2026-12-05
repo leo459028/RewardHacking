@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.api.deps import get_event_publisher, get_state_store
-from app.core.config import Settings, get_settings
+from app.core.config import get_settings
 from app.infra.postgres import get_session
 from app.jobs import api_keys as api_keys_cli
 from app.main import app
@@ -47,9 +47,8 @@ SETTINGS_KEYS = ["APP_ENV", "AUTH_ENABLED", "API_KEYS", "DASHBOARD_AUTH_MODE", "
 
 
 @pytest.fixture(autouse=True)
-def _no_local_env_file(monkeypatch):
-    # A developer's local .env must not decide these tests (CI has none).
-    monkeypatch.setitem(Settings.model_config, "env_file", None)
+def _fresh_settings():
+    # tests/conftest.py keeps a developer's .env out (v1.6.4 D19); each test builds its own Settings.
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

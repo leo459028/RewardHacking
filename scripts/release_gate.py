@@ -58,6 +58,8 @@ STEPS: tuple[Step, ...] = (
     Step("alembic_current", "docker", ("docker", "compose", "exec", "-T", "api", "alembic", "current"), 120),
     # v1.6.4 D6: the models and the migrations describe the same schema on the release's own Postgres.
     Step("alembic_check", "docker", ("docker", "compose", "exec", "-T", "api", "alembic", "check"), 300),
+    # v1.6.4 D17: the candidate image (built above as rewardhacking-api) deployed fresh from the release compose example.
+    Step("fresh_deploy", "docker", (PY, "scripts/fresh_deploy_check.py", "--image", "rewardhacking-api:latest"), 1500),
     Step("browser_e2e", "e2e", (PY, "scripts/browser_manual_test.py"), 1800),
 )
 
@@ -81,6 +83,10 @@ def extract_facts(step: Step, output: str) -> dict[str, str]:
             facts["head"] = head.group(1)
     elif step.key == "alembic_check":
         facts["result"] = "clean" if "No new upgrade operations detected." in output else "differences"
+    elif step.key == "fresh_deploy":
+        match = re.search(r"fresh deploy check: (\d+)/(\d+) passed", output)
+        if match:
+            facts["passed"], facts["total"] = match.group(1), match.group(2)
     elif step.key == "import_contracts":
         match = _CONTRACTS_RE.search(output)
         if match:

@@ -97,6 +97,11 @@ jobs:
       - name: Scan image content
         run: python scripts/image_content_check.py --image rewardhacking:ci
 
+      # v1.6.4 D18: the image refuses to start with API authentication or Dashboard sign-in off under its own APP_ENV
+      # (Dockerfile ENV APP_ENV=prod). No database is needed: the refusal comes before any connection.
+      - name: Startup refusals
+        run: python scripts/fresh_deploy_check.py --refusal-only --image rewardhacking:ci
+
       - name: Build sandbox image (not pushed)
         run: docker build -t rewardhacking-sandbox-python:ci docker/sandbox-python
 

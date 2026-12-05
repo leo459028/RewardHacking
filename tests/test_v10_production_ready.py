@@ -188,6 +188,9 @@ def test_prod_readiness_passes_with_fresh_safety_regression_evidence(
         DASHBOARD_PASSWORD_SCRYPT_N="16",
         # v1.6.1 D38 (Q4): production should put purge apply and legal-hold release under dual control.
         DUAL_CONTROL_ACTIONS="retention.apply,legal_hold.release",
+        # v1.6.4 D15: replicas share the Dashboard CSRF secret and the database password is not the example one.
+        DASHBOARD_CSRF_SECRET="v10-csrf-" + "secret-not-real",
+        POSTGRES_DSN="postgresql+asyncpg://app:" + "not-the-example" + "@localhost:5432/app",
     )
     _use_audit_chain_key(monkeypatch)
     _seed_dashboard_admin(session_factory)

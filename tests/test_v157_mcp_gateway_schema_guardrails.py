@@ -408,7 +408,14 @@ def test_v157_budget_policy_mcp_server_and_specific_tool_scopes(client):
     assert forecast.status_code == 200
 
 
-def test_v157_per_mcp_server_fixed_window_quota(client):
+def test_v157_per_mcp_server_fixed_window_quota(client, monkeypatch):
+    # v1.6.4 D21: the window is the wall-clock minute; crossing a minute boundary between the calls reset it and the
+    # second call was allowed. Pin the clock inside one minute.
+    from datetime import datetime, timezone
+
+    from app.services import mcp_gateway
+
+    monkeypatch.setattr(mcp_gateway, "_utc_now", lambda: datetime(2026, 12, 5, 12, 0, 30, tzinfo=timezone.utc))
     tenant = "v157-quota"
     _register_server(client, "mcp-quota-small", quota_per_minute=2)
     _register_tool(client, "quota_tool_a", "mcp-quota-small")

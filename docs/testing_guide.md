@@ -35,13 +35,23 @@ python scripts/browser_manual_test.py --only-scenario-21 --base-url http://local
 
 ### Postgres Tests (`v1.6.4`)
 
-Tests marked `@pytest.mark.postgres` need a real Postgres: column precision, `alembic check`, downgrade guards and (from P3a) locking. They read `RH_TEST_POSTGRES_DSN`, never `POSTGRES_DSN`, and each module creates and drops scratch databases next to the one in the DSN, so the user needs `CREATEDB` and the named database is never written to (`tests/postgres_helpers.py`). Without the variable they are skipped; with `RH_REQUIRE_POSTGRES_TESTS=1` a missing DSN stops the run and a skipped Postgres test fails. Locally, with the compose `postgres` service running:
+Tests marked `@pytest.mark.postgres` need a real Postgres: column precision, `alembic check`, downgrade guards and locking (`tests/test_v164_postgres_concurrency.py`: a sandbox job is claimed once, change requests for one target are serialized, concurrent audit chain appends stay one linked sequence; each test holds a lock and checks in `pg_stat_activity` that the other session waits, so nothing depends on timing). They read `RH_TEST_POSTGRES_DSN`, never `POSTGRES_DSN`, and each module creates and drops scratch databases next to the one in the DSN, so the user needs `CREATEDB` and the named database is never written to (`tests/postgres_helpers.py`). Without the variable they are skipped; with `RH_REQUIRE_POSTGRES_TESTS=1` a missing DSN stops the run and a skipped Postgres test fails. Locally, with the compose `postgres` service running:
 
 ```bash
 RH_TEST_POSTGRES_DSN=postgresql+asyncpg://app:app@localhost:5432/postgres pytest -m postgres -q -W error::DeprecationWarning
 ```
 
 (PowerShell: `$env:RH_TEST_POSTGRES_DSN = "postgresql+asyncpg://app:app@localhost:5432/postgres"` first.) The scratch databases are named `rh_v164_*` and are dropped at the end of each module even when a test fails.
+
+### Test Isolation (`v1.6.4`)
+
+The suite never reads a developer's `.env`: `tests/conftest.py` clears `Settings.model_config["env_file"]` before any test builds settings, so a local run and CI (which has no `.env`) see the same values. Each environment override in `tests/conftest.py` is marked `[default]` (the suite runs with a value other than the program default, for example `AUTH_ENABLED=false`) or `[isolation]` (it equals the default and only shields the suite from a developer's shell). A test that needs a value sets it with `monkeypatch.setenv` and clears the `get_settings` cache.
+
+Flaky tests are fixed, never retried: `v1.6.4` removed two sources. The built-in internal prices took effect when they were first seeded, which could fall after the usage that seeded them (one run in about 40 then recorded a spurious `missing_pricing_rule`; the prices now apply from 2000-01-01), and the MCP server quota test crossed the wall-clock minute (its window clock, `mcp_gateway._utc_now`, is pinned in the test).
+
+### Fresh Deployment Check (`v1.6.4`)
+
+`python scripts/fresh_deploy_check.py --image <candidate>` deploys the candidate image from `deploy/docker-compose.release.example.yml` unchanged and checks what a new operator gets: the old `demo-key` and keys in `API_KEYS` are refused (401, same body as a wrong key), `AUTH_ENABLED=false` and `DASHBOARD_AUTH_MODE=off` refuse to start under the image's own `APP_ENV`, the Dashboard redirects to sign-in, and the first key from the documented CLI command works. It first checks that the example's default image is `ghcr.io/leo459028/rewardhacking:v<version>`, tags the candidate with that name locally (never pulling the published image) and restores the tag afterwards; it uses its own compose project `rhfresh<random>` with no published port and removes only that project (`--keep-on-failure` leaves it up for inspection). The release gate runs it as `fresh_deploy` on the image the `docker_build` step built; the CI `image` job runs the two start-up refusals alone (`--refusal-only`, no database).
 
 > **Mandatory Release Requirement**: Every new version release must update [`docs/manual_test.md`](manual_test.md) and `scripts/browser_manual_test.py` to cover new UI/API capabilities and pass the full browser E2E suite with zero console/page/HTTP errors before sign-off.
 

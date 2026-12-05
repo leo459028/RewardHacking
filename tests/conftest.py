@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import asyncio
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.infra.postgres import get_session
 from app.main import app
 from app.models.base import Base
@@ -18,24 +18,31 @@ from app.api.deps import get_event_publisher, get_state_store
 from app.services.events import InMemoryEventPublisher
 from app.services.run_state import InMemoryRunStateStore
 
-# v1.5.10: the uniform random audit slice draws with a per-process secret by default. Disable it for the
-# suite so older tests that expect clean outcomes to stay ``completed`` are deterministic; the v1.5.10
-# tests enable it explicitly with a fixed EVALUATION_SAMPLE_SECRET. Settings are read lazily, so this
-# takes effect before any test builds them.
+# v1.6.4 D19: no test reads a developer's .env (CI has none, so a test that passed only because of it hid a dependency).
+# Settings reads model_config["env_file"] when it is built, and nothing builds one at import time.
+PRODUCT_ENV_FILE = Settings.model_config.get("env_file")
+Settings.model_config["env_file"] = None
+get_settings.cache_clear()
+
+# Environment overrides. Two kinds, marked on each:
+#   [default]   the suite runs with a value other than the program default; tests that need the default set it back.
+#   [isolation] the value equals the program default; it only stops a developer's shell (or an exported QA stack
+#               environment) from changing it. Environment variables win over .env, so these were the only defence
+#               before D19 and stay as one against the shell.
+# v1.5.10 [default]: the uniform random audit slice (default 0.02) draws with a per-process secret. The suite turns it
+# off so older tests that expect clean outcomes to stay ``completed`` are deterministic; the v1.5.10 tests enable it
+# with a fixed EVALUATION_SAMPLE_SECRET.
 os.environ.setdefault("EVALUATION_SAMPLE_RANDOM_RATE", "0")
-# v1.6.1 D48: the suite runs with Dashboard sign-in off, whatever a developer's .env says (the browser E2E stack sets
-# DASHBOARD_AUTH_ENABLED=true locally). Tests for session mode set DASHBOARD_AUTH_MODE=session themselves, usually
-# through the ``signed_in`` fixture.
+# v1.6.1 D48 [default]: Dashboard sign-in defaults to session mode; the suite runs with it off. Tests for session mode
+# set DASHBOARD_AUTH_MODE=session themselves, usually through the ``signed_in`` fixture.
 os.environ["DASHBOARD_AUTH_MODE"] = "off"
-# v1.6.3 D16: the program default is now AUTH_ENABLED=true. The suite keeps authentication off unless a test turns it on
+# v1.6.3 D16 [default]: AUTH_ENABLED defaults to true. The suite keeps authentication off unless a test turns it on
 # (monkeypatch.setenv("AUTH_ENABLED", "true") together with API_KEYS or a database key from tests/auth_helpers.py).
 os.environ["AUTH_ENABLED"] = "false"
-# v1.6.1 P8: the same for the other settings the E2E QA stack puts in .env (dual control for hold release, the audit
-# chain signing key). Environment variables win over .env, so the suite keeps the defaults; tests that need them set
-# them with monkeypatch.
+# v1.6.1 P8 [isolation]: dual control for hold release and the audit chain signing key, which the E2E QA stack sets.
 os.environ["DUAL_CONTROL_ACTIONS"] = ""
 os.environ["AUDIT_CHAIN_SIGNING_KEY_FILE"] = ""
-# v1.6.2 D44: the local QA stack turns the Docker sandbox on in .env; the suite never reaches Docker by default.
+# v1.6.2 D44 [isolation]: the local QA stack turns the Docker sandbox on; the suite never reaches Docker by default.
 os.environ["SANDBOX_BACKEND"] = "simulated"
 os.environ["SANDBOX_EXECUTION_ENABLED"] = "false"
 os.environ["SANDBOX_VERIFY_MODE"] = "off"

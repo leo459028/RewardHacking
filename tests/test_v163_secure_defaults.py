@@ -32,8 +32,6 @@ def _read(path: str) -> str:
 def _clear(monkeypatch) -> None:
     for key in SETTINGS_KEYS:
         monkeypatch.delenv(key, raising=False)
-    # A developer's local .env must not decide these tests (CI has none).
-    monkeypatch.setitem(Settings.model_config, "env_file", None)
     get_settings.cache_clear()
 
 
