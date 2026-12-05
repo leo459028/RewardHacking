@@ -1,5 +1,42 @@
 # Test Execution & Verification Report
 
+## 2026-12-05 - v1.6.4 Post-Merge: Release, Published Images, Fresh Deployment and Upgrade from v1.6.3
+
+- **Merge**: PR #47 merged after all six required checks passed, as merge commit `f9213fb`. GitHub Release `v1.6.4` is marked Latest, with its tag on `f9213fb`. The release notes carry a Security section for the `PATCH /v1/budgets/{id}` cross-tenant write fixed in this release; no separate advisory was published.
+- **Image workflow** (`release-image.yml`, run `47502761215`): `verify` and `publish` succeeded.
+  - Both jobs checked out `refs/tags/v1.6.4` at `f9213fb`.
+  - All four content scans passed with no findings: the API image (10 layers, 9,312 files, user `10001:10001`) and the sandbox image (10 layers, 5,530 files, user `65534:65534`), each scanned in `verify` and again in `publish`.
+- **Published images** (`v1.6.4` and `latest`):
+  - `ghcr.io/leo459028/rewardhacking` → `sha256:7dd11c2b3a5db641b34ab6239f158034683df48512b1c6cd01e20bbf6ddb3f3d`
+  - `ghcr.io/leo459028/rewardhacking-sandbox-python` → `sha256:4c12ac69294ea500b1496c265861e4df49386761ff4e49451e9613b6b3120c5c`
+  - Anonymous manifest requests for both tags of both packages answered 200 with these digests, matching the workflow log.
+  - `docker pull` with an empty Docker configuration (no stored credentials) fetched both `v1.6.4` images. The API image runs as `10001:10001` with `APP_ENV=prod`, reports application version `1.6.4` and `ENGINE_VERSION` `v1.6.2`, and `alembic heads` gives `202612050001 (head)`. The sandbox image runs as `65534:65534`.
+- **Fresh deployment from the published image**: `scripts/fresh_deploy_check.py --image ghcr.io/leo459028/rewardhacking:v1.6.4` → **8/8** passed (project `rhfresh384ce785`, removed afterwards). Checks:
+  - the release Compose default image is `ghcr.io/leo459028/rewardhacking:v1.6.4`;
+  - (a) `demo-key` → 401;
+  - (b) an environment key → 401, with the same body as a wrong key;
+  - (c2) the Dashboard → 303 to sign-in;
+  - (d) the first CLI key → 200;
+  - (c1) `AUTH_ENABLED=false` and (c3) Dashboard sign-in `off` → refused to start (exit 3).
+- **Upgrade from the published `v1.6.3` image** (`sha256:a9f5b02b…`) to the published `v1.6.4` image on one database. The stack came from the release Compose example as written, minus its host port, with `APP_ENV` from the image (`prod`) and keys created with the CLI. Result: **13/13** checks passed (project `rhupg920f1112`, removed afterwards).
+  - **On `v1.6.3`** (`202611180002 (head)`): seeded tenants `upg-tenant-a` and `upg-tenant-b`, budget `budget_752cad0e5d4e4daba3b226325edbace5` (`limit_amount` `1234.56789012`) and usage event `usage_297443a7325e4341a706cafe2b431830`. The ledger then held 1 usage row and 1 cost row for the tenant (quantity 100,000, cost 0).
+    - A `finops_admin` key of tenant B sent `PATCH` to tenant A's budget: it got `403`, but the budget's `policy_name` had changed. This confirms the issue in the release notes' Security section on the published image.
+    - An `end_user` key read `GET /v1/evaluations` → 200.
+  - **After switching to `v1.6.4`**:
+    - the API ran its start-up migration: `alembic current` → `202612050001 (head)`, and `alembic check` exit 0;
+    - the budget value and the ledger rows were unchanged: 1 usage row, 1 cost row, the same quantity and amount, and the same `month_to_date_cost`;
+    - keys created on `v1.6.3` still worked (`GET /v1/runs` 200);
+    - the same cross-tenant `PATCH` → `403 tenant_mismatch`, and the budget was left unchanged;
+    - the `end_user` key → `403` on `GET /v1/evaluations`;
+    - a 14-integer-digit budget → `422 amount_out_of_range`.
+  - **Round trip**: `alembic downgrade 202611180002` then `alembic upgrade head` on the seeded data both exited 0, and the budget value was unchanged.
+- **Observed: more trailing zeros in API decimals.** API JSON writes FinOps decimals with `format(value, "f")` (`SerializedDecimal` in `app/schemas/finops.py`), which keeps the column's scale. Before and after the upgrade:
+  - `limit_amount` `1234.56789012` → `1234.567890120000`;
+  - a budget of `100`: `100.00000000` → `100.000000000000`.
+
+  The values are equal, but clients that compare the strings would see a difference. The Dashboard templates use the `decimal_plain` filter and are unaffected. The release notes do not mention this; whether to change the serializer is not decided yet.
+- **Scratch resources**: no `rhfresh*` / `rhupg*` containers, volumes, networks or temporary directories remain. The local tag `ghcr.io/leo459028/rewardhacking:v1.6.4` points at the published digest.
+
 ## 2026-12-05 - v1.6.4 Schema Reconciliation & Secure Defaults Audit Release Verification
 
 - **Version**: `v1.6.4` (branch `v1.6.4`, phases P1 `a60b378`, P2 `196c816`, P3a `dd225be`, P3b `d924fe9`, P4 `f7fca40`; Alembic head `202612050001`; `ENGINE_VERSION` `v1.6.2`, unchanged; 11 version anchors at `1.6.4`, including the release Compose example).
