@@ -172,6 +172,7 @@ class Settings(BaseSettings):
     evaluation_attestation_max_bytes: int = 262144
     evaluation_sigstore_enabled: bool = False
     evaluation_inspect_import_max_bytes: int = 5242880
+    evaluation_corpus_import_max_bytes: int = 33554432  # v1.6.5 D12: rh-trajectory/1 JSONL imports
     # v1.5.10 LLM-as-judge triage (advisory ordering only) and quota-capped review sampling
     evaluation_judge_mode: str = "shadow"
     evaluation_judge_provider: str = ""
@@ -286,6 +287,7 @@ class Settings(BaseSettings):
             "evaluation_attestation_max_age_hours",
             "evaluation_attestation_max_bytes",
             "evaluation_inspect_import_max_bytes",
+            "evaluation_corpus_import_max_bytes",
         ):
             if int(getattr(self, name)) < 1:
                 raise ValueError(f"{name.upper()} must be >= 1.")

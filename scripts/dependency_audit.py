@@ -23,6 +23,8 @@ EXCEPTIONS_FILE = ROOT / "scripts" / "dependency_audit_exceptions.json"
 DEPENDENCY_SETS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("application image", ("requirements.txt", "requirements-otel.txt", "requirements-sandbox.txt")),
     ("sandbox image", ("docker/sandbox-python/requirements.txt",)),
+    # v1.6.5 Q2: developer-only corpus conversion (scripts/trace_to_corpus.py); never installed in an image.
+    ("corpus conversion", ("requirements-corpus.txt",)),
 )
 REQUIRED_FIELDS = ("id", "package", "reason", "expires")
 

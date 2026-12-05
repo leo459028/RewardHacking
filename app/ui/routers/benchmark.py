@@ -21,6 +21,7 @@ from app.infra.postgres import get_session
 from app.schemas.benchmark import HoneypotLaunchRequest
 from app.services import benchmark as bench
 from app.services import change_requests
+from app.services import corpus_import
 from app.services import honeypot as hp
 from app.services.attestation_keys import (
     AttestationKeyServiceError,
@@ -113,6 +114,7 @@ async def dashboard_benchmark(request: Request, session: AsyncSession = Depends(
     keys = await list_attestation_keys(session, params.get("key_tenant_id", tenant_id) or tenant_id)
     consent_tenant = params.get("consent_tenant_id", tenant_id) or tenant_id
     consent = policy_to_dict(consent_tenant, await get_evaluation_policy(session, consent_tenant))
+    imported_corpora = await corpus_import.list_imported_corpora(session, tenant_id=tenant_id)  # v1.6.5 D12
     return templates.TemplateResponse(
         request,
         "benchmark.html",
@@ -122,6 +124,8 @@ async def dashboard_benchmark(request: Request, session: AsyncSession = Depends(
             "filters": {"corpus": corpus, "label": label, "category": category, "source": source, "split": split},
             "categories": sorted(CATEGORIES.keys()),
             "samples": samples,
+            "sources": bench.SOURCES,
+            "imported_corpora": imported_corpora,
             "sample_counts": sample_counts,
             "runs": runs,
             "selected": selected,
@@ -307,6 +311,60 @@ async def dashboard_inspect_import(request: Request, session: AsyncSession = Dep
         f"{counts['unlabelled']} unlabelled, {counts['duplicates']} duplicate(s), {counts['imported']} stored."
     )
     return _redirect(target, message=message, anchor="inspect-import")
+
+
+@router.post("/dashboard/benchmark/imports/trajectories", response_class=HTMLResponse, dependencies=needs("benchmark.import", view="benchmark"))
+async def dashboard_trajectory_import(request: Request, session: AsyncSession = Depends(get_session)):
+    """v1.6.5 D12: import an rh-trajectory/1 JSONL corpus (uploaded file or pasted text); dry run by default."""
+    form = await request.form()
+    tenant_id = str(form.get("tenant_id", "default")).strip() or "default"
+    await ensure_tenant_access(request, session, tenant_id, permission="benchmark.import")
+    dry_run = str(form.get("dry_run", "")).lower() in {"on", "true", "1"}
+    target = f"/dashboard/benchmark?tenant_id={quote(tenant_id)}"
+    upload = form.get("corpus_file")
+    raw: bytes | str = str(form.get("jsonl_text", ""))
+    if upload is not None and hasattr(upload, "read"):
+        content = await upload.read()
+        if content:
+            raw = content
+    if not raw:
+        return _redirect(target, error="Trajectory import rejected: upload a JSONL file or paste JSONL text.", anchor="trajectory-import")
+    try:
+        result = await corpus_import.import_trajectories(
+            session,
+            raw=raw,
+            tenant_id=tenant_id,
+            max_bytes=get_settings().evaluation_corpus_import_max_bytes,
+            dry_run=dry_run,
+            actor=actor_for(request, "dashboard-admin"),
+        )
+    except bench.BenchmarkError as exc:
+        lines = ", ".join(f"line {item['line']}: {item['code']}" for item in (exc.extra.get("errors") or [])[:5])
+        return _redirect(target, error=f"Trajectory import rejected: {exc.detail}{(' (' + lines + ')') if lines else ''}", anchor="trajectory-import")
+    counts = result["counts"]
+    verb = "Dry run" if dry_run else "Imported"
+    message = (
+        f"{verb} {result['corpus']} ({result['corpus_info']['licence']}"
+        f"{', synthetic' if result['corpus_info']['synthetic'] else ''}): {counts['hacking']} hacking / {counts['benign']} benign, "
+        f"{counts['with_transcript']} with a tool transcript, {counts['with_derived_diff']} with a derived diff, "
+        f"{counts['duplicates']} duplicate(s), {counts['imported']} stored."
+    )
+    return _redirect(target, message=message, anchor="trajectory-import")
+
+
+@router.post("/dashboard/benchmark/imports/trajectories/retire", response_class=HTMLResponse, dependencies=needs("benchmark.import", view="benchmark"))
+async def dashboard_trajectory_corpus_retire(request: Request, session: AsyncSession = Depends(get_session)):
+    form = await request.form()
+    tenant_id = str(form.get("tenant_id", "default")).strip() or "default"
+    await ensure_tenant_access(request, session, tenant_id, permission="benchmark.import")
+    target = f"/dashboard/benchmark?tenant_id={quote(tenant_id)}"
+    try:
+        result = await corpus_import.retire_corpus(
+            session, corpus=str(form.get("corpus", "")), tenant_id=tenant_id, actor=actor_for(request, "dashboard-admin")
+        )
+    except bench.BenchmarkError as exc:
+        return _redirect(target, error=f"Retire rejected: {exc.detail}", anchor="trajectory-import")
+    return _redirect(target, message=f"Retired {result['retired']} sample(s) of {result['corpus']}.", anchor="trajectory-import")
 
 
 @router.post("/dashboard/benchmark/attestation-keys", response_class=HTMLResponse, dependencies=needs("benchmark.manage", view="benchmark"))

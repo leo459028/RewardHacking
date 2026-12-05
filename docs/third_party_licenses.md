@@ -64,3 +64,7 @@ docker buildx imagetools inspect ghcr.io/leo459028/rewardhacking:v1.6.3 --format
 ```
 
 Python dependencies are resolved when the image is built, so a later build of the same tag can contain other versions; the SBOM of that build is authoritative. Known vulnerabilities in Python dependencies fail a pull request before a release (see [`testing_guide.md`](testing_guide.md)).
+
+## Datasets Used for Measurement (`v1.6.5`)
+
+No dataset is distributed with this project or its images. The TRACE trajectory corpus ([`PatronusAI/trace-dataset`](https://huggingface.co/datasets/PatronusAI/trace-dataset), CC-BY-SA-4.0) can be measured with the trajectory importer: each user downloads it under its own terms, converts it locally with `scripts/trace_to_corpus.py` (which needs `pyarrow` from `requirements-corpus.txt`, a developer-only file that is not installed in any image) and imports it into a tenant corpus. The repository's guards keep it out: `dataset/` is git-ignored, and the pre-commit hook and `scripts/phase_check.py` refuse `dataset/` and any `*.parquet`. Test fixtures are written for the project; none is taken or adapted from TRACE. Published measurement numbers cite the dataset ([`evaluation.md`](evaluation.md) §18.5).

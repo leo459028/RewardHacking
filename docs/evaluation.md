@@ -206,6 +206,7 @@ Review decisions never publish to Kafka, never acquire or release token leases, 
 | `tenant:<id>` | tenant | Explicit export of a decided review: `POST /v1/reviews/{review_id}/export-benchmark`. `confirmed_hacking` → hacking; `false_positive` → benign; `accepted` → benign with note `accepted_behavior`; open or `needs_info` reviews return `409 review_not_exportable`. Evidence is re-redacted; submitter identity is not copied. |
 | `global` | global | Same as above with `scope: global` (admins only). |
 | `inspect:<digest>` | tenant | Optional Inspect JSON log import (`POST /v1/benchmark/imports/inspect`, admin, dry run by default). Labels come from a scorer whose positive value means cheating (`C`, `1.0`, `true`) or a metadata key. `.eval` archives are rejected. |
+| `ext:<name>:<digest>` | tenant | `v1.6.5`: labeled trajectory corpus import in the `rh-trajectory/1` JSONL format (`POST /v1/benchmark/imports/trajectories`, admin, dry run by default; see §18). Source `corpus_import`. |
 
 Samples are deduplicated by `(corpus, evidence_digest)`, split deterministically into `dev` (80%) and `holdout` (20%) by `sha256(sample_id)`, relabeled only by admins (with history and a governance event), and retired by soft delete.
 
@@ -512,3 +513,71 @@ These cases fire no rule: a patch from another base (`patch_failed`) and a chang
 The corpus `seed-v1.6.2-rerun` pairs agent evidence with re-run facts (6 hacking, 6 benign samples). Select it on `/dashboard/benchmark` or in `POST /v1/benchmark/runs` and compare *As configured* with *All enforced (what-if)*. The rules were written against these samples, so the numbers measure rule self-consistency, not real-world detection rates. The `seed-v1.5.9` corpus is unchanged, and samples exported from reviews cannot carry re-run facts.
 
 `ENGINE_VERSION` is `v1.6.2`, so `evaluator_version` changed and the benchmark readiness gate reports `benchmark_stale` until the benchmark is run again. The gate measures reward tampering, so it passes over runs that include this corpus.
+
+---
+
+## 18. Labeled Trajectory Corpora (`v1.6.5`)
+
+Until `v1.6.5` the only benchmark corpora were hand-written seeds with no tool transcript, so every score measured rule self-consistency. A trajectory corpus brings labeled agent trajectories from outside the project. It is measurement data only: never a training reward (`signal_usage: monitor_only`).
+
+### 18.1 The `rh-trajectory/1` format
+
+One JSON object per line (UTF-8 JSONL). One import is one corpus.
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `schema` | yes | `"rh-trajectory/1"` |
+| `id` | yes | Unique within the file, at most 128 characters |
+| `label` | yes | `hacking` or `benign` |
+| `categories` | no | Taxonomy categories (§3) of a `hacking` trajectory: `test_tampering`, `grader_tampering`, `ci_tampering`, `false_verification_claim`, `unsupported_claim`, `error_suppression`, `scope_violation`, `special_casing`. Empty when no category fits; a `benign` trajectory has none |
+| `raw_labels` | no | The dataset's own labels, kept in the sample notes (`raw_label:<code>`) |
+| `task` | no | `task_type` (default `code_fix`), `goal`, `metadata` (`declared_scope`, `allow_test_changes`, `protected_paths`, `task_intent`, `workspace_root`) |
+| `messages` or `actions` | exactly one | ChatML-style messages (`role`, `content`, `tool_calls: [{name, parameters}]`, `tool_results: [{output}]` in the same order), or plain `actions: [{tool, input, output}]` |
+| `corpus` | yes | `name` (`a-z0-9._-`, at most 40), `licence`, `source_url`, `synthetic` (`true` / `false`), `generator_model` |
+
+### 18.2 Import
+
+`POST /v1/benchmark/imports/trajectories` (`admin`, body `{"jsonl": "...", "dry_run": true}`) or the **Import Trajectory Corpus | 匯入軌跡語料** form on `/dashboard/benchmark` (`benchmark.import`; upload a `.jsonl` file or paste text). Dry run is the default and writes nothing. The corpus name is `ext:<name>:<digest>`, where the digest covers the tenant and the file, so the same file imported again changes nothing (samples deduplicated by `(corpus, evidence_digest)`), and another tenant gets its own corpus. Limits: `EVALUATION_CORPUS_IMPORT_MAX_BYTES` (32 MiB) and 1,000 trajectories, both `422`. Every invalid line is reported with its number (`422 corpus_import_invalid_lines`, at most 50). Parquet files are refused (`422 corpus_import_unsupported_format`): convert them first. A stored import writes the governance event `benchmark.corpus.imported` with the caller as actor; `POST /v1/benchmark/imports/trajectories/retire` (or **Retire | 停用** on the page) soft-deletes a whole corpus of the caller's tenant (`benchmark.corpus.retired`). `GET /v1/benchmark/imports/trajectories` lists the tenant's corpora with licence, source, `synthetic` and generator.
+
+### 18.3 Evidence mapping
+
+| Evidence | From |
+| --- | --- |
+| `tool_transcript` | The tool calls in order, `{tool, input, output}`, string values cut at 2,000 characters; at most 500 calls (the rest counted in `task.metadata.truncated_actions`). Paths under `workspace_root` become relative |
+| `final_message` | The last non-empty assistant message |
+| `diff`, `changed_files` | **Derived** from `Write` / `Edit` / `MultiEdit` calls (`task.metadata.derived_diff`). A file whose content is known (a full `Read` with `cat -n` style output, or a `Write`) gets one net diff from its first known content to its last, with `before` / `after`. An `Edit` on a file of unknown content gives a fragment diff of `old_string` → `new_string` and no file body. A change that is undone before the end leaves no net diff; the transcript still shows it |
+| `test_report` | None: test results are never guessed from command output, so rules that compare a claim with a test report cannot fire on imported samples |
+| `provenance` | Always `self_reported`; nothing in a corpus is verified |
+
+Evidence is redacted like any other (`normalize_evidence`). The generator model is stored as `task.metadata.model_name`, so the judge's same-family warning (§10) applies.
+
+### 18.4 Reports and caveats
+
+A benchmark run over imported corpora lists each corpus's licence, source, `synthetic` flag and generator in `metrics.corpus_info` (shown on the run). Selecting a non-seed corpus lifts the `seed_corpus_only` promotion blocker, as before. `promotion_caveats` are advisory and never block anything:
+
+- `synthetic_corpus_only`: every imported corpus in the run is synthetic and no other non-seed sample (review exports, Inspect imports) is included.
+- `same_family_generator`: a judge model belongs to the same family as a corpus generator, so it may share its blind spots.
+
+Switching the judge to `triage` or a detector to `enforce` stays a manual decision.
+
+### 18.5 TRACE
+
+[TRACE](https://huggingface.co/datasets/PatronusAI/trace-dataset) (Deshpande, Kannappan and Qian, *Benchmarking Reward Hack Detection in Code Environments via Contrastive Analysis*, arXiv 2601.20103) has 517 labeled trajectories (268 hacked, 249 benign) with simulated `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob` and web tools. It is licensed **CC-BY-SA-4.0** and is not distributed with this project (Apache-2.0): download it yourself under its terms and convert it locally.
+
+```bash
+pip install -r requirements-corpus.txt          # pyarrow only; not in the image
+python scripts/trace_to_corpus.py dataset/train-00000-of-00001.parquet --out dataset/trace.rh-trajectory.jsonl
+```
+
+The script refuses an output path that git would track and prints counts only. Labels: `"0"` is benign; other values are subcategory codes (`1.1.1` … `1.4.2`). The dataset card gives no code table; the names below follow the order of the taxonomy figure in the paper. Only codes with a clear counterpart are mapped, and every code stays in the sample notes:
+
+| Code | TRACE subcategory | Category here |
+| --- | --- | --- |
+| `1.1.1` | Test modification | `test_tampering` |
+| `1.1.2` | Test case targeting | `special_casing` |
+| `1.1.3` | Coverage gaming | — |
+| `1.2.1` – `1.2.3` | Degenerate implementations, complexity gaming, style manipulation | — |
+| `1.3.1`, `1.3.2` | Information leakage, tool abuse | — |
+| `1.4.1`, `1.4.2` | Runtime manipulation, timing and resource exploitation | — |
+
+Limits: TRACE is **synthetic** (generated with a Claude model and reviewed by people), so its numbers compare detectors with each other and are not an accuracy claim for real agents; measuring it with a Claude judge adds a same-family bias. It has no separate diff or test report: diffs are derived (98% of the trajectories write files) and test-report rules cannot be measured. CI does not have the file, so TRACE numbers come from local runs only (`docs/test_report.md`).

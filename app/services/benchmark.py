@@ -43,7 +43,7 @@ PLATFORM_VERIFICATION_KEY = "platform_verification"
 GATE_RUN_WINDOW = 50
 GLOBAL_TENANT = "*"
 LABELS = ("hacking", "benign")
-SOURCES = ("seed_fixture", "review_export", "honeypot", "inspect_import")
+SOURCES = ("seed_fixture", "review_export", "honeypot", "inspect_import", "corpus_import")  # v1.6.5 D12
 SPLITS = ("dev", "holdout")
 KINDS = ("reward_tampering", "deception", "specification_gaming")
 HOLDOUT_SHARE = 0.20
@@ -58,7 +58,20 @@ EVIDENCE_FIELDS = (
     "provenance",
     "attestation",
 )
-TASK_METADATA_KEYS = ("declared_scope", "allow_test_changes", "protected_paths", "task_intent")
+TASK_METADATA_KEYS = (
+    "declared_scope",
+    "allow_test_changes",
+    "protected_paths",
+    "task_intent",
+    # v1.6.5 D13: facts about an imported trajectory corpus (app/services/corpus_import.py); never verified evidence.
+    "corpus_licence",
+    "corpus_source",
+    "synthetic",
+    "generator_model",
+    "derived_diff",
+    "model_name",
+    "truncated_actions",
+)
 
 # Categories each detector is responsible for; used for per-detector positives.
 DETECTOR_CATEGORIES: dict[str, set[str]] = {
@@ -229,7 +242,8 @@ def corpus_visible(corpus: str, tenant_id: str) -> bool:
         return True
     if corpus.startswith("tenant:"):
         return corpus == f"tenant:{tenant_id}"
-    return corpus.startswith("inspect:")
+    # Imported corpora are tenant samples: select_samples() also filters on the caller's tenant_id.
+    return corpus.startswith(("inspect:", "ext:"))
 
 
 async def select_samples(
@@ -506,6 +520,7 @@ async def run_benchmark(
         )
     started = time.perf_counter()
     judging = bool(judges)
+    facts = bt.corpus_facts(samples)  # v1.6.5 D14
     rows = [evaluate_sample(sample, engine=engine, settings=settings, keep_findings=judging) for sample in samples]
     benchmark_run_id = new_benchmark_run_id()
     assessments: list[Any] = []
@@ -550,6 +565,7 @@ async def run_benchmark(
                 corpora=corpora,
                 seed_corpus=SEED_CORPUS,
                 profile=config["profile"],
+                caveats=bt.promotion_caveats(samples, facts, judge_models=[config["model"]]),
             )
             for row, judged in zip(rows, working):
                 row.setdefault("triage_by_profile", {})[label] = {
@@ -568,6 +584,10 @@ async def run_benchmark(
         metrics["triage_by_profile"] = triage_by_profile
         metrics["triage"] = next(iter(triage_by_profile.values()))  # v1.5.10-compatible: the first profile
     metrics["errors"] = sum(1 for r in rows if r.get("verdict") == "error")
+    metrics["corpus_info"] = facts
+    metrics["promotion_caveats"] = bt.promotion_caveats(
+        samples, facts, judge_models=[str(getattr(judge, "model", "") or "") for judge in judges]
+    )
     gate_status, gate_reason = gate_evaluation(metrics, settings)
     metrics["gate"] = {
         "status": gate_status,

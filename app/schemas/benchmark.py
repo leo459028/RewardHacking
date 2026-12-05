@@ -74,6 +74,19 @@ class InspectImportRequest(BaseModel):
     imported_by: str = Field(default="", max_length=128)
 
 
+class TrajectoryImportRequest(BaseModel):
+    """v1.6.5 D12: one ``rh-trajectory/1`` JSONL corpus (``docs/evaluation.md``); the byte limit is a setting."""
+
+    jsonl: str = Field(min_length=1, max_length=64_000_000)
+    tenant_id: str | None = None
+    dry_run: bool = True
+
+
+class TrajectoryCorpusRetireRequest(BaseModel):
+    corpus: str = Field(min_length=5, max_length=160)
+    tenant_id: str | None = None
+
+
 class AttestationKeyCreateRequest(BaseModel):
     name: str = Field(default="", max_length=128)
     algorithm: Literal["ed25519", "ecdsa-p256-sha256"] = "ed25519"

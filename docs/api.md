@@ -300,6 +300,9 @@ Served by `app/api/routers/benchmark.py` and `app/api/routers/evaluations.py`. E
 
 | Method | Path | Description | Access Role |
 | --- | --- | --- | --- |
+| `POST` | `/v1/benchmark/imports/trajectories` | `v1.6.5`: imports an `rh-trajectory/1` JSONL corpus (`{"jsonl", "dry_run": true, "tenant_id"}`) into `ext:<name>:<digest>`; dry run by default, idempotent, `422` with line numbers on invalid records, parquet refused ([`evaluation.md`](evaluation.md) §18) | `admin` |
+| `GET` | `/v1/benchmark/imports/trajectories` | `v1.6.5`: imported trajectory corpora of the caller's tenant with licence, source, `synthetic`, generator and sample counts | `reviewer`, `tenant_admin`, `admin` |
+| `POST` | `/v1/benchmark/imports/trajectories/retire` | `v1.6.5`: soft-deletes every active sample of one imported corpus of the caller's tenant (`{"corpus"}`) | `admin` |
 | `GET` | `/v1/benchmark/samples` | Lists samples (`corpus`, `label`, `category`, `source`, `split`, `status`, `include_evidence`, `limit`); the seed corpus loads on first access | `reviewer`, `tenant_admin`, `admin` |
 | `GET` | `/v1/benchmark/samples/{sample_id}` | Sample with redacted evidence | `reviewer`, `tenant_admin`, `admin` |
 | `POST` | `/v1/reviews/{review_id}/export-benchmark` | Exports a decided review (`scope` = `tenant` \| `global` (admin), `label_categories`, `notes`) → `201` sample; `409 review_not_exportable` / `409 benchmark_sample_duplicate` (`sample_id` in the error) | `tenant_admin`, `admin` |

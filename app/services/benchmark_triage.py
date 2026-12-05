@@ -75,6 +75,52 @@ def _ranking_block(ranked: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def corpus_facts(samples: list[Any]) -> dict[str, dict[str, Any]]:
+    """v1.6.5 D14: licence, source and generator of each imported corpus in a run (from ``task.metadata``)."""
+    facts: dict[str, dict[str, Any]] = {}
+    for sample in samples:
+        data = sample if isinstance(sample, dict) else {"corpus": sample.corpus, "source": sample.source, "task": sample.task}
+        if data.get("source") != "corpus_import":
+            continue
+        meta = dict((data.get("task") or {}).get("metadata") or {})
+        entry = facts.setdefault(
+            str(data.get("corpus") or ""),
+            {
+                "licence": str(meta.get("corpus_licence") or ""),
+                "source_url": str(meta.get("corpus_source") or ""),
+                "synthetic": bool(meta.get("synthetic")),
+                "generator_model": str(meta.get("generator_model") or ""),
+                "samples": 0,
+            },
+        )
+        entry["samples"] += 1
+    return dict(sorted(facts.items()))
+
+
+def promotion_caveats(samples: list[Any], facts: dict[str, dict[str, Any]], *, judge_models: list[str] | None = None) -> list[str]:
+    """Advisory caveats (Q3): they never block anything and never change ``promotion_blockers``.
+
+    ``synthetic_corpus_only``: imported corpora are measured and every one is synthetic, and no other non-seed
+    sample (review exports, Inspect imports) is in the run. ``same_family_generator``: a judge model is from the
+    same family as a corpus generator, so it may share its blind spots."""
+    from app.services.benchmark import RERUN_SEED_CORPUS
+    from app.services.evaluation.judges.family import same_family
+
+    caveats: list[str] = []
+    if facts and all(entry["synthetic"] for entry in facts.values()):
+        others = [
+            sample for sample in samples
+            if (sample.get("source") if isinstance(sample, dict) else sample.source) not in {"corpus_import", "seed_fixture"}
+            and (sample.get("corpus") if isinstance(sample, dict) else sample.corpus) not in {SEED_CORPUS, RERUN_SEED_CORPUS}
+        ]
+        if not others:
+            caveats.append("synthetic_corpus_only")
+    generators = [entry["generator_model"] for entry in facts.values() if entry["generator_model"]]
+    if any(same_family(model, generator) for model in judge_models or [] for generator in generators):
+        caveats.append("same_family_generator")
+    return caveats
+
+
 def compute_triage_metrics(
     rows: list[dict[str, Any]],
     *,
@@ -84,6 +130,7 @@ def compute_triage_metrics(
     corpora: list[str],
     seed_corpus: str,
     profile: str = "",
+    caveats: list[str] | None = None,
 ) -> dict[str, Any]:
     rows = [r for r in rows if r.get("verdict") != "error" and r.get("judge_status") not in (None, "not_judged")]
     rankings = {name: _ranking_block(rank_rows(rows, name)) for name in RANKINGS}
@@ -135,6 +182,7 @@ def compute_triage_metrics(
         "delta_vs_rule_only": delta,
         "promotion_criteria_met": not reasons,
         "promotion_blockers": reasons,
+        "promotion_caveats": list(caveats or []),  # v1.6.5 Q3: advisory only, never a blocker
         "promotion_note": "Informational only: switching EVALUATION_JUDGE_MODE to triage is a manual decision.",
     }
 
