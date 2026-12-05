@@ -17,7 +17,7 @@ Authority: `AGENTS.md` §3 Stage 2 and §5 (release commit only after every step
    ```
 
    It stops at the first failure (`--keep-going` runs the rest) and returns non-zero when any step failed.
-   Since `v1.6.4` the Docker group also runs `alembic check` and `fresh_deploy` (`scripts/fresh_deploy_check.py` deploys the `rewardhacking-api` image built by `docker_build` from `deploy/docker-compose.release.example.yml` in its own compose project; it needs the example's default image to be this version, so run it after `bump_version.py`).
+   Since `v1.6.4` the core group also runs `doc_headers` (needs the version bumped and the previous release tag fetched) and `github_settings` (needs `gh` signed in, read-only), and the Docker group also runs `alembic check` and `fresh_deploy` (`scripts/fresh_deploy_check.py` deploys the `rewardhacking-api` image built by `docker_build` from `deploy/docker-compose.release.example.yml` in its own compose project; it needs the example's default image to be this version, so run it after `bump_version.py`).
 3. Read the summary. On failure, fix and rerun; never record or commit a failing gate.
    The gate's browser step lists the environment-key part of Scenario 21 as skipped (the QA stack keeps `/v1` authentication off). Run Scenario 21 alone as well: `python scripts/browser_manual_test.py --only-scenario-21` against a second API with authentication on (`docs/manual_test.md` 5.21); it fails instead of skipping. The gate summary keeps no E2E output, so run the full E2E once more with `--headless` when the report needs live IDs.
 4. Prepend a new entry to the top of `docs/test_report.md` from the summary plus the live IDs printed by the browser E2E (run / review / benchmark IDs). Record only what actually ran.

@@ -55,6 +55,11 @@ def test_scenario_21_has_a_mode_where_the_environment_key_part_must_run():
     assert "Scenario 21:" in manual and "--only-scenario-21" in manual and "E2E_ENV_API_KEY" in manual
 
 
+def _header_at_least(document: str, label: str, minimum: tuple[int, int, int]) -> bool:
+    match = re.search(re.escape(label) + r"`v(\d+)\.(\d+)\.(\d+)`", _read(document))
+    return bool(match) and tuple(int(part) for part in match.groups()) >= minimum
+
+
 def test_release_documents_name_this_release_as_current():
     readme = _read("README.md")
     assert "## Current Release: `v1.6.3`" in readme and "- **`v1.6.2` (Historical)**" in readme
@@ -66,7 +71,7 @@ def test_release_documents_name_this_release_as_current():
     assert re.search(r"^\| `v1\.6\.4` \| \*\*Next\*\* \|", roadmap, re.M)
     assert re.search(r"^\| `v1\.6\.2` \| Completed \|", roadmap, re.M)
     for document in ("docs/manual_test.md", "docs/testing_guide.md"):
-        assert "> **Testing Baseline**: `v1.6.3`" in _read(document), document
+        assert _header_at_least(document, "> **Testing Baseline**: ", (1, 6, 3)), document
 
 
 def test_known_boundaries_describe_the_fix_and_what_remains():
@@ -97,16 +102,17 @@ def test_agents_map_lists_the_authentication_modules():
 def test_documents_changed_in_v163_carry_its_version_and_current_defaults():
     """Post-release review (2026-11-20): headers name the last release that changed a document, and no public
     document may still call AUTH_ENABLED=false the default."""
+    # v1.6.4: a later release that changes a document moves its header on (scripts/doc_header_check.py, release gate).
     headers = {
-        "docs/api.md": "> **API Version**: `v1.6.3`",
-        "docs/configuration.md": "> **Configuration Version**: `v1.6.3`",
-        "docs/dashboard.md": "> **Dashboard Version**: `v1.6.3`",
-        "docs/deployment.md": "> **Deployment Version**: `v1.6.3`",
-        "docs/runbook.md": "> **Runbook Version**: `v1.6.3`",
-        "docs/security.md": "> **Security Document Version**: `v1.6.3`",
+        "docs/api.md": "> **API Version**: ",
+        "docs/configuration.md": "> **Configuration Version**: ",
+        "docs/dashboard.md": "> **Dashboard Version**: ",
+        "docs/deployment.md": "> **Deployment Version**: ",
+        "docs/runbook.md": "> **Runbook Version**: ",
+        "docs/security.md": "> **Security Document Version**: ",
     }
-    for document, header in headers.items():
-        assert header in _read(document), document
+    for document, label in headers.items():
+        assert _header_at_least(document, label, (1, 6, 3)), document
     # docs/test_report.md is a historical record and may quote old wording.
     stale = re.compile(r"AUTH_ENABLED=false`? \(the default\)|AUTH_ENABLED`? defaults to `?false|default:? `?AUTH_ENABLED=false", re.I)
     # Tracked public documents only (local git-ignored notes such as docs/handoff.md are not published).

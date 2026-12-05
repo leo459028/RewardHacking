@@ -41,7 +41,7 @@ def test_bump_rewrites_every_anchor(tmp_path):
     assert errors == []
     assert {value for _, value in found} == {"9.8.7"}
     assert len(found) == len(bump_version.ANCHORS)
-    assert {anchor.number for anchor, _ in found} == {1, 2, 3, 4, 5, 6}
+    assert {anchor.number for anchor, _ in found} == {1, 2, 3, 4, 5, 6, 7}  # 7: release compose image (v1.6.4 D24)
 
 
 def test_bump_dry_run_changes_nothing(tmp_path):

@@ -1,4 +1,4 @@
-"""Bump or check the release version anchors listed in AGENTS.md section 4.1 (v1.6.0 D30).
+"""Bump or check the release version anchors (v1.6.0 D30). ``ANCHORS`` below is the list; AGENTS.md 4.1 points here.
 
 Usage:
     python scripts/bump_version.py --check          # all anchors agree? (exit 1 and list them if not)
@@ -33,7 +33,7 @@ class Anchor:
         return re.compile(self.pattern, re.M)
 
 
-# Numbers follow AGENTS.md 4.1. Anchor 5 also covers the E2E lines that embed the version in page content.
+# The authoritative anchor list (AGENTS.md 4.1 points here). Anchor 5 also covers the E2E lines that embed the version in page content.
 ANCHORS: tuple[Anchor, ...] = (
     Anchor(1, "pyproject.toml", rf'^version = "{_V}"$'),
     Anchor(2, "app/main.py", rf'^    version="{_V}",$'),
@@ -45,6 +45,8 @@ ANCHORS: tuple[Anchor, ...] = (
     Anchor(5, "scripts/browser_manual_test.py", rf'assert "v{_V}" in page\.content\(\)'),
     Anchor(5, "scripts/browser_manual_test.py", rf"& v{_V} Release Gate"),
     Anchor(6, "app/services/finops/core.py", rf'^FINOPS_CALCULATION_VERSION = "v{_V}"$'),
+    # v1.6.4 D24: the published-image example deploys this release by default (scripts/fresh_deploy_check.py relies on it).
+    Anchor(7, "deploy/docker-compose.release.example.yml", rf"\$\{{RH_IMAGE:-ghcr\.io/leo459028/rewardhacking:v{_V}\}}"),
 )
 
 

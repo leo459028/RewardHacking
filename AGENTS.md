@@ -82,7 +82,7 @@ These protect the project's purpose (reward-hacking detection). A change that wo
 ## 4. Release Checklist
 
 ### 4.1 Version Anchors
-`python scripts/bump_version.py X.Y.Z` updates all of them and `--check` verifies them: `pyproject.toml`; `app/main.py`; `scripts/security_check.py`; `app/ui/routers/operations.py` and `app/ui/templates/operations.html`; `scripts/browser_manual_test.py`; `app/services/finops/core.py` (`FINOPS_CALCULATION_VERSION`).
+`python scripts/bump_version.py X.Y.Z` updates every anchor in its `ANCHORS` table (application, scripts, E2E, `FINOPS_CALCULATION_VERSION` in `app/services/finops/core.py`, the release compose example's image) and `--check` verifies them.
 
 ### 4.2 Documentation and Language
 - Traditional Chinese: communication with the user, `docs/plan/*.md`, `docs/handoff.md`. English: `README.md` and `docs/*.md`. Dashboard templates keep bilingual headings (`English | 繁體中文`).

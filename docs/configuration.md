@@ -1,6 +1,6 @@
 # Configuration & Environment Variables
 
-> **Configuration Version**: `v1.6.3`
+> **Configuration Version**: `v1.6.4`
 > **Source Model**: `app/core/config.py` (`Settings`) via `pydantic-settings`  
 > **Template**: `.env.example`
 
@@ -36,7 +36,7 @@ Application configuration is loaded from environment variables and local `.env` 
 | `LLM_JUDGE_ENABLED` | `false` | Enables external LLM judge; uses deterministic rubrics if false |
 | `AUTH_ENABLED` | `true` (since `v1.6.3`) | Enables mandatory `X-API-Key` authentication. `false` is accepted only when `APP_ENV` is `dev` or `test`; elsewhere the API refuses to start (`api_auth_enabled` operations check) |
 | `API_KEYS` | *(empty)* (since `v1.6.3`; `demo-key:default` up to `v1.6.2`) | Environment API keys (`key:tenant:role`, role defaults to `admin`) for local development. Accepted only when `APP_ENV` is `dev` or `test`; elsewhere they are refused with the same 401 `invalid_api_key` as a wrong key, the API logs how many were refused, and the `bootstrap_keys_in_prod` operations check fails until the setting is removed. Production uses database API keys |
-| `DASHBOARD_AUTH_ENABLED` | *(unset)* | `v1.6.1`: only used to derive `DASHBOARD_AUTH_MODE` when that is unset and this flag is set explicitly (`true` → `session`, `false` → `off`). HTTP Basic Auth was removed |
+| `DASHBOARD_AUTH_ENABLED` | `false` (counts only when set explicitly) | `v1.6.1`: only used to derive `DASHBOARD_AUTH_MODE` when that is unset and this flag is set explicitly (`true` → `session`, `false` → `off`). HTTP Basic Auth was removed |
 | `DASHBOARD_AUTH_MODE` | *(derived; `session` when neither setting is set, since `v1.6.3`)* | `v1.6.1`: `off` (no sign-in; a synthetic `local-admin`; local development only: outside `APP_ENV=dev` / `test` the API refuses to start, since `v1.6.3`) or `session` (personal accounts and server-side sessions). Create the first admin with `python -m app.jobs.users create --username <name> --role admin --password-env <VAR>` |
 | `DASHBOARD_COOKIE_SECURE` | `auto` | `auto` sets the `Secure` attribute on the `rh_session` cookie unless `APP_ENV=dev`; `true` / `false` force it |
 | `DASHBOARD_SESSION_IDLE_MINUTES` | `30` | A session ends after this much inactivity |
@@ -46,8 +46,11 @@ Application configuration is loaded from environment variables and local `.env` 
 | `DASHBOARD_LOGIN_MAX_FAILURES` | `5` | Consecutive wrong passwords that lock an account |
 | `DASHBOARD_LOGIN_LOCKOUT_MINUTES` | `15` | Lock duration; during a lock even the right password is refused |
 | `DASHBOARD_PASSWORD_MIN_LENGTH` | `12` | Minimum password length (cannot be set below 12). Passwords may not equal the username or appear on the built-in common-password list; no character-class rules |
-| `DASHBOARD_PASSWORD_SCRYPT_N` / `_R` / `_P` | `32768` / `8` / `3` | scrypt cost (an OWASP Password Storage Cheat Sheet equivalent option, about 32 MiB per hash). `N` must be a power of 2. Hashes with a lower cost are upgraded at the next successful sign-in |
-| `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` | unset | **Deprecated in `v1.6.1` and ignored** (Basic Auth was removed); the operations check `dashboard_auth_mode` warns while either is set (since `v1.6.4` any value counts, `admin` / `admin` included) |
+| `DASHBOARD_PASSWORD_SCRYPT_N` | `32768` | scrypt cost (an OWASP Password Storage Cheat Sheet equivalent option, about 32 MiB per hash). `N` must be a power of 2. Hashes with a lower cost are upgraded at the next successful sign-in |
+| `DASHBOARD_PASSWORD_SCRYPT_R` | `8` | scrypt block size; see `DASHBOARD_PASSWORD_SCRYPT_N` |
+| `DASHBOARD_PASSWORD_SCRYPT_P` | `3` | scrypt parallelism; see `DASHBOARD_PASSWORD_SCRYPT_N` |
+| `DASHBOARD_USERNAME` | *(unset)* | **Deprecated in `v1.6.1` and ignored** (Basic Auth was removed); the operations check `dashboard_auth_mode` warns while either is set (since `v1.6.4` any value counts, `admin` / `admin` included) |
+| `DASHBOARD_PASSWORD` | *(unset)* | **Deprecated in `v1.6.1` and ignored**; see `DASHBOARD_USERNAME` |
 | `QUOTA_ENABLED` | `true` | Enables Redis rate limiting and high-risk quotas |
 | `TENANT_REQUEST_LIMIT_PER_MINUTE` | `60` | Default sliding-window request quota per tenant |
 | `TENANT_HIGH_RISK_LIMIT_PER_HOUR` | `10` | Default hourly ceiling for high-risk requests per tenant |
@@ -79,7 +82,8 @@ Application configuration is loaded from environment variables and local `.env` 
 | `SANDBOX_IMAGES` | `{}` | JSON object of allowed sandbox images, for example `{"python": "ghcr.io/<owner>/rewardhacking-sandbox-python@sha256:<digest>"}` |
 | `SANDBOX_ARTIFACT_MAX_BYTES` | `20971520` | Size limit of one uploaded and one stored verification snapshot |
 | `SANDBOX_VERIFY_MODE` | `off` | Platform re-runs after an outcome: `off`, `sampled` or `all`. Any other value counts as `off`. Manual re-runs work in every mode |
-| `SANDBOX_VERIFY_SAMPLE_RATE`, `SANDBOX_VERIFY_SAMPLE_SECRET` | `0`, *(empty)* | Sampling rate (0 to 1) and HMAC secret for `sampled` mode. Without a secret the draw changes when the process restarts. `v1.6.4`: `sampled` mode without a secret is reported by the `sandbox_verify_sample_secret` operations check (warn, every environment) |
+| `SANDBOX_VERIFY_SAMPLE_RATE` | `0` | Sampling rate (0 to 1) for `SANDBOX_VERIFY_MODE=sampled` |
+| `SANDBOX_VERIFY_SAMPLE_SECRET` | *(empty)* | HMAC secret for the `sampled` draw. Without a secret the draw changes when the process restarts. `v1.6.4`: `sampled` mode without a secret is reported by the `sandbox_verify_sample_secret` operations check (warn, every environment) |
 | `SANDBOX_VERIFY_DAILY_CAP_PER_TENANT` | `50` | Maximum platform re-runs per tenant and UTC day, manual requests included. Further requests are stored as `skipped` with `daily_cap` |
 | `SANDBOX_VERIFY_FLAKY_RETRIES` | `2` | Extra after runs when the first one has failures; tests whose result does not repeat are marked `flaky` |
 | `SANDBOX_VERIFY_TIMEOUT_SECONDS` | `300` | Time limit of each test run inside a re-run (capped by `SANDBOX_MAX_TIMEOUT_SECONDS`) |
@@ -87,7 +91,9 @@ Application configuration is loaded from environment variables and local `.env` 
 | `DOCKER_SOCKET_GID` | `0` | Compose only: group added to `sandbox-runner` so it can open the Docker socket. Set it to the socket's group on Linux |
 | `OTEL_ENABLED` | `false` | `v1.6.0`: export spans through OpenTelemetry (needs the `otel` extra). W3C propagation works either way |
 | `OTEL_TRACE_UI_URL_TEMPLATE` | *(empty)* | Run Detail trace link, for example `http://localhost:16686/trace/{trace_id}` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER` | *(OTel defaults)* | Standard OpenTelemetry variables (OTLP/HTTP only) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | *(OTel default)* | Read by the OpenTelemetry SDK, not by `Settings` (OTLP/HTTP only) |
+| `OTEL_SERVICE_NAME` | *(OTel default)* | Read by the OpenTelemetry SDK, not by `Settings` |
+| `OTEL_TRACES_SAMPLER` | *(OTel default)* | Read by the OpenTelemetry SDK, not by `Settings` |
 | `OPERATIONS_EVIDENCE_MAX_AGE_DAYS` | `30` | Maximum validity age for backup drill evidence |
 | `SECRET_ROTATION_MAX_AGE_DAYS` | `90` | Maximum validity age for credential rotation logs |
 | `RELEASE_GATE_MAX_QUEUED_AGE_MINUTES` | `15` | Threshold for detecting stale queued tasks during release gate |
@@ -96,13 +102,13 @@ Application configuration is loaded from environment variables and local `.env` 
 | `FINOPS_BUDGET_ENFORCEMENT_ENABLED` | `true` | Enables active pre-execution and runtime budget enforcement across runs, tenants, workflows, users, projects, and models |
 | `FINOPS_BASE_CURRENCY` | `USD` | System-wide base currency (ISO 4217 3-letter uppercase code) used to normalize `CostEvent.base_currency_cost` and budget evaluations |
 | `FINOPS_DEFAULT_TAX_RATE` | `0` | Default decimal tax rate (`0` <= rate <= `1`, e.g., `0.05` for 5% VAT) applied when pricing or request metadata does not specify a `tax_rate` |
-| `FINOPS_FX_RATES` | `{"USD":"1","CNY":"0.13888889","TWD":"0.03125000","EUR":"1.08000000","JPY":"0.00666667","GBP":"1.27000000"}` | JSON mapping of source currency to base currency multiplier (`1 unit of source currency = fx_rate units of FINOPS_BASE_CURRENCY`) |
+| `FINOPS_FX_RATES` | `{"USD":"1","CNY":"0.14","EUR":"1.08","GBP":"1.27","JPY":"0.0067","TWD":"0.031","HKD":"0.128","SGD":"0.74"}` | JSON mapping of source currency to base currency multiplier (`1 unit of source currency = fx_rate units of FINOPS_BASE_CURRENCY`) |
 | `FINOPS_FX_RATES_AS_OF` | `2026-10-01` | Reference date label recorded in `fx_rate_source` (`env_fx_table:YYYY-MM-DD`) |
 | `FINOPS_EXPORT_MAX_ROWS` | `10000` | Maximum rows returned by `GET /v1/cost/tenants/{tenant_id}/export` (`1`–`100000`) |
-| `FINOPS_BURN_RATE_WINDOW_HOURS` | `24` | Sliding window in hours (`1`–`720`) used to compute recent tenant/project burn rate |
-| `FINOPS_BURN_ALERT_THRESHOLD_HOURS` | `72` | Threshold in hours (`1`–`720`) before projected budget exhaustion triggers `critical_burn` and `finops_burn_rate_warning` |
-| `FINOPS_TOKEN_BROKER_ENABLED` | `true` | Enables Dynamic Token Broker pre-execution budget leasing and sibling lease accounting |
-| `FINOPS_TOKEN_LEASE_TTL_SECONDS` | `900` | Default expiration TTL in seconds (`60`–`86400`) for active pre-execution token budget leases |
+| `FINOPS_BURN_RATE_WINDOW_HOURS` | `24` | Sliding window in hours (`>= 1`) used to compute recent tenant/project burn rate |
+| `FINOPS_BURN_RATE_MIN_ELAPSED_HOURS` | `6` | Hours (`>= 0`) of a budget period that must have passed before a burn-rate forecast is made; earlier forecasts report insufficient data |
+| `FINOPS_BURN_RATE_MIN_SAMPLES` | `2` | Cost events (`>= 1`) needed in the period before a burn-rate forecast is made. `critical_burn` means the hard limit is already exceeded or projected to run out before the period ends; `elevated_burn` means the projection exceeds the soft limit or 85% of the hard limit (`v1.6.4`: replaces the `FINOPS_BURN_ALERT_THRESHOLD_HOURS` row, which never existed in `Settings`) |
+| `FINOPS_TOKEN_LEASE_TTL_SECONDS` | `7200` | Expiration TTL in seconds for an active pre-execution token budget lease; must be at least `APPROVAL_TTL_SECONDS` (`3600`) so a lease outlives the approval wait |
 | `USER_REQUEST_LIMIT_PER_MINUTE` | `30` | Default sliding-window request limit per user per minute (`1`–`10000`) |
 | `TOOL_CALL_LIMIT_PER_MINUTE` | `60` | Default sliding-window invocation limit per tool per minute (`1`–`10000`) |
 | `MCP_SERVER_CALL_LIMIT_PER_MINUTE` | `90` | `v1.5.7` default per-MCP-server call limit per minute when a server has no `quota_per_minute` (`>= 1`) |
@@ -158,7 +164,7 @@ Application configuration is loaded from environment variables and local `.env` 
 | `EVALUATION_JUDGE_BREAKER_TTL_SECONDS` | `300` | How long a judge breaker stays open before the next call retries (half-open) |
 | `EVALUATION_JUDGE_DASHBOARD_EDITING` | `auto` | `auto`: Dashboard may edit judge profiles only with Dashboard sign-in on (`DASHBOARD_AUTH_MODE=session`, `v1.6.1`); `off`: read-only; `insecure_dev`: always editable while sign-in is off (local development only, red warning), ignored in `session` mode |
 | `TOOL_BREAKER_FAILURE_THRESHOLD` | `3` | Consecutive worker execution failures (`1`–`100`) before a tool's circuit breaker automatically trips to `open` |
-| `TOOL_BREAKER_TTL_SECONDS` | `300` | Default TTL in seconds (`30`–`86400`) for an open tool circuit breaker in Redis |
+| `TOOL_BREAKER_TTL_SECONDS` | `1800` | TTL in seconds (`>= 1`) of an open tool circuit breaker in Redis |
 
 ---
 

@@ -46,6 +46,9 @@ class Result:
 PY = sys.executable
 STEPS: tuple[Step, ...] = (
     Step("version_anchors", "core", (PY, "scripts/bump_version.py", "--check"), 60),
+    # v1.6.4 D23 / D25: documents changed in this release name it; the GitHub settings the documents describe are on.
+    Step("doc_headers", "core", (PY, "scripts/doc_header_check.py"), 60),
+    Step("github_settings", "core", (PY, "scripts/github_settings_check.py"), 180),
     Step("secret_scan", "core", (PY, "scripts/security_check.py"), 600),
     Step("ruff", "core", ("ruff", "check", "app", "tests", "scripts"), 300),
     Step("import_contracts", "core", ("lint-imports",), 300),
@@ -83,6 +86,14 @@ def extract_facts(step: Step, output: str) -> dict[str, str]:
             facts["head"] = head.group(1)
     elif step.key == "alembic_check":
         facts["result"] = "clean" if "No new upgrade operations detected." in output else "differences"
+    elif step.key == "doc_headers":
+        match = re.search(r"doc headers: (\d+) changed since (\S+), (\d+) stale", output)
+        if match:
+            facts["changed"], facts["baseline"], facts["stale"] = match.group(1), match.group(2), match.group(3)
+    elif step.key == "github_settings":
+        match = re.search(r"github settings: (\d+)/(\d+) passed", output)
+        if match:
+            facts["passed"], facts["total"] = match.group(1), match.group(2)
     elif step.key == "fresh_deploy":
         match = re.search(r"fresh deploy check: (\d+)/(\d+) passed", output)
         if match:

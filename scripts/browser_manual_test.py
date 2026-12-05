@@ -299,6 +299,13 @@ def run_manual_test_suite(
             return 1 if console_errors or page_errors or failed_requests or unexpected_reauth else 0
 
         if only_scenario_21:
+            # v1.6.4 D26: the auditor check of Scenario 21.1 needs Dashboard session sign-in; in off mode it was skipped
+            # silently and the run still passed.
+            if not session_mode:
+                raise AssertionError(
+                    "--only-scenario-21 needs DASHBOARD_AUTH_MODE=session on the second API (the auditor check runs only "
+                    "with session sign-in); see docs/manual_test.md 5.21"
+                )
             print("[Scenario 21 only] Running Scenario 21 alone; Scenarios 1-20 run on the stack without /v1 authentication")
             scenario_21(require_env_part=True)
             return finish()

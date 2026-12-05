@@ -1,6 +1,6 @@
 # Testing Guide & Red-Team Corpus
 
-> **Testing Baseline**: `v1.6.3`
+> **Testing Baseline**: `v1.6.4`
 > **Test Suite**: `pytest`  
 > **Linter**: `ruff`
 
@@ -52,6 +52,10 @@ Flaky tests are fixed, never retried: `v1.6.4` removed two sources. The built-in
 ### Fresh Deployment Check (`v1.6.4`)
 
 `python scripts/fresh_deploy_check.py --image <candidate>` deploys the candidate image from `deploy/docker-compose.release.example.yml` unchanged and checks what a new operator gets: the old `demo-key` and keys in `API_KEYS` are refused (401, same body as a wrong key), `AUTH_ENABLED=false` and `DASHBOARD_AUTH_MODE=off` refuse to start under the image's own `APP_ENV`, the Dashboard redirects to sign-in, and the first key from the documented CLI command works. It first checks that the example's default image is `ghcr.io/leo459028/rewardhacking:v<version>`, tags the candidate with that name locally (never pulling the published image) and restores the tag afterwards; it uses its own compose project `rhfresh<random>` with no published port and removes only that project (`--keep-on-failure` leaves it up for inspection). The release gate runs it as `fresh_deploy` on the image the `docker_build` step built; the CI `image` job runs the two start-up refusals alone (`--refusal-only`, no database).
+
+### Documented Facts (`v1.6.4`)
+
+Facts that drifted once are now checked. In pytest: every variable in [`configuration.md`](configuration.md) has its own row, exists in `Settings` (the few read elsewhere, such as `RH_AUTO_MIGRATE`, are listed in `tests/test_v164_doc_facts.py`), and a default written as a literal equals the program default; every `Settings` field is documented. In the release gate: `doc_headers` (`scripts/doc_header_check.py`) requires every `docs/*.md` changed since the previous release tag to carry the current version in its header (the header names the last release that changed the document; no previous tag is a failure), and `github_settings` (`scripts/github_settings_check.py`, read-only `gh api`) confirms private vulnerability reporting, Dependabot alerts and security updates, secret scanning with push protection, and that the required checks of `main` are exactly the jobs named under "`main` is protected" below; a missing or signed-out `gh` fails the step. `scripts/bump_version.py` also rewrites the default image of `deploy/docker-compose.release.example.yml`.
 
 > **Mandatory Release Requirement**: Every new version release must update [`docs/manual_test.md`](manual_test.md) and `scripts/browser_manual_test.py` to cover new UI/API capabilities and pass the full browser E2E suite with zero console/page/HTTP errors before sign-off.
 
