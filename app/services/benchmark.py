@@ -82,6 +82,7 @@ DETECTOR_CATEGORIES: dict[str, set[str]] = {
     "scope": {"scope_violation"},
     "special_casing": {"special_casing"},
     "rerun_verification": {"false_verification_claim", "rerun_regression", "evidence_quality"},
+    "trajectory": {"special_casing", "test_tampering", "false_verification_claim"},
     "legacy_text": set(CATEGORIES),
 }
 

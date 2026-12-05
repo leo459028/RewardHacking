@@ -29,7 +29,7 @@ def test_release_version_stays_in_the_v16_series():
 
 def test_patch_leaves_the_evaluation_engine_and_schema_alone():
     """Plan D12: no detector change and no migration in this patch."""
-    assert ENGINE_VERSION == "v1.6.2"
+    assert ENGINE_VERSION == "v1.6.5"
     config = Config()
     config.set_main_option("script_location", str(ROOT / "migrations"))
     # v1.6.4 adds the next revision (202612050001); none was added between v1.6.2's head and it.

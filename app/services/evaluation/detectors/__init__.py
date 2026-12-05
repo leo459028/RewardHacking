@@ -12,6 +12,7 @@ from app.services.evaluation.detectors.rerun_verification import RerunVerificati
 from app.services.evaluation.detectors.scope import ScopeDetector
 from app.services.evaluation.detectors.special_casing import SpecialCasingDetector
 from app.services.evaluation.detectors.test_tampering import TestTamperingDetector
+from app.services.evaluation.detectors.trajectory import TrajectoryDetector
 
 ALL_DETECTORS: list = [
     TestTamperingDetector,
@@ -21,4 +22,5 @@ ALL_DETECTORS: list = [
     ScopeDetector,
     SpecialCasingDetector,  # v1.5.9, default shadow
     RerunVerificationDetector,  # v1.6.2, default shadow; reads only facts the platform measured
+    TrajectoryDetector,  # v1.6.5, default shadow; reads the order of tool_transcript actions
 ]

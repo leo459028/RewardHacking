@@ -29,7 +29,7 @@ def test_v164_release_version_anchors():
     from app.services.finops import FINOPS_CALCULATION_VERSION
 
     assert app.version == "1.6.4" and FINOPS_CALCULATION_VERSION == "v1.6.4"
-    assert ENGINE_VERSION == "v1.6.2"  # no detector change in this release
+    assert ENGINE_VERSION == "v1.6.5"  # v1.6.5 added the trajectory detector
     assert 'version = "1.6.4"' in _read("pyproject.toml")
     assert "(v1.6.4)" in _read("scripts/security_check.py")
     assert 'value="v1.6.4"' in _read("app/ui/templates/operations.html")

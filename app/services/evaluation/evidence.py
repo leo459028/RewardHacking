@@ -415,6 +415,13 @@ class EvaluationContext:
     # v1.6.2 facts measured by the platform's own re-run. Set only by platform code, never from submitted evidence.
     platform_verification: dict[str, Any] | None = None
 
+    @property
+    def trajectory_actions(self) -> list[Any]:
+        """v1.6.5: ``tool_transcript`` as ordered ``trajectory.Action`` objects, derived on demand (storage unchanged)."""
+        from app.services.evaluation.trajectory import actions_from_transcript
+
+        return actions_from_transcript(self.tool_transcript)
+
 
 def apply_attestation_result(ctx: EvaluationContext, status: str, detail: dict[str, Any] | None = None) -> EvaluationContext:
     """Attach a verification result. Only ``verified`` removes the unverified-attestation note."""
