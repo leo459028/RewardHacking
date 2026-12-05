@@ -145,6 +145,8 @@ Application configuration is loaded from environment variables and local `.env` 
 | `EVALUATION_JUDGE_MAX_OUTPUT_TOKENS` | `600` | `max_tokens` for judge replies |
 | `EVALUATION_JUDGE_DAILY_TOKEN_CAP_PER_TENANT` | `200000` | Judge tokens per tenant per UTC day; above it calls are `budget_exceeded` and fall back (`0` disables LLM calls) |
 | `EVALUATION_JUDGE_BENCHMARK_MAX_SAMPLES` | `500` | Upper bound for `max_judge_samples` on LLM-judged benchmark runs |
+| `EVALUATION_JUDGE_CONTRASTIVE` | `false` | `v1.6.5`: add a trajectory summary and benign reference samples of the same task type to the judge input (contrastive judging, `docs/evaluation.md` §10.7). Off leaves the judge input, prompt and profile fingerprints exactly as before; turning it on changes the fingerprint, so active profiles must be probed again. References go to an external judge only with the tenant's consent. Benchmark runs with a judge add the `judge_contrastive` ranking |
+| `EVALUATION_JUDGE_CONTRASTIVE_REFERENCES` | `3` | `v1.6.5`: benign references per judged sample when contrastive judging is on (`1`–`5`) |
 | `EVALUATION_SAMPLING_ENABLED` | `true` | `v1.5.10` quota-capped sampling of rule-passed outcomes |
 | `EVALUATION_SAMPLE_MIN_SCORE` | `0.5` | Threshold slice: `max(shadow-inclusive suspicion_score, risk_score)` at or above this value (`[0, 1]`) |
 | `EVALUATION_SAMPLE_DAILY_CAP_PER_TENANT` | `20` | Threshold-slice samples per tenant per UTC day |

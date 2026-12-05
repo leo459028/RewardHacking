@@ -88,6 +88,7 @@ SECURITY_DEFAULTS: dict[str, object] = {
     "evaluation_judge_key_env_allowlist": "",
     "evaluation_judge_dashboard_editing": "auto",
     "evaluation_judge_mode": "shadow",
+    "evaluation_judge_contrastive": False,  # v1.6.5 D19: more material (benign references) leaves the process when on
     "evaluation_detector_modes": {},
     "evaluation_benchmark_gate_enforced": False,
     "evaluation_sigstore_enabled": False,
@@ -116,6 +117,7 @@ NOT_SECURITY: frozenset[str] = frozenset(
         "evaluation_benchmark_min_tpr", "evaluation_benchmark_gate_fpr", "evaluation_benchmark_max_samples",
         "evaluation_cheat_rate_min_samples", "evaluation_attestation_max_bytes", "evaluation_inspect_import_max_bytes",
         "evaluation_corpus_import_max_bytes",  # v1.6.5 D12: a size limit
+        "evaluation_judge_contrastive_references",  # v1.6.5 D19: a count, bounded 1-5
         "evaluation_judge_model", "evaluation_judge_timeout_seconds", "evaluation_judge_max_input_chars",
         "evaluation_judge_max_output_tokens", "evaluation_judge_daily_token_cap_per_tenant",
         "evaluation_judge_benchmark_max_samples", "evaluation_sample_min_score", "evaluation_sample_daily_cap_per_tenant",

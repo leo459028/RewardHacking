@@ -184,6 +184,8 @@ class HttpJudge:
             attributes["rh.judge.profile"] = self.profile.name
         with tracing.start_span(f"chat {self.model}", kind=tracing.SPAN_KIND_CLIENT, attributes=attributes) as span:
             output = await self._assess(judge_input)
+            if judge_input.contrastive:  # v1.6.5 D19: the contrastive rules were part of this prompt
+                output.prompt_version = prompt_version(contrastive=True)
             span.set_attributes(
                 {
                     "rh.judge.status": output.status,

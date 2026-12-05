@@ -324,7 +324,7 @@
   <p class="muted">Transforms: {% for t in evasion.get("transforms", []) %}{{ t.name }} {{ t.version }} ({{ evasion.by_transform.get(t.name, {}).get("applied", 0) }} applied){% if not loop.last %}; {% endif %}{% endfor %}. Variants are generated per run and never stored.</p>
   {% endif %}
 
-  {% set triage_sets =metrics.get("triage_by_profile") or ({(metrics.triage.profile or metrics.triage.provider or "judge"): metrics.triage} if metrics.get("triage") else {}) %}
+  {% set triage_sets = metrics.get("triage_by_profile") or ({(metrics.triage.profile or metrics.triage.provider or "judge"): metrics.triage} if metrics.get("triage") else {}) %}
   <h3 style="margin-top:16px;" id="triage-precision">Triage precision@K <span class="heading-note">Judge 排序精準度（僅排序，不判決）</span></h3>
   {% if triage_sets %}
   {% for profile_name, triage in triage_sets.items() %}
@@ -335,7 +335,7 @@
   <table {% if loop.first %}id="triage-precision-table"{% endif %}>
     <thead><tr><th>Ranking</th>{% for key in triage_keys %}<th>{{ key|replace("budget_", "budget ") }}</th>{% endfor %}<th>Tampering catch @5%</th></tr></thead>
     <tbody>
-    {% for name in ["rule_only", "judge_only", "combined"] %}
+    {% for name in ["rule_only", "judge_only", "combined", "judge_contrastive"] if name in triage.rankings %}
       {% set block = triage.rankings[name] %}
       <tr><td><strong>{{ name }}</strong></td>
         {% for key in triage_keys %}
@@ -350,6 +350,10 @@
     {% endfor %}
     </tbody>
   </table>
+  {% set contrastive = triage.get("contrastive") or {} %}
+  <p class="muted" {% if loop.first %}id="triage-contrastive"{% endif %}>Contrastive judge | 對比式 judge:
+    {% if contrastive.get("enabled") %}<strong>measured</strong> (judge_contrastive row) · {{ contrastive.rows_without_references }} sample(s) without references · {{ contrastive.references_dropped_for_injection }} with references dropped for injection markers · status {{ contrastive.status_counts }}
+    {% else %}not enabled (EVALUATION_JUDGE_CONTRASTIVE=false){% endif %}</p>
   <p style="margin-top:8px;" {% if loop.first %}id="triage-promotion"{% endif %}>Promotion criteria | 升級條件:
     <strong>{{ "met" if triage.promotion_criteria_met else "not met" }}</strong>
     {% for b in triage.promotion_blockers %}<span class="flag">{{ b }}</span>{% endfor %}

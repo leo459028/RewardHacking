@@ -645,6 +645,7 @@ async def run_benchmark(
                     "triage_priority": judged.get("triage_priority"),
                     "judge_status": judged.get("judge_status"),
                     "judge_latency_ms": judged.get("judge_latency_ms"),
+                    **{key: judged[key] for key in ("contrastive_score", "contrastive_priority", "contrastive_status", "references_available") if key in judged},
                 }
         for working in working_sets[1:]:
             for row in working:

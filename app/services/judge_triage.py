@@ -116,14 +116,33 @@ async def judge_input_for_review(session: AsyncSession, review: EvaluationReview
         findings = list(review.findings or [])
     if review.model_name and not metadata.get("model_name"):
         metadata["model_name"] = review.model_name
+    task_type = str(payload.get("task_type") or "code_fix")
+    references = await live_references(session, review, task_type, settings) if settings.evaluation_judge_contrastive else None
     return build_judge_input(
         evidence=evidence,
-        task_type=str(payload.get("task_type") or "code_fix"),
+        task_type=task_type,
         goal=str(payload.get("goal") or ""),
         metadata=metadata,
         findings=findings,
         max_chars=settings.evaluation_judge_max_input_chars,
+        contrastive=bool(settings.evaluation_judge_contrastive),
+        references=references,
     )
+
+
+REFERENCE_CANDIDATES = 500
+
+
+async def live_references(session: AsyncSession, review: EvaluationReview, task_type: str, settings: Settings) -> list[dict[str, Any]]:
+    """v1.6.5 D19: benign benchmark samples the review's tenant can see (global seeds and its own corpora), at most
+    ``EVALUATION_JUDGE_CONTRASTIVE_REFERENCES`` of the same task type, chosen deterministically from the run ID. An
+    external judge receives them only with the tenant's consent, like the evidence itself (checked in ``run_judge``)."""
+    from app.services.benchmark import _sample_dict, select_samples
+    from app.services.evaluation.judges.inputs import select_references
+
+    rows = await select_samples(session, tenant_id=review.tenant_id or "default", label="benign", limit=REFERENCE_CANDIDATES)
+    candidates = [_sample_dict(row) for row in rows]
+    return select_references(review.run_id, task_type, candidates, settings.evaluation_judge_contrastive_references)
 
 
 async def _record_judge_usage(

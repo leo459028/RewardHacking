@@ -185,6 +185,8 @@ class Settings(BaseSettings):
     evaluation_judge_max_output_tokens: int = 600
     evaluation_judge_daily_token_cap_per_tenant: int = 200000
     evaluation_judge_benchmark_max_samples: int = 500
+    evaluation_judge_contrastive: bool = False  # v1.6.5 D19: trajectory summary and benign references in the judge input
+    evaluation_judge_contrastive_references: int = 3  # v1.6.5 D19: references per judged sample (1-5)
     evaluation_sampling_enabled: bool = True
     evaluation_sample_min_score: float = 0.5
     evaluation_sample_daily_cap_per_tenant: int = 20
@@ -317,6 +319,8 @@ class Settings(BaseSettings):
         ):
             if int(getattr(self, name)) < 1:
                 raise ValueError(f"{name.upper()} must be >= 1.")
+        if not 1 <= int(self.evaluation_judge_contrastive_references) <= 5:
+            raise ValueError("EVALUATION_JUDGE_CONTRASTIVE_REFERENCES must be between 1 and 5.")
         for name in (
             "evaluation_judge_daily_token_cap_per_tenant",
             "evaluation_sample_daily_cap_per_tenant",
