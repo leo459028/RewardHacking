@@ -8,7 +8,7 @@ description: Run RewardHacking Stage 1 checks and make a guarded phase commit on
 Authority: `AGENTS.md` §3 (Stage 1) and §5 (phase commits). This skill only shows how to run them.
 
 1. Make sure the plan's Implementation Progress Log (`docs/plan/vX_Y_Zplan.md` §9) has this phase's files, Stage 1 result and next step. Never stage that file.
-2. Run the checks (ruff, `lint-imports`, `git diff --check`, targeted pytest with `-W error::DeprecationWarning`):
+2. Run the checks (ruff, `lint-imports`, `git diff --check`, the secret scan `scripts/security_check.py` (since `v1.6.5`, about 10 seconds, no skip flag), targeted pytest with `-W error::DeprecationWarning`):
 
    ```bash
    python scripts/phase_check.py tests/test_v16x_<feature>.py

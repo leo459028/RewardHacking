@@ -9,6 +9,11 @@ This document details the architectural design, database schemas, burn-rate fore
 
 ---
 
+## Calculation Precision and JSON Decimals (`v1.6.5`)
+
+- **Unit prices are stored with 12 decimal places, but cost calculation uses 8** (known boundary, unchanged in `v1.6.5`). The ledger rounds the unit price with `_money()` (`app/services/finops/core.py`, `ROUND_HALF_EVEN` to `0.00000001`) before multiplying by the billable quantity, so a unit price of `0.0000112444` is charged as `0.00001124` (about 0.04% lower), and any unit price at or below `0.000000005` is charged as `0`. Quantities are rounded to 6 places, every intermediate amount (gross cost, discount, multiplier, net cost) to 8. `tests/test_v165_housekeeping.py` pins this behaviour; changing it would change `FINOPS_CALCULATION_VERSION`.
+- **JSON decimals**: every FinOps API response serializes `Decimal` values with `format_decimal_plain()` (`app/core/decimals.py`): plain notation, no exponent, no trailing zeros. `1234.567890120000` is returned as `"1234.56789012"` and a zero as `"0"`; the numeric value never changes. Before `v1.6.5` the API returned the database scale (`"1234.567890120000"`).
+
 ## Sandbox Re-Run Compute (`v1.6.2`)
 
 Each finished platform re-run records one `UsageEvent` and one `CostEvent` (`step_id="sandbox_verification"`, `resource_type="container"`, `usage_unit="cpu_seconds"`, `calculation_method="sandbox_compute"`), keyed by the verification ID so a repeat records nothing. The quantity is **allocated** CPU seconds (wall time × 1 CPU, `metadata.cpu_seconds_basis="allocated"`), because Docker does not report actual use here. The price is `SANDBOX_COMPUTE_COST_PER_CPU_SECOND` (default `0`: recorded, not charged), not a pricing catalog row, so a deployment without a price gets no `missing_pricing_rule` violation. Re-runs never acquire, settle or release a token lease.

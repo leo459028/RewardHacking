@@ -5,11 +5,12 @@ from decimal import Decimal
 from enum import Enum
 from typing import Annotated, Any
 
+from app.core.decimals import format_decimal_plain
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, model_validator
 
 SerializedDecimal = Annotated[
     Decimal,
-    PlainSerializer(lambda v: format(v, "f"), return_type=str, when_used="json"),
+    PlainSerializer(format_decimal_plain, return_type=str, when_used="json"),
 ]
 
 

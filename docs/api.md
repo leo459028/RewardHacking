@@ -113,6 +113,8 @@ The tombstone is tenant-scoped like the run (another tenant's key gets `403 tena
 
 ### Agent FinOps Core & Cost Ledger
 
+Since `v1.6.5` every decimal in FinOps responses is a plain string without trailing zeros (`"1234.56789012"`, `"0"`; up to `v1.6.4` the database scale was kept, for example `"1234.567890120000"`). The values are numerically unchanged; compare them as decimals, not as strings. See [`finops_core.md`](finops_core.md) § Calculation Precision and JSON Decimals.
+
 | Method | Path | Description | Access Role |
 | --- | --- | --- | --- |
 | `GET` | `/v1/pricing` | Lists active model pricing catalog entries | `viewer`, `operator`, `admin` |
@@ -140,6 +142,8 @@ The tombstone is tenant-scoped like the run (another tenant's key gets `403 tena
 ---
 
 ### Tenant Governance & Administration
+
+Since `v1.6.5` these endpoints and the incident endpoints are served by `app/api/routers/{tenants,governance,incidents}.py`; paths, response shapes and roles are unchanged (router split rule).
 
 | Method | Path | Description | Access Role |
 | --- | --- | --- | --- |

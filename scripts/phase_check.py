@@ -7,8 +7,8 @@ Usage:
         --commit "wip(v1.6.0): P3 retention service" --paths app/services/retention.py tests/test_v160_retention.py \\
         --trailer "Co-Authored-By: Name <email>"
 
-Checks run in order and stop at the first failure: ruff, lint-imports, git diff --check, pytest
-(-W error::DeprecationWarning). ``--commit`` stages only the listed paths after every check passed, refuses
+Checks run in order and stop at the first failure: ruff, lint-imports, git diff --check, the secret scan
+(``scripts/security_check.py``, v1.6.5 D6; no skip flag), pytest (-W error::DeprecationWarning). ``--commit`` stages only the listed paths after every check passed, refuses
 git-ignored working files (docs/plan/, docs/handoff.md, .env) and downloaded datasets (dataset/, *.parquet), prints ``git diff --cached --stat`` and commits only
 when staging succeeded. It never pushes, resets or amends.
 """
@@ -42,6 +42,7 @@ def check_steps(test_files: list[str], full: bool) -> list[list[str]]:
         ["ruff", "check", "app", "tests", "scripts"],
         ["lint-imports"],
         ["git", "diff", "--check"],
+        [sys.executable, "scripts/security_check.py"],  # v1.6.5 D6: catch secrets before Stage 2
         pytest_cmd,
     ]
 
