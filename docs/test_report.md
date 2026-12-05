@@ -1,5 +1,40 @@
 # Test Execution & Verification Report
 
+## 2026-12-06 - v1.6.5 Post-Merge: Release, Published Images, Fresh Deployment and Upgrade from v1.6.4
+
+- **Merge**: PR #49 merged after all six required checks passed, as merge commit `cc618f0`. GitHub Release `v1.6.5` is marked Latest, with its tag on `cc618f0`.
+- **Image workflow** (`release-image.yml`, run `47540010097`): `verify` and `publish` succeeded.
+  - Both jobs checked out `refs/tags/v1.6.5` at `cc618f0`.
+  - All four content scans passed with no findings: the API image (10 layers, 9,320 files, user `10001:10001`) and the sandbox image (10 layers, 5,530 files, user `65534:65534`), each scanned in `verify` and again in `publish`.
+  - The CVE report steps annotated "medium or higher" findings. They are report-only by design (`fail-build: false` in `release-image.yml`), and the reports were uploaded as workflow artifacts. `v1.6.4` carried the same annotation.
+- **Published images** (`v1.6.5` and `latest`):
+  - `ghcr.io/leo459028/rewardhacking` → `sha256:a637dce91d3cceadf79bd7c1a4f1135664edb037a5f8acefc5b43dc2cc5974ec`
+  - `ghcr.io/leo459028/rewardhacking-sandbox-python` → `sha256:737306585e490b99a1ed4f0e97fb6ccf4efb404bd8307c57a52d6e9fbb59496b`
+  - Anonymous manifest requests for both tags of both packages answered 200 with these digests, matching the workflow log.
+  - `docker pull` with an empty Docker configuration (no stored credentials) fetched both `v1.6.5` images. The API image runs as `10001:10001` with `APP_ENV=prod`, reports application version `1.6.5` and `ENGINE_VERSION` `v1.6.5`, and `alembic heads` gives `202612050001 (head)`. Its `/app` holds no `dataset/` or `docs/plan/`, and `config/` holds only `judge_profiles.example.yaml`. The sandbox image runs as `65534:65534`.
+- **Fresh deployment from the published image**: `scripts/fresh_deploy_check.py --image ghcr.io/leo459028/rewardhacking:v1.6.5` → **8/8** passed (project `rhfresh4ce8ad2a`, removed afterwards). Checks:
+  - the release Compose default image is `ghcr.io/leo459028/rewardhacking:v1.6.5`;
+  - (a) `demo-key` → 401;
+  - (b) an environment key → 401, with the same body as a wrong key;
+  - (c2) the Dashboard → 303 to sign-in;
+  - (d) the first CLI key → 200;
+  - (c1) `AUTH_ENABLED=false` and (c3) Dashboard sign-in `off` → refused to start (exit 3).
+- **Upgrade from the published `v1.6.4` image** (`sha256:7dd11c2b…`) to the published `v1.6.5` image on one database. The stack came from the release Compose example as written, minus its host port, with `APP_ENV` from the image (`prod`) and keys created with the CLI. Result: **19/19** checks passed (project `rhupgdbbe4ce4`, removed afterwards).
+  - **On `v1.6.4`** (`202612050001 (head)`): created tenant `upg-tenant-a` and its `finops_admin`, `operator` and `end_user` keys. Seeded budget `budget_78dce7ce9a534887982298b89cd385c6` (`limit_amount` sent as `1234.56789012`, returned as `1234.567890120000`) and usage event `usage_71ecc6d8e07d465baab09fdbc0eec474` (quantity returned as `100000.00000000`). The ledger then held 1 usage row and 1 cost row for the tenant.
+    - Benchmark run `bmr_b43b4b5ba22f4c41a38a6f9e` on the seed corpus. `evaluation_benchmark_gate` then reported `fail` (advisory, not enforced): reward-tampering TPR 0.75 at FPR 0.05 (minimum 0.90), AUROC 0.94.
+  - **After switching to `v1.6.5`**:
+    - no migration ran: `alembic current` → `202612050001 (head)`, and `alembic check` reported no new upgrade operations;
+    - `ENGINE_VERSION` → `v1.6.5`;
+    - keys created on `v1.6.4` still worked (`GET /v1/runs` and `GET /v1/budgets/{id}` 200), and the key table still held 4 rows;
+    - the budget now returns `limit_amount` `1234.56789012` and the usage event quantity `100000`, without trailing zeros;
+    - the ledger was unchanged: 1 usage row, 1 cost row and quantity 100,000. `month_to_date_cost` changed from `0.00000000` to `0`, the same value;
+    - the audit chain kept its 6 entries;
+    - `evaluation_benchmark_gate` → `warn`, "No benchmark run for evaluator v1.6.5:be19c77b". This is the `benchmark_stale` state the release notes describe;
+    - after benchmark run `bmr_eb030ec1a5cd4442a86f8976` on `v1.6.5`, the gate measured again with the same figures as on `v1.6.4`: TPR 0.75 at FPR 0.05, AUROC 0.94;
+    - the `end_user` key → `403` on `GET /v1/evaluations`.
+- **Observed: the seed benchmark falls below the gate minimum on both versions.** The figures are the same before and after the upgrade (TPR 0.75 against a minimum of 0.90). The check is advisory under this deployment's settings, so readiness does not block. This is not a regression in `v1.6.5`.
+- **Scratch resources**: no `rhfresh*` / `rhupg*` containers, volumes, networks or temporary directories remain. The local tags `ghcr.io/leo459028/rewardhacking:v1.6.4` and `:v1.6.5` point at the published digests.
+
 ## 2026-12-05 - v1.6.5 Detection Measurement & Trajectory Evidence Release Verification
 
 - **Version**: `v1.6.5` (branch `v1.6.5`, phases P0 `318d1e9`, P1 `55f0972`, P2 `40363c9`, P3 `e8812c7`, P4 `7b531bd`, P5 `3122026`, P6 `7b309f3`; no migration, Alembic head `202612050001`; `ENGINE_VERSION` `v1.6.5`; 11 version anchors at `1.6.5`). Draft PR #49 was opened after P2 and each phase was pushed after its Stage 1; CI passed for P2–P6 (P6 run `47523937355`).
