@@ -38,16 +38,22 @@ _CHANGES: dict[str, list[tuple[str, str, str]]] = {
     ],
 }
 
-# Rows that would overflow the old types once rounded to their scale. Downgrade refuses instead of failing half-way.
+# Rows the old types cannot hold: an integer part that overflows once rounded to the old scale, or more decimal places
+# than the old scale (the ALTER would round them silently; code review finding 7). Downgrade refuses instead of
+# failing half-way or changing values.
+def _lossy(column: str, scale: int, limit: str) -> str:
+    return f"abs(round({column}, {scale})) >= {limit} OR {column} <> round({column}, {scale})"
+
+
 _DOWNGRADE_GUARDS: dict[str, str] = {
-    "pricing_catalog": "abs(round(unit_price, 8)) >= 10000000000",
-    "usage_events": "abs(round(quantity, 6)) >= 1000000000000",
+    "pricing_catalog": _lossy("unit_price", 8, "10000000000"),
+    "usage_events": _lossy("quantity", 6, "1000000000000"),
     "cost_events": (
-        "abs(round(estimated_cost, 8)) >= 10000000000 OR abs(round(actual_cost, 8)) >= 10000000000"
+        f"{_lossy('estimated_cost', 8, '10000000000')} OR {_lossy('actual_cost', 8, '10000000000')}"
         " OR length(calculation_method) > 32"
     ),
-    "budget_policies": "abs(round(limit_amount, 8)) >= 10000000000",
-    "budget_violations": "abs(round(actual_amount, 8)) >= 10000000000 OR abs(round(limit_amount, 8)) >= 10000000000",
+    "budget_policies": _lossy("limit_amount", 8, "10000000000"),
+    "budget_violations": f"{_lossy('actual_amount', 8, '10000000000')} OR {_lossy('limit_amount', 8, '10000000000')}",
 }
 
 _INDEX = "ix_budget_violations_resolution_status"

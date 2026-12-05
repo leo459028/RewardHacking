@@ -62,7 +62,8 @@ def main() -> int:
     if baseline is None:
         print(f"FAIL: no release tag other than v{version}; cannot tell which documents changed", file=sys.stderr)
         return 1
-    changed = [line for line in _git("diff", "--name-only", baseline, "--", "docs/*.md").splitlines() if line.strip()]
+    # refs/tags/: a branch may carry the same name as the tag (release branches are named after their version).
+    changed = [line for line in _git("diff", "--name-only", f"refs/tags/{baseline}", "--", "docs/*.md").splitlines() if line.strip()]
     documents = {name: (ROOT / name).read_text(encoding="utf-8") for name in changed if (ROOT / name).exists()}
     stale = stale_headers(documents, version)
     for line in stale:

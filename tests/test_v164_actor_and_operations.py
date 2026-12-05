@@ -6,13 +6,14 @@ at the end of this file."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from pathlib import Path
 
 import pytest
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.services import operations, startup_guard
 from tests import test_v163_key_provenance as v163
 
@@ -179,3 +180,32 @@ def test_blank_actor_allowlist_stays_empty():
     from tests import conftest
 
     assert conftest.BLANK_ACTOR_ALLOWLIST == frozenset()
+
+
+def test_policy_events_name_the_authenticated_key_not_the_claimed_updated_by(client, session_factory, monkeypatch):
+    """Code review finding 1 (2026-12-05): ``updated_by`` is a display field the client fills in; the governance events
+    of a policy change name the key that made it, so a tenant_admin key cannot record someone else as the actor."""
+    from sqlalchemy import select
+
+    from app.models.governance_event import GovernanceEvent
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setenv("API_KEYS", "ta-key-v164:actor-tenant:tenant_admin")
+    get_settings.cache_clear()
+    response = client.put(
+        "/v1/tenants/actor-tenant/evaluation-policy",
+        headers={"X-API-Key": "ta-key-v164"},
+        json={"protected_paths": ["grader/**"], "updated_by": "user:alice", "allow_external_judge": True, "external_judge_profiles": []},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["updated_by"] == "user:alice"  # the display field keeps the client's text
+
+    async def _events():
+        async with session_factory() as session:
+            rows = await session.scalars(select(GovernanceEvent).where(GovernanceEvent.tenant_id == "actor-tenant"))
+            return {row.event_type: row.user_id for row in rows}
+
+    events = asyncio.run(_events())
+    assert set(events) == {"evaluation.policy.updated", "evaluation.external_judge_consent.updated"}
+    for event_type, actor in events.items():
+        assert actor.startswith("key:") and actor != "user:alice", (event_type, actor)

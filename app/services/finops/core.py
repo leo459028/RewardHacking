@@ -246,8 +246,9 @@ def check_unit_price(value: object, field: str = "unit_price") -> None:
 
 
 def check_amount(value: object, field: str) -> None:
-    """Budget amounts are rounded to 8 decimal places on write, so only the integer digits can overflow."""
-    if not _fits_numeric(value, check_scale=False):
+    """Budget amounts are rounded to 8 decimal places on write, so only the integer digits can overflow. The rounded
+    value is checked too: 999999999999.999999999 rounds up to 13 integer digits (code review, finding 3)."""
+    if not _fits_numeric(value, check_scale=False) or not _fits_numeric(_money(value), check_scale=False):
         raise FinOpsValueOutOfRange("amount_out_of_range", field)
 
 

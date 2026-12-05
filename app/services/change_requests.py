@@ -373,6 +373,9 @@ async def _execute_policy(session: AsyncSession, settings: Settings, payload: di
         updated_by=ctx.actor if ctx.change_id else str(payload.get("updated_by") or ""),
         allow_external_judge=payload.get("allow_external_judge"),
         external_judge_profiles=payload.get("external_judge_profiles"),
+        # v1.6.4 review: an approved request names its approver; a direct API call passes the authenticated key as
+        # ``event_actor`` (never stored in a change request, whose payload is rebuilt by _prepare_policy).
+        actor=ctx.actor if ctx.change_id else payload.get("event_actor"),
     )
 
 

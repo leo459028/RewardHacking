@@ -225,13 +225,16 @@ def full_check(candidate: str, keep_on_failure: bool = False) -> list[Outcome]:
     try:
         _run(["docker", "tag", candidate_id, target], 60)
         if image_id(target) != candidate_id:  # never let compose fall back to pulling the published image
-            return [*outcomes, Outcome("candidate_tagged", False, f"{target} does not point at {candidate}")]
+            # Appended to ``outcomes`` itself, so --keep-on-failure sees this failure in ``finally`` (code review).
+            outcomes.append(Outcome("candidate_tagged", False, f"{target} does not point at {candidate}"))
+            return outcomes
         compose_file.write_text(without_published_port(compose_text), encoding="utf-8", newline="\n")
         (workdir / ".env").write_text(env_file_text(secrets.token_hex(16), env_key), encoding="utf-8", newline="\n")
         (workdir / "config").mkdir()
         code, out = _run(compose_command(project, compose_file, "up", "-d", "--pull", "missing", "--wait", "api"), 900, cwd=workdir)
         if code != 0:
-            return [*outcomes, Outcome("stack_started", False, f"exit {code}: {out[-600:]}")]
+            outcomes.append(Outcome("stack_started", False, f"exit {code}: {out[-600:]}"))
+            return outcomes
         outcomes.append(Outcome("stack_started", True, f"project {project}"))
         outcomes += check_running_stack(project, compose_file, env_key)
         outcomes += check_refusals(target)

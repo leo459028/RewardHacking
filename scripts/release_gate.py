@@ -55,7 +55,9 @@ STEPS: tuple[Step, ...] = (
     Step("diff_check", "core", ("git", "diff", "--check"), 60),
     Step("pytest_full", "core", (PY, "-m", "pytest", "-q", "-W", "error::DeprecationWarning"), 1800),
     # The sandbox profile is part of the release: the E2E re-runs must execute on the runner image built from this tree.
-    Step("docker_build", "docker", ("docker", "compose", "--profile", "sandbox", "up", "-d", "--build"), 1800),
+    # v1.6.4 review: --wait returns once every service is running and the API is healthy, i.e. after the API's own
+    # start-up migration. Without it the next step raced that migration on an empty database (v1.6.0, v1.6.4).
+    Step("docker_build", "docker", ("docker", "compose", "--profile", "sandbox", "up", "-d", "--build", "--wait", "--wait-timeout", "900"), 1800),
     Step("docker_ps", "docker", ("docker", "compose", "--profile", "sandbox", "ps"), 120),
     Step("alembic_upgrade", "docker", ("docker", "compose", "exec", "-T", "api", "alembic", "upgrade", "head"), 300),
     Step("alembic_current", "docker", ("docker", "compose", "exec", "-T", "api", "alembic", "current"), 120),

@@ -255,7 +255,7 @@ Migration `202612050001` widens seven FinOps columns to the types the models alr
 - **How long**: measured on Postgres 16 in Docker Desktop on a developer laptop, 500,000 rows in each of `usage_events` and `cost_events` took 51 s for the whole upgrade (1,000 rows: 3 s, mostly start-up). Time grows with table size; schedule a maintenance window for large ledgers and stop the API and worker first (`RH_AUTO_MIGRATE=false` on the replicas that should not migrate).
 - **Values do not change**: the application writes amounts with 8 decimal places and quantities with 6, which fit both shapes; the measurement compared every `usage_events.quantity` and `cost_events` amount before and after (numerically equal).
 - **After the upgrade**: `alembic check` reports `No new upgrade operations detected.` Budgets of 10 billion or more (for example in JPY) can be stored; amounts with more than 12 integer digits and unit prices with more than 12 decimal places answer `422` (`amount_out_of_range`, `unit_price_out_of_range`).
-- **Rollback**: `alembic downgrade 202611180002` refuses (`downgrade_refused: ...`) while any row would not fit the old types; see [`migrations.md`](migrations.md).
+- **Rollback**: `alembic downgrade 202611180002` refuses (`downgrade_refused: ...`) while any row would not fit the old types (too many integer digits or decimal places; nothing is rounded); see [`migrations.md`](migrations.md).
 
 ### 19. Settings Warnings on the Operations Page (`v1.6.4`)
 

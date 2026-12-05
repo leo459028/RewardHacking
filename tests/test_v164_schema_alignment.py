@@ -174,6 +174,15 @@ def test_check_helpers_raise_the_documented_codes():
     check_amount(None, "soft_limit_amount")
 
 
+
+@pytest.mark.parametrize("value", ["999999999999.999999995", "999999999999.999999999", "-999999999999.999999999"])
+def test_an_amount_that_rounds_to_thirteen_integer_digits_is_refused(value):
+    """Code review finding 3: the writer rounds to 8 places, so the rounded value must fit too."""
+    with pytest.raises(FinOpsValueOutOfRange):
+        check_amount(value, "hard_limit_amount")
+    check_amount("999999999999.99999999", "hard_limit_amount")  # already 8 places: the largest amount that fits
+
+
 def _budget(**amounts):
     return {"name": "Large JPY budget", "tenant_id": "default", "scope_type": "tenant", "scope_id": "default",
             "period": "monthly", "currency": "JPY", **amounts}
@@ -432,6 +441,28 @@ def test_postgres_downgrade_refuses_rows_the_old_types_cannot_hold():
         assert pg.run_async(lambda: pg.scalar(dsn, "SELECT version_num FROM alembic_version")) == "202611180002"
         pg.alembic(dsn, "upgrade", "head")
         pg.alembic(dsn, "check")
+
+
+@pytest.mark.postgres
+def test_postgres_downgrade_refuses_an_amount_it_would_round():
+    """Code review finding 7: a value with more decimal places than the old type would be rounded; downgrade refuses."""
+    with pg.scratch_database("rh_v164_downgrade_scale") as dsn:
+        pg.alembic(dsn, "upgrade", "head")
+
+        async def insert():
+            engine, factory = _pg_session(dsn)
+            try:
+                async with factory() as session:
+                    session.add(BudgetPolicy(budget_id="budget_v164_scale", policy_name="scale", currency="USD",
+                                             limit_amount=Decimal("1.123456789")))
+                    await session.commit()
+            finally:
+                await engine.dispose()
+
+        pg.run_async(insert)
+        with pytest.raises(RuntimeError, match="downgrade_refused: 1 row"):
+            pg.alembic(dsn, "downgrade", "-1")
+        assert pg.run_async(lambda: pg.scalar(dsn, "SELECT version_num FROM alembic_version")) == "202612050001"
 
 
 def test_budget_patch_from_another_tenant_is_refused_before_anything_is_written(client, session_factory, monkeypatch):

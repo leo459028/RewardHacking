@@ -63,7 +63,7 @@ alembic current
 alembic downgrade -1
 ```
 
-**A downgrade can delete data, and upgrading again does not bring it back.** Take a backup first (`pg_dump`). Below `202612050001` the FinOps columns go back to `NUMERIC(18,8)` / `NUMERIC(18,6)` / `VARCHAR(32)`: the downgrade first counts rows that would not fit (integer part of 10 or more digits, 12 for `usage_events.quantity`, or a `calculation_method` over 32 characters) and stops with `downgrade_refused: <n> row(s) in <table> ...` without changing anything; values with more than 8 decimal places are rounded. Below `202611180002` the tenants' default verification suite is dropped; below `202611180001` the five sandbox tables are dropped with every verification suite, snapshot, platform re-run, sandbox job and conformance run.
+**A downgrade can delete data, and upgrading again does not bring it back.** Take a backup first (`pg_dump`). Below `202612050001` the FinOps columns go back to `NUMERIC(18,8)` / `NUMERIC(18,6)` / `VARCHAR(32)`: the downgrade first counts rows that would not fit (integer part of 10 or more digits, 12 for `usage_events.quantity`; more than 8 decimal places, 6 for `usage_events.quantity`; or a `calculation_method` over 32 characters) and stops with `downgrade_refused: <n> row(s) in <table> ...` without changing anything, so no value is rounded. Below `202611180002` the tenants' default verification suite is dropped; below `202611180001` the five sandbox tables are dropped with every verification suite, snapshot, platform re-run, sandbox job and conformance run.
 
 ### Generating a New Migration
 When altering SQLAlchemy models under `app/models/`:

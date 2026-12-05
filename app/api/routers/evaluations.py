@@ -292,8 +292,10 @@ async def put_tenant_evaluation_policy(
             "tenant_id": tenant_id,
             "protected_paths": list(payload.protected_paths),
             "allow_default_protected_paths": payload.allow_default_protected_paths,
-            # v1.6.4 D13: an unnamed update is attributed to the caller, so the governance event has an actor.
+            # v1.6.4 D13: an unnamed update is attributed to the caller. ``updated_by`` stays a display field the
+            # client may set; the governance events name the authenticated key (code review, finding 1).
             "updated_by": payload.updated_by or _event_actor(auth_context),
+            "event_actor": _event_actor(auth_context),
             "allow_external_judge": payload.allow_external_judge,
             "external_judge_profiles": payload.external_judge_profiles,
         },

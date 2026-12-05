@@ -75,7 +75,7 @@ These protect the project's purpose (reward-hacking detection). A change that wo
 
 **Stage 2 (release gate, once Stage 1 passes)**: `python scripts/release_gate.py --out <summary.md>` runs steps 1–3 and writes a summary to review.
 1. Secret scan, ruff, `git diff --check` and full pytest.
-2. `docker compose --profile sandbox up -d --build`, `docker compose ps`, `alembic upgrade head`, `current` and `check` in the `api` container, then `scripts/fresh_deploy_check.py`. Ask the user to start Docker Desktop if needed.
+2. `docker compose --profile sandbox up -d --build --wait`, `docker compose ps`, `alembic upgrade head`, `current` and `check` in the `api` container, then `scripts/fresh_deploy_check.py`. Ask the user to start Docker Desktop if needed.
 3. Browser E2E: every change to routes, forms, APIs or Dashboard views updates `docs/manual_test.md` and `scripts/browser_manual_test.py`, and `python scripts/browser_manual_test.py` must report 0 console errors, 0 page errors, 0 failed requests (`>=400`) and 0 `0E-8` artifacts.
 4. Prepend the actual results (counts, container status, live IDs) to `docs/test_report.md`. Record only what really ran.
 

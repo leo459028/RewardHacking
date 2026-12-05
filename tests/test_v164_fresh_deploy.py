@@ -105,3 +105,38 @@ def test_ci_image_job_checks_the_startup_refusals():
     image_job = ci[ci.index("\n  image:"):ci.index("\n  dependencies:")]
     assert "python scripts/fresh_deploy_check.py --refusal-only --image rewardhacking:ci" in image_job
     assert image_job.index("Build image (not pushed)") < image_job.index("fresh_deploy_check.py")
+
+
+@pytest.mark.parametrize("failing_step", ["tag", "up"])
+def test_keep_on_failure_keeps_the_stack_when_tagging_or_start_up_fails(monkeypatch, failing_step):
+    """Code review finding 6: an early failure must reach ``finally``, so --keep-on-failure skips the clean-up."""
+    calls: list[list[str]] = []
+    ids = {"rewardhacking-api:latest": "sha256:candidate"}
+
+    def fake_run(cmd, timeout=300, cwd=None):
+        calls.append(cmd)
+        if cmd[:2] == ["docker", "tag"] and failing_step != "tag":
+            ids[cmd[3]] = cmd[2]
+        if "up" in cmd and failing_step == "up":
+            return 1, "boom"
+        return 0, ""
+
+    monkeypatch.setattr(fdc, "_run", fake_run)
+    monkeypatch.setattr(fdc, "image_id", lambda name: ids.get(name))
+    outcomes = fdc.full_check("rewardhacking-api:latest", keep_on_failure=True)
+    assert outcomes[-1].ok is False and outcomes[-1].case == ("candidate_tagged" if failing_step == "tag" else "stack_started")
+    assert not [cmd for cmd in calls if "down" in cmd], "the stack was removed although --keep-on-failure was given"
+
+
+def test_doc_header_check_names_the_baseline_as_a_tag():
+    """Code review finding 5: release branches share the tag's name, so the diff must not take the branch."""
+    source = (Path(__file__).resolve().parents[1] / "scripts" / "doc_header_check.py").read_text(encoding="utf-8")
+    assert 'f"refs/tags/{baseline}"' in source
+
+
+def test_release_gate_waits_for_healthy_services_before_migrating():
+    """Code review finding 2: the gate's alembic upgrade raced the API's own start-up migration on an empty database."""
+    from scripts import release_gate as gate
+
+    build = next(step for step in gate.STEPS if step.key == "docker_build")
+    assert "--wait" in build.cmd and build.cmd.index("--wait") > build.cmd.index("up")
