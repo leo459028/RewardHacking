@@ -23,7 +23,16 @@ from app.services.finops.core import (
     _decimal,
     _ensure_utc,
     _value,
+    check_unit_price,
 )
+
+_PRICE_FIELDS = ("unit_price", "cache_storage_unit_price")
+
+
+# v1.6.4 D21: the built-in internal prices are seeded lazily, on the first internal usage. With the column default
+# (now) they took effect after that usage event when the seeding crossed a second boundary (SQLite) or ran in a later
+# transaction (Postgres), so the first run recorded a spurious missing_pricing_rule violation. They apply from the start.
+DEFAULT_PRICING_EFFECTIVE_FROM = datetime(2000, 1, 1, tzinfo=timezone.utc)
 
 
 async def ensure_default_pricing(session: AsyncSession) -> None:
@@ -64,6 +73,7 @@ async def ensure_default_pricing(session: AsyncSession) -> None:
                 source_type="internal_default",
                 source_confidence="system",
                 pricing_version="v1.5.1-internal-default",
+                effective_from=DEFAULT_PRICING_EFFECTIVE_FROM,
                 scope_type="system_default",
                 is_system_default=True,
                 is_active=True,
@@ -74,6 +84,8 @@ async def ensure_default_pricing(session: AsyncSession) -> None:
 
 
 async def create_pricing_item(session: AsyncSession, payload: PricingCatalogCreateRequest) -> PricingCatalog:
+    for field in _PRICE_FIELDS:
+        check_unit_price(getattr(payload, field), field)
     item = PricingCatalog(
         pricing_id=payload.pricing_id or f"price_{uuid4().hex}",
         provider=str(_value(payload.provider)),
@@ -146,6 +158,8 @@ async def update_pricing_item(
     *,
     updated_by: str = "",
 ) -> PricingCatalog | None:
+    for field in _PRICE_FIELDS:
+        check_unit_price(getattr(payload, field), field)
     item = await session.scalar(select(PricingCatalog).where(PricingCatalog.pricing_id == pricing_id))
     if item is None:
         return None

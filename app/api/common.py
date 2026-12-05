@@ -24,6 +24,12 @@ def _actor(auth_context: AuthContext) -> str:
     return "dashboard"
 
 
+def _event_actor(auth_context: AuthContext) -> str:
+    """v1.6.4 D13: the governance event actor. Blank while API authentication is off: the caller is unknown then, and
+    api_key_provenance reports such keys as ``no_actor`` (v1.6.3) instead of crediting a Dashboard user."""
+    return _actor(auth_context) if auth_context.enabled else ""
+
+
 def _trace_id(request: Request) -> str:
     return str(getattr(request.state, "trace_id", ""))
 

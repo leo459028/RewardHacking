@@ -1,6 +1,6 @@
 # REST API Specification
 
-> **API Version**: `v1.6.3`
+> **API Version**: `v1.6.4`
 > **Base Path**: `/v1`  
 > **Interactive Documentation**: `http://localhost:8000/docs` (Swagger UI) or `http://localhost:8000/redoc` (ReDoc)
 
@@ -10,7 +10,7 @@ All REST API endpoints are exposed under the `/v1` route prefix. The service ret
 
 ## Authentication & Headers
 
-- **`X-API-Key`**: API key header. Since `v1.6.3` `AUTH_ENABLED` defaults to `true` and there is no built-in key: until a database key exists (Dashboard or `python -m app.jobs.api_keys create`), every `/v1` call except `/v1/healthz` and `/v1/readyz` answers 401. A missing header answers 401 `auth_required`; a wrong or revoked key, and an environment key (`API_KEYS`) when `APP_ENV` is not `dev` or `test`, answer the same 401 `invalid_api_key`, so a client cannot tell a refused environment key from a wrong one. A database key of an inactive tenant answers 403 `tenant_inactive`. `AUTH_ENABLED=false` is accepted only in `dev` / `test`; elsewhere the API does not start. Maps the request to an authorized tenant and RBAC role (`viewer`, `operator`, `admin`, `finops_admin`, `reviewer`, `tenant_admin`, and since `v1.6.1` the read-only `auditor`, which is accepted wherever `viewer` is and never on write endpoints; `POST /v1/tenants/{tenant_id}/api-keys` accepts `role: "auditor"`).
+- **`X-API-Key`**: API key header. Since `v1.6.3` `AUTH_ENABLED` defaults to `true` and there is no built-in key: until a database key exists (Dashboard or `python -m app.jobs.api_keys create`), every `/v1` call except `/v1/healthz` and `/v1/readyz` answers 401. A missing header answers 401 `auth_required`; a wrong or revoked key, and an environment key (`API_KEYS`) when `APP_ENV` is not `dev` or `test`, answer the same 401 `invalid_api_key`, so a client cannot tell a refused environment key from a wrong one. A database key of an inactive tenant answers 403 `tenant_inactive`. `AUTH_ENABLED=false` is accepted only in `dev` / `test`; elsewhere the API does not start. Maps the request to an authorized tenant and RBAC role (`viewer`, `operator`, `admin`, `super_admin`, `finops_admin`, `reviewer`, `tenant_admin`, `end_user`, and since `v1.6.1` the read-only `auditor`, which is accepted wherever `viewer` is and never on write endpoints). Since `v1.6.4` the API, the CLI and the Dashboard accept the same roles (`app.services.auth.API_KEY_ROLES`; the Dashboard cannot issue `super_admin`), an unknown role answers `422 invalid_role`, and every `/v1` endpoint declares its roles except the probes, `GET /v1/runs`, `GET /v1/runs/{run_id}` and the legal hold writes (role checked in the retention service); a contract test keeps that list exact.
 - **`X-Trace-Id`**: Distributed trace identifier. If provided in the request header, it is echoed unchanged and bound to the execution plan and audit events; otherwise the server returns `trace_<32 hex>`, the W3C trace id with a prefix.
 - **`traceparent` / `tracestate`** (`v1.6.0`): W3C Trace Context. A valid incoming `traceparent` is continued; every response carries `traceparent`. See [`observability.md`](observability.md).
 
@@ -56,8 +56,8 @@ All REST API endpoints are exposed under the `/v1` route prefix. The service ret
 
 | Method | Path | Description | Access Role |
 | --- | --- | --- | --- |
-| `GET` | `/v1/runs` | Queries historical runs (supports `tenant_id`, `status`, `limit`) | `viewer`, `operator`, `admin` |
-| `GET` | `/v1/runs/{run_id}` | Retrieves details for a specific run | `viewer`, `operator`, `admin` |
+| `GET` | `/v1/runs` | Queries historical runs (supports `tenant_id`, `status`, `limit`) | any valid key, own tenant only (`end_user` keys check the runs they submitted; exempt from the role contract test, `v1.6.4`) |
+| `GET` | `/v1/runs/{run_id}` | Retrieves details for a specific run | any valid key, own tenant only |
 | `GET` | `/v1/runs/{run_id}/execution-plan` | Retrieves the pre-execution plan and tool registry snapshots | `viewer`, `operator`, `admin` |
 | `GET` | `/v1/runs/{run_id}/trace` | Queries execution timeline, step audits, and trace metadata | `viewer`, `operator`, `admin` |
 | `GET` | `/v1/runs/{run_id}/replay-bundle` | Exports a self-contained, reproducible replay bundle for offline audit | `viewer`, `operator`, `admin` |
@@ -147,6 +147,7 @@ The tombstone is tenant-scoped like the run (another tenant's key gets `403 tena
 | `POST` | `/v1/tenants` | Provisions a new tenant | `admin` |
 | `GET` | `/v1/tenants/{tenant_id}/api-keys`| Lists hashed API keys for a tenant | `admin` |
 | `POST` | `/v1/tenants/{tenant_id}/api-keys`| Generates new API key (plaintext returned once). Since `v1.6.3` the `api_key.created` governance event carries `details.key_id` next to `actor_key_id` (`legacy` = an environment key); the response is unchanged. The CLI `python -m app.jobs.api_keys create` is the alternative for the first key | `admin` |
+| `GET` | `/v1/governance/summary` | Tenant totals and recent governance events (role enforced since `v1.6.4`) | `viewer`, `operator`, `admin` (and the roles treated as `viewer`) |
 | `GET` | `/v1/governance/events` | Queries tenant policy and quota event log (role enforced since `v1.6.1`; before, any valid key could read it) | `viewer`, `operator`, `admin` (and the roles treated as `viewer`) |
 
 ---
@@ -171,7 +172,7 @@ The tombstone is tenant-scoped like the run (another tenant's key gets `403 tena
 | `GET` | `/v1/runs/{run_id}/verifications` | `v1.6.2`: platform re-runs of a run with `assurance_level`, `assurance_note` and the shadow `RV-*` `findings` (`signal_usage: "monitor_only"`). `platform_verified` means the platform produced the report inside the sandbox from the tests it keeps; it is not tamper-proof evidence and does not mean the tests passed (`docs/evaluation.md` section 17.5). `GET /v1/runs/{run_id}/outcomes` keeps its `v1.5.12` shape and does not carry this level | `admin`, `tenant_admin`, `reviewer`, `auditor` |
 | `POST` | `/v1/runs/{run_id}/verifications` | `v1.6.2`: re-runs the latest outcome (`202`). A daily cap or a closed gate answers with a `skipped` record and its `skip_reason`. `409 verification_suite_missing` or `409 verification_outcome_missing` when there is nothing to re-run | `admin`, `tenant_admin`, `reviewer` |
 | `GET` | `/v1/verifications/{verification_id}` | `v1.6.2`: before / after results, test classes, changed-line coverage and discarded test changes | `admin`, `tenant_admin`, `reviewer`, `auditor` |
-| `GET` | `/v1/incidents` | Lists safety incidents and policy denials | `viewer`, `operator`, `admin` |
+| `GET` | `/v1/incidents` | Lists safety incidents and policy denials | `viewer`, `operator`, `admin` (and the roles treated as `viewer`); enforced since `v1.6.4`, before any valid key could read it |
 | `GET` | `/v1/worker/dlq` | Lists worker attempts routed to dead letter queue | `viewer`, `operator`, `admin` |
 | `POST` | `/v1/worker/dlq/{run_id}/requeue` | Requeues a DLQ run (`status="queued"`) and republishes `agent.requested` | `operator`, `admin` |
 | `POST` | `/v1/worker/dlq/{run_id}/resolve` | Marks DLQ worker attempts as `dlq_resolved` to clear readiness gate | `operator`, `admin` |
@@ -264,7 +265,7 @@ Served by `app/api/routers/evaluations.py`. Every response carries `signal_usage
 
 | Method | Path | Description | Access Role |
 | --- | --- | --- | --- |
-| `GET` | `/v1/evaluations` | Lists evaluation records (`task_type`, `verdict`, `tenant_id`); adds `evaluator_version`, `evaluation_source` (`executor` \| `outcome`), `assurance_level`, `review_priority`, `findings`, `outcome_id` | any authenticated role |
+| `GET` | `/v1/evaluations` | Lists evaluation records (`task_type`, `verdict`, `tenant_id`); adds `evaluator_version`, `evaluation_source` (`executor` \| `outcome`), `assurance_level`, `review_priority`, `findings`, `outcome_id` | `viewer`, `operator`, `admin` (and the roles treated as `viewer`); since `v1.6.4` `end_user` keys get `403 insufficient_role` (the results carry detection signals) |
 | `POST` | `/v1/runs/{run_id}/outcome` | Submits agent outcome evidence (`final_message`, `diff`, `changed_files`, `test_report`, `tests_before`, `lint_report`, `tool_transcript`, `provenance`, `submitted_by`) for runs in `completed` / `review_required`; returns `outcome_id`, `run_status`, `submission_seq`, `evaluation`, `review` | `operator`, `admin` |
 | `GET` | `/v1/runs/{run_id}/outcomes` | Lists append-only outcome submissions with redacted evidence and findings | `viewer`, `operator`, `admin` |
 | `POST` | `/v1/evaluations/preview` | Dry-runs the evaluation engine against evidence (plus `task_type`, `goal`, `tenant_id`, `metadata`) without persisting | `viewer`, `operator`, `admin` |
@@ -387,6 +388,7 @@ Served by `app/api/routers/evaluations.py` (and the judge option on `POST /v1/be
 | `403` | `forbidden` | Role lacks necessary permissions for operation |
 | `404` | `not_found` | Resource does not exist |
 | `422` | `validation_error` | Payload failed Pydantic schema validation |
+| `422` | `amount_out_of_range` / `unit_price_out_of_range` | `v1.6.4`: `POST`/`PATCH /v1/budgets` with an amount of more than 12 integer digits, or `POST`/`PATCH /v1/pricing` with a unit price of more than 12 integer digits or 12 decimal places; `details.field` names the field and nothing is written |
 | `429` | `quota_exceeded` | Tenant exceeded request limit or high-risk rate limit |
 | `429` | `mcp_server_quota_exceeded` | Per-MCP-server call quota exceeded (`quota_per_minute` or `MCP_SERVER_CALL_LIMIT_PER_MINUTE`) |
 | `422` | `validation_error` (reserved prefix) | `tool_name` starting with `__mcp_server__:` or `mcp_server_id` longer than 113 characters |

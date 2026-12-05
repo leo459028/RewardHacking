@@ -1,6 +1,6 @@
 # Production Runbooks & Incident Response
 
-> **Runbook Version**: `v1.6.3`
+> **Runbook Version**: `v1.6.4`
 > **Previous Versions**: `v1.6.2`, `v1.5.7`, `v1.5.6`, `v1.5.5`, `v1.5.4`, `v1.5.3`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.0.0`
 
 This operational runbook provides triage instructions, troubleshooting procedures, and incident response playbooks for operators maintaining the **RewardHacking** platform.
@@ -249,3 +249,20 @@ Up to `v1.6.2` a deployment without `API_KEYS` accepted the public development k
 - **Other actions taken with an environment key**: tenant and API key events record `actor_key_id: legacy` in the governance event `details` (`/dashboard/governance`, `GET /v1/governance/events`). Most other API writes record the actor `key:legacy` (governance event `user_id`, and `created_by` / `updated_by` / `resolved_by` / `requested_by` / `actor` on approvals, FinOps pricing, budgets and adjustments, retention plans and holds, change requests, operations evidence, replays, sandbox conformance runs and verification suites). Submitted runs record the request's `user_id`, not the key, so they cannot be traced to an environment key. Review what was done while the deployment had no `API_KEYS`.
 - **Keys with an unknown creator** (`unattributed_api_keys`, `warn` in every environment, never fails; `python -m app.jobs.api_keys list --created-by unknown`; a second notice on `/dashboard/governance`): `no_actor` means the creation event names nobody, so the key was created through the API while `AUTH_ENABLED=false`. That was the default up to `v1.6.2`, and then the API needed no key at all, so treat these keys like the environment-created ones above. `no_event` means no creation event exists (the key was written outside the application; retention purges never remove these events). Confirm or rotate them the same way; the check passes when none is left.
 - **Keys created on the Dashboard in `off` mode** show the creator `dashboard-admin`. Up to `v1.6.2` the Dashboard sign-in was off by default, so anyone who reached it could create keys; the same string was also recorded behind the deprecated Basic Auth, so it cannot be told which. No check lists them: if the Dashboard was ever reachable without sign-in, confirm these keys too.
+
+### 18. Upgrading to `v1.6.4`: FinOps Table Rewrite (`v1.6.4`)
+Migration `202612050001` widens seven FinOps columns to the types the models already declared (`NUMERIC(24,12)` / `NUMERIC(24,8)`). Changing a numeric scale makes Postgres rewrite `usage_events`, `cost_events`, `pricing_catalog`, `budget_policies` and `budget_violations` under an `ACCESS EXCLUSIVE` lock, so reads and writes of those tables wait until it finishes. Lengthening `cost_events.calculation_method` does not rewrite.
+- **How long**: measured on Postgres 16 in Docker Desktop on a developer laptop, 500,000 rows in each of `usage_events` and `cost_events` took 51 s for the whole upgrade (1,000 rows: 3 s, mostly start-up). Time grows with table size; schedule a maintenance window for large ledgers and stop the API and worker first (`RH_AUTO_MIGRATE=false` on the replicas that should not migrate).
+- **Values do not change**: the application writes amounts with 8 decimal places and quantities with 6, which fit both shapes; the measurement compared every `usage_events.quantity` and `cost_events` amount before and after (numerically equal).
+- **After the upgrade**: `alembic check` reports `No new upgrade operations detected.` Budgets of 10 billion or more (for example in JPY) can be stored; amounts with more than 12 integer digits and unit prices with more than 12 decimal places answer `422` (`amount_out_of_range`, `unit_price_out_of_range`).
+- **Rollback**: `alembic downgrade 202611180002` refuses (`downgrade_refused: ...`) while any row would not fit the old types (too many integer digits or decimal places; nothing is rounded); see [`migrations.md`](migrations.md).
+
+### 19. Settings Warnings on the Operations Page (`v1.6.4`)
+
+Three `warn` checks on `/dashboard/operations` report settings that work on one process but not across replicas or in production. None of them fails the page or stops the API.
+
+- **`dashboard_csrf_secret`** (production-like `APP_ENV` with Dashboard session sign-in): `DASHBOARD_CSRF_SECRET` is empty, so each API process signs the sign-in form with its own random key. With two or more replicas, or after a restart, the sign-in form fails with a CSRF error. Set the same secret on every replica that serves the Dashboard.
+- **`sandbox_verify_sample_secret`** (every environment, when `SANDBOX_VERIFY_MODE=sampled`): without `SANDBOX_VERIFY_SAMPLE_SECRET` each process draws with its own secret, so which runs get a platform re-run differs between replicas and changes on restart. Set a shared secret.
+- **`default_database_password`** (production-like `APP_ENV`): `POSTGRES_DSN` still uses the example password `app` from `docker-compose.yml`. Change the database user's password (`ALTER ROLE app PASSWORD '...'`), then update `POSTGRES_DSN` on the API, worker and sandbox runner. The check stores only a boolean; the DSN and the password never appear on the page.
+
+Also in `v1.6.4`: the `env_created_api_keys` and `unattributed_api_keys` checks list at most 50 key IDs in their metadata (`truncated: true` beyond that; the counts stay exact; `python -m app.jobs.api_keys list` gives the full list), and the API logs one `INFO` line at start-up when `APP_ENV` is not set and the program default applies.

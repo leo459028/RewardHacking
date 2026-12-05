@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.api.deps import get_event_publisher, get_state_store
-from app.core.config import Settings, get_settings
+from app.core.config import get_settings
 from app.infra.postgres import get_session
 from app.jobs import api_keys as api_keys_cli
 from app.main import app
@@ -38,6 +38,7 @@ from app.services.governance_audit import add_governance_event
 from app.services.run_state import InMemoryRunStateStore
 from tests.auth_helpers import seed_db_api_key
 from tests.openapi_contract import route_owners
+from tests.conftest import legacy_governance_rows
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV_KEY = "env-" + "provenance-key-v163"
@@ -46,9 +47,8 @@ SETTINGS_KEYS = ["APP_ENV", "AUTH_ENABLED", "API_KEYS", "DASHBOARD_AUTH_MODE", "
 
 
 @pytest.fixture(autouse=True)
-def _no_local_env_file(monkeypatch):
-    # A developer's local .env must not decide these tests (CI has none).
-    monkeypatch.setitem(Settings.model_config, "env_file", None)
+def _fresh_settings():
+    # tests/conftest.py keeps a developer's .env out (v1.6.4 D19); each test builds its own Settings.
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -157,7 +157,8 @@ def _seed(session_factory, *, keys=(), events=()) -> None:
                 )
             await session.commit()
 
-    _run(scenario())
+    with legacy_governance_rows():  # v1.6.4 D13: these rows imitate events older releases wrote
+        _run(scenario())
 
 
 def _creators(session_factory, tenant_id: str | None = None) -> dict[str, provenance.KeyCreator]:

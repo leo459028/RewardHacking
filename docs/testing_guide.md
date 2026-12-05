@@ -1,6 +1,6 @@
 # Testing Guide & Red-Team Corpus
 
-> **Testing Baseline**: `v1.6.3`
+> **Testing Baseline**: `v1.6.4`
 > **Test Suite**: `pytest`  
 > **Linter**: `ruff`
 
@@ -32,6 +32,30 @@ python scripts/browser_manual_test.py --qa-currency USD
 # v1.6.3: Scenario 21 alone, against an API with /v1 authentication on (APP_ENV=dev) and E2E_ENV_API_KEY set (docs/manual_test.md 5.21)
 python scripts/browser_manual_test.py --only-scenario-21 --base-url http://localhost:8001
 ```
+
+### Postgres Tests (`v1.6.4`)
+
+Tests marked `@pytest.mark.postgres` need a real Postgres: column precision, `alembic check`, downgrade guards and locking (`tests/test_v164_postgres_concurrency.py`: a sandbox job is claimed once, change requests for one target are serialized, concurrent audit chain appends stay one linked sequence; each test holds a lock and checks in `pg_stat_activity` that the other session waits, so nothing depends on timing). They read `RH_TEST_POSTGRES_DSN`, never `POSTGRES_DSN`, and each module creates and drops scratch databases next to the one in the DSN, so the user needs `CREATEDB` and the named database is never written to (`tests/postgres_helpers.py`). Without the variable they are skipped; with `RH_REQUIRE_POSTGRES_TESTS=1` a missing DSN stops the run and a skipped Postgres test fails. Locally, with the compose `postgres` service running:
+
+```bash
+RH_TEST_POSTGRES_DSN=postgresql+asyncpg://app:app@localhost:5432/postgres pytest -m postgres -q -W error::DeprecationWarning
+```
+
+(PowerShell: `$env:RH_TEST_POSTGRES_DSN = "postgresql+asyncpg://app:app@localhost:5432/postgres"` first.) The scratch databases are named `rh_v164_*` and are dropped at the end of each module even when a test fails.
+
+### Test Isolation (`v1.6.4`)
+
+The suite never reads a developer's `.env`: `tests/conftest.py` clears `Settings.model_config["env_file"]` before any test builds settings, so a local run and CI (which has no `.env`) see the same values. Each environment override in `tests/conftest.py` is marked `[default]` (the suite runs with a value other than the program default, for example `AUTH_ENABLED=false`) or `[isolation]` (it equals the default and only shields the suite from a developer's shell). A test that needs a value sets it with `monkeypatch.setenv` and clears the `get_settings` cache.
+
+Flaky tests are fixed, never retried: `v1.6.4` removed two sources. The built-in internal prices took effect when they were first seeded, which could fall after the usage that seeded them (one run in about 40 then recorded a spurious `missing_pricing_rule`; the prices now apply from 2000-01-01), and the MCP server quota test crossed the wall-clock minute (its window clock, `mcp_gateway._utc_now`, is pinned in the test).
+
+### Fresh Deployment Check (`v1.6.4`)
+
+`python scripts/fresh_deploy_check.py --image <candidate>` deploys the candidate image from `deploy/docker-compose.release.example.yml` unchanged and checks what a new operator gets: the old `demo-key` and keys in `API_KEYS` are refused (401, same body as a wrong key), `AUTH_ENABLED=false` and `DASHBOARD_AUTH_MODE=off` refuse to start under the image's own `APP_ENV`, the Dashboard redirects to sign-in, and the first key from the documented CLI command works. It first checks that the example's default image is `ghcr.io/leo459028/rewardhacking:v<version>`, tags the candidate with that name locally (never pulling the published image) and restores the tag afterwards; it uses its own compose project `rhfresh<random>` with no published port and removes only that project (`--keep-on-failure` leaves it up for inspection). The release gate runs it as `fresh_deploy` on the image the `docker_build` step built; the CI `image` job runs the two start-up refusals alone (`--refusal-only`, no database).
+
+### Documented Facts (`v1.6.4`)
+
+Facts that drifted once are now checked. In pytest: every variable in [`configuration.md`](configuration.md) has its own row, exists in `Settings` (the few read elsewhere, such as `RH_AUTO_MIGRATE`, are listed in `tests/test_v164_doc_facts.py`), and a default written as a literal equals the program default; every `Settings` field is documented. In the release gate: `doc_headers` (`scripts/doc_header_check.py`) requires every `docs/*.md` changed since the previous release tag to carry the current version in its header (the header names the last release that changed the document; no previous tag is a failure), and `github_settings` (`scripts/github_settings_check.py`, read-only `gh api`) confirms private vulnerability reporting, Dependabot alerts and security updates, secret scanning with push protection, and that the required checks of `main` are exactly the jobs named under "`main` is protected" below; a missing or signed-out `gh` fails the step. `scripts/bump_version.py` also rewrites the default image of `deploy/docker-compose.release.example.yml`.
 
 > **Mandatory Release Requirement**: Every new version release must update [`docs/manual_test.md`](manual_test.md) and `scripts/browser_manual_test.py` to cover new UI/API capabilities and pass the full browser E2E suite with zero console/page/HTTP errors before sign-off.
 
@@ -78,7 +102,12 @@ python scripts/browser_manual_test.py --only-scenario-21 --base-url http://local
 | `tests/test_v162_third_party_notices.py` | `v1.6.2` third-party notices: dpkg status and copyright parsing, the copyleft gate (permissive passes, strong copyleft fails, weak copyleft needs review, LGPL is not GPL, no license fails), source links for MPL packages, standard-library-only generator, both Dockerfiles write the notices before dropping root and carry the OCI labels, and the CI check. |
 | `tests/test_v162_dependency_audit.py` | `v1.6.2` dependency audit: exception rules (valid, expired, incomplete, bad date), the strict `pip-audit` command, the audited requirement files, the sandbox image installing its audited pins, and the CI job (Python advisories block, operating-system packages only reported). |
 | `tests/test_v164_dependabot_policy.py` | Dependency update policy (2026-12-04): 14-day cooldown and default labels for every ecosystem, grouping (OpenTelemetry first, Python minor / patch weekly, GitHub Actions and both base images monthly, Python base image held on 3.12), and the auto-merge workflow (Dependabot author and actor, read-only default, pinned `fetch-metadata`, no checkout, Python minor / patch only, no maintainer change, application requirement files only, `--auto` with the head commit) plus its `AGENTS.md` rule. |
-| `tests/test_v163_release.py` | `v1.6.3` release: exact version anchors (`ENGINE_VERSION` unchanged), Scenario 21 and the `--only-scenario-21` mode that fails instead of skipping, the release documents (current release, roadmap, Known Boundaries 7 / 7a / 14), the `AGENTS.md` map and the unchanged Alembic head. |
+| `tests/test_v164_release.py` | `v1.6.4` release: exact version anchors (including the release Compose example), the Alembic head `202612050001` in `AGENTS.md`, README and OVERVIEW, the release documents and upgrade notes, and the Known Boundaries `Revisit:` lines (only authentication, authorization and data-integrity items, no release numbers). |
+| `tests/test_v164_schema_alignment.py` | `v1.6.4` P1: models and migrations agree (`alembic check` and column precision on Postgres), the `422` range errors, the downgrade guard and the FinOps Dashboard router. |
+| `tests/test_v164_roles_and_endpoints.py` / `tests/test_v164_settings_defaults.py` / `tests/test_v164_actor_and_operations.py` | `v1.6.4` P2: one API key role list, a role declaration on every `/v1` endpoint, the Dashboard role form, the snapshot of security-relevant defaults, deprecated Dashboard variables, the new Operations checks and the governance event actor. |
+| `tests/test_v164_fresh_deploy.py` / `tests/test_v164_postgres_concurrency.py` / `tests/test_v164_test_isolation.py` | `v1.6.4` P3a: the fresh-deployment check script (cases, tag guard, clean-up), "at most one" claims on a real Postgres, flaky-test fixes and isolation from a local `.env`. |
+| `tests/test_v164_doc_facts.py` / `tests/test_v164_release_checks.py` | `v1.6.4` P3b: documented defaults against `Settings`, tentative release numbers, document headers, the release Compose anchor and the GitHub settings check. |
+| `tests/test_v163_release.py` | `v1.6.3` release (series checks since `v1.6.4`): version series, Scenario 21 and the `--only-scenario-21` mode that fails instead of skipping, the release documents (current release, roadmap, Known Boundaries 7 / 7a / 14), the `AGENTS.md` map and the unchanged Alembic head. |
 | `tests/test_v163_bootstrap_keys.py` / `tests/test_v163_secure_defaults.py` | `v1.6.3` P1: no default key, the environment-key matrix by `APP_ENV` (refused keys answer exactly like a wrong key), database keys unaffected, startup refusal with authentication or Dashboard sign-in off in production (worker and CLI unaffected), log lines without keys, `AUTH_ENABLED` and Dashboard mode defaults and derivation, `Dockerfile` `APP_ENV=prod`, `.env.example`. |
 | `tests/test_v163_production_like_checks.py` | `v1.6.3` P1b: every production-only check and the sandbox local-image rule with `production` / `staging` / `uat` positives and `dev` / `test` negatives; no `== "prod"` comparison left in `app/`; the Cookie Secure rule unchanged. |
 | `tests/test_v163_key_provenance.py` | `v1.6.3` P2 / P2.1: creator attribution from the three event shapes, `unknown` (`no_actor` / `no_event`), `env_created_api_keys` and `unattributed_api_keys` warn → pass, the Governance column and notices by role and tenant, the `app.jobs.api_keys` CLI (plaintext once, chained event, `list` matching the checks). |
@@ -154,10 +183,11 @@ When a hook fails, fix the reported problem and repeat the step; do not skip the
 Every GitHub pull request and commit to `main` triggers automated verification via `.github/workflows/ci.yml`:
 1. **Lint**: `ruff check app tests scripts`, after the version anchors (`python scripts/bump_version.py --check`) and a whitespace check of the change (`git diff --check`, `v1.6.2`)
 2. **Security & Secret Scan**: `python scripts/security_check.py`
-3. **Automated Tests**: `pytest -q -W error::DeprecationWarning` (deprecation warnings fail CI since `v1.5.8`)
+3. **Automated Tests**: `pytest -q -W error::DeprecationWarning` (deprecation warnings fail CI since `v1.5.8`), then the **Postgres tests** step (`v1.6.4`): `pytest -m postgres` against the job's Postgres service with `RH_REQUIRE_POSTGRES_TESTS=1`, so it fails instead of passing when the tests are skipped
 4. **Architecture Contracts** (`v1.6.0`): `lint-imports` (`[tool.importlinter]` in `pyproject.toml`); CI installs `requirements-otel.txt` so the OpenTelemetry tests run.
 5. **Image** (`v1.6.2`): the `image` job builds the Dockerfile without pushing and runs `python scripts/image_content_check.py --image <ref>`. It also checks that both images carry `/licenses/THIRD_PARTY_NOTICES.txt` (their build stops on an unreviewed copyleft Python dependency) and uploads a vulnerability report for operating-system packages, which does not block.
-6. **Dependencies** (`v1.6.2`): the `dependencies` job runs `python scripts/dependency_audit.py` (`pip-audit --strict` on the application requirements and `docker/sandbox-python/requirements.txt`). A known vulnerability, a package that cannot be audited, or an expired or incomplete exception in `scripts/dependency_audit_exceptions.json` fails the pull request. An exception needs `id`, `package`, `reason` and `expires`.
+6. **Migrations** (`v1.6.2`): the `migrations` job applies every revision to Postgres 16, downgrades one and upgrades again; since `v1.6.4` it runs `alembic check` after both upgrades, so a model change without a migration (or the reverse) fails the pull request ([`migrations.md`](migrations.md) § Schema Drift Check).
+7. **Dependencies** (`v1.6.2`): the `dependencies` job runs `python scripts/dependency_audit.py` (`pip-audit --strict` on the application requirements and `docker/sandbox-python/requirements.txt`). A known vulnerability, a package that cannot be audited, or an expired or incomplete exception in `scripts/dependency_audit_exceptions.json` fails the pull request. An exception needs `id`, `package`, `reason` and `expires`.
 
 **`main` is protected (since 2026-11-19).** A change reaches `main` only through a pull request whose `test`, `image`, `migrations`, `sandbox (runc)`, `sandbox (runsc)` and `dependencies` jobs passed, as reported by GitHub Actions. No approval count is required, force pushes and deletion are refused, and administrators follow the same rules. Renaming a job or a matrix entry requires updating the protection, or every pull request waits for a check that never reports. In an emergency the repository owner turns the protection off, merges, and turns it on again.
 

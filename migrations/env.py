@@ -1,38 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
+import pkgutil
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
+import app.models
 from app.core.config import get_settings
-from app.models.access import ChangeRequest, DashboardSession, DashboardUser  # noqa: F401
-from app.models.agent_run import AgentRun  # noqa: F401
-from app.models.approval_event import ApprovalEvent  # noqa: F401
-from app.models.audit_chain import AuditChainCheckpoint, AuditChainEntry  # noqa: F401
 from app.models.base import Base
-from app.models.benchmark import BenchmarkRun, BenchmarkSample, HoneypotLaunch, HoneypotProbe, TenantAttestationKey  # noqa: F401
-from app.models.checkpoint import ReplayAttempt, RunCheckpoint  # noqa: F401
-from app.models.control_plane import ExecutionPlan, ExecutionPlanStep, ToolDefinition, WorkflowDefinition  # noqa: F401
-from app.models.evaluation_result import EvaluationResultRecord  # noqa: F401
-from app.models.evaluation_review import EvaluationReview, RunOutcome, TenantEvaluationPolicy  # noqa: F401
-from app.models.finops import BudgetPolicy, BudgetViolation, CostEvent, PricingCatalog, UsageEvent  # noqa: F401
-from app.models.judge import JudgeAssessment, JudgeProfileConfig, JudgeProfileState, ReviewSamplingDecision  # noqa: F401
-from app.models.incident import Incident  # noqa: F401
-from app.models.retention import LegalHold, RetentionPurge, RetentionTombstone  # noqa: F401
-from app.models.operations import OperationsEvidence, ReleaseGateItem, ReleaseGateRun  # noqa: F401
-from app.models.sandbox import (  # noqa: F401
-    SandboxArtifact,
-    SandboxConformanceRun,
-    SandboxJob,
-    VerificationRun,
-    VerificationSuite,
-)
-from app.models.tenant import Tenant, TenantApiKey  # noqa: F401
-from app.models.tool_execution import ToolExecution  # noqa: F401
-from app.models.worker_attempt import WorkerAttempt  # noqa: F401
+
+# v1.6.4 D1: import every module under app/models so autogenerate and `alembic check` see every table. A hand-written
+# list missed app.models.governance_event, and `alembic check` then proposed dropping that table.
+for _module in pkgutil.iter_modules(app.models.__path__):
+    importlib.import_module(f"app.models.{_module.name}")
 
 config = context.config
 

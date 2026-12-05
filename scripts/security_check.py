@@ -61,6 +61,8 @@ KNOWN_FIXTURE_LINES = {
     "28691f4da4780b320174b9ccdbfc7b5b67d63fb0446ad80bf5880b94b944b5a3": "tests/test_v158_outcome_evidence_review_queue.py: fake key in a redaction diff",
     "366a9f569d2506d31652cda2a5ad3e102e233bd85d11e83841804e3c8068a756": "tests/test_v162_image_hardening.py (history): fake token and access key fixture",
     "b6eb6ee6d3acd9ba6dcf7397d15ccae4bab7f7c260c87d1159a1825460e44b1b": "tests/test_v162_image_hardening.py: header-only private key fixture",
+    "71e9165d50122165e6a9e2241c0cfc601cff3b15543dad58002a19bc2aec7f41": "tests/test_v10_production_ready.py: fake CSRF secret for a full production environment",
+    "255715e9d7c37f97182c2fb14af5f23ac848b632265386c62a09126dd1853eac": "tests/test_v164_actor_and_operations.py: fake sandbox sampling secret",
 }
 
 
@@ -135,7 +137,7 @@ def check_working_tree() -> list[str]:
 
 
 def main() -> int:
-    print("Running RewardHacking Security & Secret Scan (v1.6.3)...")
+    print("Running RewardHacking Security & Secret Scan (v1.6.4)...")
     git_findings = check_git_history()
     tree_findings = check_working_tree()
 

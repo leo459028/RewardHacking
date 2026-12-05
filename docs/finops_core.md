@@ -1,7 +1,8 @@
 # Agent FinOps Core & Cost Accounting Reference
 
 > **Module**: Agent FinOps Core (`v1.6.2`, `FINOPS_CALCULATION_VERSION = "v1.6.2"`; no model or tool cost calculation changes since `v1.5.8`)
-> **Schema Revision**: `202611180002` (Alembic Head; FinOps tables unchanged since `202606010004`)
+> **Schema Revision**: `202612050001` (Alembic Head; `v1.6.4` widened seven FinOps columns to the model types and added `ix_budget_violations_resolution_status`, see [`data_model.md`](data_model.md) § Precision and indexes; calculations unchanged)
+> **Value range** (`v1.6.4`): budget amounts at most 12 integer digits (`422 amount_out_of_range`), unit prices at most 12 integer digits and 12 decimal places (`422 unit_price_out_of_range`; the pricing import fails such rows)
 > **Reference Seed**: `app/seeds/model_pricing_seed.yaml`
 
 This document details the architectural design, database schemas, burn-rate forecasting, Dynamic Token Broker pre-execution leasing, settled ledger deduplication, multi-currency FX & tax accounting, cost-center attribution, manual reconciliation adjustments, ledger exports, model-aware routing, active budget enforcement, context-aware pricing resolution, administration APIs, and YAML seed ingestion mechanics of the **Agent FinOps Core** engine.

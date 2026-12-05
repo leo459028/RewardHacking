@@ -46,16 +46,25 @@ class Result:
 PY = sys.executable
 STEPS: tuple[Step, ...] = (
     Step("version_anchors", "core", (PY, "scripts/bump_version.py", "--check"), 60),
+    # v1.6.4 D23 / D25: documents changed in this release name it; the GitHub settings the documents describe are on.
+    Step("doc_headers", "core", (PY, "scripts/doc_header_check.py"), 60),
+    Step("github_settings", "core", (PY, "scripts/github_settings_check.py"), 180),
     Step("secret_scan", "core", (PY, "scripts/security_check.py"), 600),
     Step("ruff", "core", ("ruff", "check", "app", "tests", "scripts"), 300),
     Step("import_contracts", "core", ("lint-imports",), 300),
     Step("diff_check", "core", ("git", "diff", "--check"), 60),
     Step("pytest_full", "core", (PY, "-m", "pytest", "-q", "-W", "error::DeprecationWarning"), 1800),
     # The sandbox profile is part of the release: the E2E re-runs must execute on the runner image built from this tree.
-    Step("docker_build", "docker", ("docker", "compose", "--profile", "sandbox", "up", "-d", "--build"), 1800),
+    # v1.6.4 review: --wait returns once every service is running and the API is healthy, i.e. after the API's own
+    # start-up migration. Without it the next step raced that migration on an empty database (v1.6.0, v1.6.4).
+    Step("docker_build", "docker", ("docker", "compose", "--profile", "sandbox", "up", "-d", "--build", "--wait", "--wait-timeout", "900"), 1800),
     Step("docker_ps", "docker", ("docker", "compose", "--profile", "sandbox", "ps"), 120),
     Step("alembic_upgrade", "docker", ("docker", "compose", "exec", "-T", "api", "alembic", "upgrade", "head"), 300),
     Step("alembic_current", "docker", ("docker", "compose", "exec", "-T", "api", "alembic", "current"), 120),
+    # v1.6.4 D6: the models and the migrations describe the same schema on the release's own Postgres.
+    Step("alembic_check", "docker", ("docker", "compose", "exec", "-T", "api", "alembic", "check"), 300),
+    # v1.6.4 D17: the candidate image (built above as rewardhacking-api) deployed fresh from the release compose example.
+    Step("fresh_deploy", "docker", (PY, "scripts/fresh_deploy_check.py", "--image", "rewardhacking-api:latest"), 1500),
     Step("browser_e2e", "e2e", (PY, "scripts/browser_manual_test.py"), 1800),
 )
 
@@ -77,6 +86,20 @@ def extract_facts(step: Step, output: str) -> dict[str, str]:
         head = _HEAD_RE.search(output)
         if head:
             facts["head"] = head.group(1)
+    elif step.key == "alembic_check":
+        facts["result"] = "clean" if "No new upgrade operations detected." in output else "differences"
+    elif step.key == "doc_headers":
+        match = re.search(r"doc headers: (\d+) changed since (\S+), (\d+) stale", output)
+        if match:
+            facts["changed"], facts["baseline"], facts["stale"] = match.group(1), match.group(2), match.group(3)
+    elif step.key == "github_settings":
+        match = re.search(r"github settings: (\d+)/(\d+) passed", output)
+        if match:
+            facts["passed"], facts["total"] = match.group(1), match.group(2)
+    elif step.key == "fresh_deploy":
+        match = re.search(r"fresh deploy check: (\d+)/(\d+) passed", output)
+        if match:
+            facts["passed"], facts["total"] = match.group(1), match.group(2)
     elif step.key == "import_contracts":
         match = _CONTRACTS_RE.search(output)
         if match:

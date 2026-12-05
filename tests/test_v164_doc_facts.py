@@ -85,3 +85,95 @@ def test_security_policy_names_the_current_series_and_a_working_report_channel()
     for name, text in (("SECURITY.md", policy), ("the security issue template", template)):
         assert "/security/advisories/new" in text, f"{name} must link the private report form"
         assert "email" not in text.lower(), f"{name} offers an email channel; add the address here and to this test first"
+
+
+# --- v1.6.4 D22: docs/configuration.md describes Settings ----------------------------------------------------------
+
+# Documented variables that are not Settings fields, and who reads them.
+NOT_SETTINGS = {
+    "RH_AUTO_MIGRATE": "the container start command (Dockerfile CMD)",
+    "DOCKER_SOCKET_GID": "docker-compose.yml (sandbox-runner group)",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "the OpenTelemetry SDK",
+    "OTEL_SERVICE_NAME": "the OpenTelemetry SDK",
+    "OTEL_TRACES_SAMPLER": "the OpenTelemetry SDK",
+}
+EMPTY_CELLS = {"*(empty)*", "*(unset)*"}
+
+
+def _config_rows() -> list[tuple[str, str]]:
+    rows = []
+    for line in _read("docs/configuration.md").splitlines():
+        if not line.startswith("| `"):
+            continue
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        names = re.findall(r"`([^`]+)`", cells[0])
+        assert len(names) == 1 and re.fullmatch(r"[A-Z][A-Z0-9_]*", names[0]), f"one variable per row: {cells[0]}"
+        rows.append((names[0], cells[1]))
+    assert len(rows) > 100
+    return rows
+
+
+def _program_default(name: str) -> object:
+    from app.core.config import Settings
+
+    field = Settings.model_fields[name.lower()]
+    value = field.default_factory() if field.default_factory is not None else field.default
+    return value.get_secret_value() if hasattr(value, "get_secret_value") else value
+
+
+def _as_text(value: object) -> str:
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, dict):
+        import json
+
+        return json.dumps({key: str(item) for key, item in value.items()}, separators=(",", ":"))
+    return str(value)
+
+
+def test_every_documented_variable_exists():
+    from app.core.config import Settings
+
+    unknown = [name for name, _ in _config_rows() if name.lower() not in Settings.model_fields and name not in NOT_SETTINGS]
+    assert unknown == [], "documented but not read anywhere: " + ", ".join(unknown)
+    documented = {name for name, _ in _config_rows()}
+    assert set(NOT_SETTINGS) <= documented, "NOT_SETTINGS lists a variable the document no longer has"
+
+
+def test_documented_defaults_match_the_program():
+    """A default cell that starts with one literal (`value`, optionally followed by a remark) must equal the program
+    default; *(empty)* / *(unset)* mean an empty value or None. Other cells (prose) are not compared."""
+    wrong = []
+    for name, cell in _config_rows():
+        if name in NOT_SETTINGS:
+            continue
+        program = _program_default(name)
+        literal = re.match(r"`([^`]*)`", cell)
+        if cell in EMPTY_CELLS:
+            if program not in ("", None, {}, []):
+                wrong.append(f"{name}: documented empty, program {program!r}")
+        elif literal:
+            documented, actual = literal.group(1), _as_text(program)
+            same = documented == actual
+            if not same:
+                try:
+                    same = float(documented) == float(actual)
+                except ValueError:
+                    same = False
+            if not same:
+                wrong.append(f"{name}: documented {documented!r}, program {actual!r}")
+    assert wrong == []
+
+
+def test_every_settings_field_is_documented():
+    from app.core.config import Settings
+
+    documented = {name.lower() for name, _ in _config_rows()}
+    assert sorted(set(Settings.model_fields) - documented) == []
+
+
+def test_every_security_default_is_documented():
+    from tests.test_v164_settings_defaults import SECURITY_DEFAULTS
+
+    documented = {name.lower() for name, _ in _config_rows()}
+    assert sorted(set(SECURITY_DEFAULTS) - documented) == []

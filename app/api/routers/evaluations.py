@@ -11,7 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.common import run_missing
+from app.api.common import _event_actor, run_missing
 from app.api.routers.change_requests import api_requester
 from app.core.config import get_settings
 from app.infra.postgres import get_session
@@ -128,6 +128,8 @@ async def get_evaluations(
     auth_context: AuthContext = Depends(get_auth_context),
     session: AsyncSession = Depends(get_session),
 ):
+    # v1.6.4 D11: evaluation results carry detection signals; the evaluated party (end_user keys) gets 403.
+    require_role(auth_context, "viewer", "operator", "admin")
     tenant_id = _scoped_tenant(tenant_id, auth_context)
     return await list_evaluation_results(session, task_type=task_type, verdict=verdict, tenant_id=tenant_id)
 
@@ -290,7 +292,10 @@ async def put_tenant_evaluation_policy(
             "tenant_id": tenant_id,
             "protected_paths": list(payload.protected_paths),
             "allow_default_protected_paths": payload.allow_default_protected_paths,
-            "updated_by": payload.updated_by,
+            # v1.6.4 D13: an unnamed update is attributed to the caller. ``updated_by`` stays a display field the
+            # client may set; the governance events name the authenticated key (code review, finding 1).
+            "updated_by": payload.updated_by or _event_actor(auth_context),
+            "event_actor": _event_actor(auth_context),
             "allow_external_judge": payload.allow_external_judge,
             "external_judge_profiles": payload.external_judge_profiles,
         },

@@ -23,6 +23,7 @@ from app.core.logging import configure_logging
 from app.infra import postgres
 from app.infra.postgres import close_engine, init_engine
 from app.services import audit_chain, change_requests, judge_activation, startup_guard
+from app.services.finops import FinOpsValueOutOfRange
 from app.services.retention import RetentionError
 from app.api.routers.replay import router as replay_router
 from app.services.verification.errors import VerificationError
@@ -32,6 +33,7 @@ from app.ui.routers.access import router as access_ui_router
 from app.ui.routers.audit_chain import router as audit_chain_ui_router
 from app.ui.routers.benchmark import router as benchmark_ui_router
 from app.ui.routers.change_requests import router as change_requests_ui_router
+from app.ui.routers.finops import router as finops_ui_router
 from app.ui.routers.governance import router as governance_ui_router
 from app.ui.routers.judges import router as judges_ui_router
 from app.ui.routers.operations import router as operations_ui_router
@@ -61,6 +63,7 @@ configure_logging(settings.log_level)
 async def lifespan(app: FastAPI):
     # v1.6.3 D4 / D17: a production-like APP_ENV with the API or Dashboard authentication off refuses to start.
     startup_guard.enforce_startup_security(get_settings())
+    startup_guard.report_app_env_source(get_settings())
     # v1.5.11: invalid judge profiles (secrets inline, unknown fields, bad values) fail fast at startup.
     load_profiles(get_settings())
     init_engine(settings)
@@ -77,7 +80,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="1.6.3",
+    version="1.6.4",
     description="Guardrail service for preventing reward hacking in agent systems.",
     lifespan=lifespan,
 )
@@ -194,6 +197,13 @@ async def retention_exception_handler(request: Request, exc: RetentionError):
     if exc.details:
         error["details"] = jsonable_encoder(exc.details)
     return JSONResponse(status_code=exc.status_code, content={"error": error})
+
+
+@app.exception_handler(FinOpsValueOutOfRange)
+async def finops_range_exception_handler(request: Request, exc: FinOpsValueOutOfRange):
+    """v1.6.4 D5: an amount or unit price the FinOps columns cannot hold is refused before anything is written."""
+    error = {"code": exc.code, "message": str(exc), "details": {"field": exc.field}}
+    return JSONResponse(status_code=422, content={"error": error})
 
 
 @app.exception_handler(VerificationError)
@@ -317,6 +327,7 @@ app.include_router(audit_chain_router)
 app.include_router(change_requests_router)
 app.include_router(access_ui_router)
 app.include_router(ui_router)
+app.include_router(finops_ui_router)
 app.include_router(governance_ui_router)
 app.include_router(reviews_ui_router)
 app.include_router(benchmark_ui_router)

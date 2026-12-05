@@ -13,6 +13,23 @@ from app.infra.postgres import get_session
 from app.models.tenant import Tenant, TenantApiKey
 
 
+# v1.6.4 D10: the one list of roles an API key may carry. The API, the CLI (app/jobs/api_keys.py) and the Dashboard
+# form read it; a contract test refuses a second copy anywhere under app/.
+API_KEY_ROLES: tuple[str, ...] = (
+    "viewer",
+    "operator",
+    "admin",
+    "super_admin",
+    "finops_admin",
+    "tenant_admin",
+    "reviewer",
+    "auditor",  # v1.6.1 D21: read-only key role
+    "end_user",
+)
+# The Dashboard never issued super_admin keys and still does not.
+DASHBOARD_API_KEY_ROLES: tuple[str, ...] = tuple(role for role in API_KEY_ROLES if role != "super_admin")
+
+
 @dataclass(frozen=True)
 class AuthContext:
     enabled: bool

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.models.finops import PricingCatalog, PricingChangeLog, PricingImportBatch, PricingSourceDocument
 from app.observability.metrics import FINOPS_PRICING_IMPORTS_TOTAL
+from app.services.finops.core import unit_price_in_range
 from app.schemas.finops import (
     BillingPlatform,
     Modality,
@@ -85,6 +86,7 @@ DECIMAL_FIELDS = {
     "free_quota_quantity",
     "cache_storage_unit_price",
 }
+PRICE_FIELDS = ("unit_price", "cache_storage_unit_price")
 
 
 @dataclass
@@ -280,6 +282,14 @@ def validate_pricing_seed(
             if field_name in item and item[field_name] is not None and not _is_decimal(item[field_name]):
                 report.invalid_rows.append(
                     {"row": index, "reason": "invalid_decimal", "field": field_name, "value": item[field_name]}
+                )
+
+        # v1.6.4 D5: a price the NUMERIC(24,12) column cannot hold exactly fails the row instead of being rounded.
+        for field_name in PRICE_FIELDS:
+            value = item.get(field_name)
+            if value is not None and _is_decimal(value) and not unit_price_in_range(value):
+                report.invalid_rows.append(
+                    {"row": index, "reason": "unit_price_out_of_range", "field": field_name, "value": str(value)}
                 )
 
         for field_name in ("source_checked_at", "effective_from"):

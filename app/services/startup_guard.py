@@ -71,6 +71,19 @@ def enforce_startup_security(settings: Settings) -> None:
         raise InsecureStartupConfiguration(reasons)
 
 
+def report_app_env_source(settings: Settings) -> str:
+    """v1.6.4 D15(d): one log line when APP_ENV was not set explicitly (the program default is dev, the published image
+    sets prod). Returns the message, or "" when APP_ENV was set."""
+    if "app_env" in settings.model_fields_set:
+        return ""
+    message = (
+        f"APP_ENV is not set, so the program default APP_ENV={settings.app_env} applies (development rules: environment "
+        "API keys accepted, production-only checks off). Set APP_ENV explicitly; the published image sets APP_ENV=prod."
+    )
+    logger.info(message)
+    return message
+
+
 def refused_env_api_key_count(settings: Settings) -> int:
     """Configured environment API keys that this APP_ENV refuses (D2); 0 in dev / test."""
     if settings.env_api_keys_allowed:

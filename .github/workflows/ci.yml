@@ -13,6 +13,22 @@ jobs:
   test:
     runs-on: ubuntu-latest
 
+    # v1.6.4 D6: for the Postgres tests step only. The tests create and drop scratch databases next to "postgres".
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+          POSTGRES_DB: app
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app -d app"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,6 +70,15 @@ jobs:
       - name: Test
         run: pytest -q -W error::DeprecationWarning
 
+      # v1.6.4 D6: column precision, `alembic check` and locking only behave for real on Postgres. The DSN goes in
+      # RH_TEST_POSTGRES_DSN, never POSTGRES_DSN, so no other test reads it; RH_REQUIRE_POSTGRES_TESTS=1 makes a missing
+      # DSN or a skipped Postgres test fail the step instead of passing it silently.
+      - name: Postgres tests
+        env:
+          RH_TEST_POSTGRES_DSN: postgresql+asyncpg://app:app@localhost:5432/postgres
+          RH_REQUIRE_POSTGRES_TESTS: "1"
+        run: pytest -m postgres -q -W error::DeprecationWarning
+
   image:
     runs-on: ubuntu-latest
 
@@ -71,6 +96,11 @@ jobs:
 
       - name: Scan image content
         run: python scripts/image_content_check.py --image rewardhacking:ci
+
+      # v1.6.4 D18: the image refuses to start with API authentication or Dashboard sign-in off under its own APP_ENV
+      # (Dockerfile ENV APP_ENV=prod). No database is needed: the refusal comes before any connection.
+      - name: Startup refusals
+        run: python scripts/fresh_deploy_check.py --refusal-only --image rewardhacking:ci
 
       - name: Build sandbox image (not pushed)
         run: docker build -t rewardhacking-sandbox-python:ci docker/sandbox-python
@@ -159,11 +189,18 @@ jobs:
       - name: Upgrade to head
         run: alembic upgrade head
 
+      # v1.6.4 D6: the models and the migrations must describe the same schema (61 differences had built up by v1.6.3).
+      - name: Models match the migrations
+        run: alembic check
+
       - name: Downgrade one revision
         run: alembic downgrade -1
 
       - name: Upgrade to head again
         run: alembic upgrade head
+
+      - name: Models match the migrations after the round trip
+        run: alembic check
 
   # v1.6.2 D44 / Q7: the real isolation checks. gVisor is verified only here.
   sandbox:

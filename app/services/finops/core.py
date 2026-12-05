@@ -17,7 +17,7 @@ from app.schemas.finops import (
     PolicyBurnRateForecastRecord,
 )
 
-FINOPS_CALCULATION_VERSION = "v1.6.3"
+FINOPS_CALCULATION_VERSION = "v1.6.4"
 
 
 _ATTRIBUTION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -200,6 +200,56 @@ def _quantity(value: object) -> Decimal:
 
 def _decimal(value: object) -> Decimal:
     return Decimal(str(value or "0"))
+
+
+# v1.6.4 D5: amounts and unit prices are stored as NUMERIC(24,12): at most 12 integer and 12 decimal digits. Values
+# outside that range are refused with 422 instead of overflowing on Postgres (500) or being rounded there while SQLite
+# keeps them, which made every re-import of a 9-12 decimal price look like a change.
+NUMERIC_INTEGER_DIGITS = 12
+NUMERIC_SCALE = 12
+
+
+class FinOpsValueOutOfRange(ValueError):
+    """A monetary amount or unit price that the FinOps columns cannot hold exactly."""
+
+    def __init__(self, code: str, field: str) -> None:
+        self.code = code
+        self.field = field
+        limit = f"at most {NUMERIC_INTEGER_DIGITS} integer digits"
+        if code == "unit_price_out_of_range":
+            limit += f" and {NUMERIC_SCALE} decimal places"
+        super().__init__(f"{field} must have {limit}.")
+
+
+def _fits_numeric(value: object, *, check_scale: bool) -> bool:
+    if value is None or value == "":
+        return True
+    number = Decimal(str(value))
+    if not number.is_finite():
+        return False
+    if abs(number) >= Decimal(10) ** NUMERIC_INTEGER_DIGITS:
+        return False
+    if check_scale and number != number.to_integral_value():
+        exponent = number.normalize().as_tuple().exponent
+        if isinstance(exponent, int) and -exponent > NUMERIC_SCALE:
+            return False
+    return True
+
+
+def unit_price_in_range(value: object) -> bool:
+    return _fits_numeric(value, check_scale=True)
+
+
+def check_unit_price(value: object, field: str = "unit_price") -> None:
+    if not unit_price_in_range(value):
+        raise FinOpsValueOutOfRange("unit_price_out_of_range", field)
+
+
+def check_amount(value: object, field: str) -> None:
+    """Budget amounts are rounded to 8 decimal places on write, so only the integer digits can overflow. The rounded
+    value is checked too: 999999999999.999999999 rounds up to 13 integer digits (code review, finding 3)."""
+    if not _fits_numeric(value, check_scale=False) or not _fits_numeric(_money(value), check_scale=False):
+        raise FinOpsValueOutOfRange("amount_out_of_range", field)
 
 
 def _float(value: object) -> float:

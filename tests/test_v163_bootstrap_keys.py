@@ -34,8 +34,6 @@ SETTINGS_KEYS = ["APP_ENV", "AUTH_ENABLED", "API_KEYS", "DASHBOARD_AUTH_MODE", "
 def _env(monkeypatch, **env) -> None:
     for key in SETTINGS_KEYS:
         monkeypatch.delenv(key, raising=False)
-    # A developer's local .env must not decide these tests (CI has none).
-    monkeypatch.setitem(Settings.model_config, "env_file", None)
     env.setdefault("QUOTA_ENABLED", "false")
     for key, value in env.items():
         monkeypatch.setenv(key, str(value))

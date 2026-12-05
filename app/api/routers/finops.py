@@ -724,10 +724,12 @@ async def patch_budget_policy(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "admin", "finops_admin", "super_admin")
-    item = await update_budget_policy(session, budget_id, payload)
-    if item is None:
+    # v1.6.4: check the tenant before writing; the update used to commit first and refuse afterwards.
+    existing = await get_budget_policy(session, budget_id)
+    if existing is None:
         raise HTTPException(status_code=404, detail="Budget policy not found.")
-    _query_tenant(item.tenant_id, auth_context)
+    _query_tenant(existing.tenant_id, auth_context)
+    item = await update_budget_policy(session, budget_id, payload)
     return _budget_record(item)
 
 

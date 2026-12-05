@@ -1,8 +1,8 @@
 # Database Schema & Audit Models
 
-> **Data Model Version**: `v1.6.2`
+> **Data Model Version**: `v1.6.4`
 > **ORM**: SQLAlchemy (asyncio)  
-> **Migration Baseline**: Alembic revision `202611180002` (head)
+> **Migration Baseline**: Alembic revision `202612050001` (head)
 
 This specification details the relational data models and audit schemas maintained in PostgreSQL for the **RewardHacking** platform.
 
@@ -220,7 +220,7 @@ Maintains the centralized, versioned cost matrix for AI models and infrastructur
 | `model_name` | String(128)| Model name (e.g., `gpt-4o`, `claude-3-5-sonnet`) |
 | `resource_type` | String(64) | `token`, `tool_call`, `worker_runtime` |
 | `token_type` | String(64) | `input`, `output`, `cached_input`, `reasoning` |
-| `rate` | Numeric | Cost per pricing unit |
+| `unit_price` | Numeric(24,12) | Cost per pricing unit (at most 12 integer digits and 12 decimal places, see Precision below) |
 | `price_unit` | String(64) | Unit (e.g., `per_1m_tokens`, `per_invocation`) |
 | `effective_start_date`| Timestamp | Validity start timestamp |
 | `is_active` | Boolean | Active status flag |
@@ -232,6 +232,12 @@ The immutable financial ledger recording deterministic resource consumption and 
 
 ### 8. `BudgetPolicy` (`budget_policies`) & `BudgetViolation` (`budget_violations`)
 Enforces soft and hard expenditure thresholds across `run`, `tenant`, `workflow`, `user`, `project`, and `model` scopes and `per_run`, `daily`, `weekly`, `monthly`, `quarterly`, and `yearly` periods using settled pre-tax base-currency amounts (or post-tax when `budget_basis="base_currency"`), with actions (`warn`, `require_approval`, `degrade_model`, `dry_run_only`, `fail_closed`), violation types (`soft_limit_exceeded`, `hard_limit_exceeded`, `missing_fx_rate`), and violation lifecycle states (`open`, `acknowledged`, `resolved`, `ignored`).
+
+### Precision and indexes (`v1.6.4`, Alembic `202612050001`)
+- Amounts and unit prices are `NUMERIC(24,12)` (`pricing_catalog.unit_price`, `cost_events.estimated_cost` / `actual_cost`, `budget_policies.limit_amount`, `budget_violations.actual_amount` / `limit_amount` and their sibling columns); quantities are `NUMERIC(24,8)` (`usage_events.quantity`). Until `202612050001` seven of these columns were still `NUMERIC(18,8)` / `NUMERIC(18,6)` on Postgres although the models had been widened in `v1.5.1`: values of 10 billion or more overflowed (a 25 billion JPY budget answered 500) and prices were rounded to 8 decimal places. `cost_events.calculation_method` is `VARCHAR(64)`.
+- The API and the Dashboard refuse values the columns cannot hold exactly: `422 amount_out_of_range` for a budget amount with more than 12 integer digits, `422 unit_price_out_of_range` for a unit price with more than 12 integer digits or 12 decimal places (the pricing import reports such rows with that reason and imports nothing).
+- The application still rounds amounts to 8 decimal places and quantities to 6 when it calculates costs.
+- FinOps tables are indexed on the columns the queries filter by (`tenant_id`, `run_id`, `budget_id`, time columns) plus `budget_violations.resolution_status`. Other columns are not indexed: 46 `index=True` flags that never reached the database were removed from the models.
 
 ### 9. `PricingImportBatch` (`pricing_import_batches`), `PricingChangeLog` (`pricing_change_logs`) & `PricingSourceDocument` (`pricing_source_documents`)
 Maintains full audit traceability for pricing catalog seed imports, manual rate adjustments, supersessions, and upstream official pricing source documents.

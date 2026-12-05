@@ -1,6 +1,6 @@
 # Manual QA & Interactive Browser Testing Guide
 
-> **Testing Baseline**: `v1.6.3`
+> **Testing Baseline**: `v1.6.4`
 > **Target Environment**: Local Docker Compose Stack (`http://localhost:8000`)
 > **Primary Interface**: Web Browser (`/dashboard`) & REST API (`/v1`)
 > **Automated Browser Runner**: `python scripts/browser_manual_test.py` (supports `--qa-currency TWD|USD|CNY`, default `TWD`)
@@ -392,7 +392,7 @@ The QA stack keeps `/v1` authentication off for Scenarios 1–20 (with it on, `/
      -e APP_ENV=dev -e AUTH_ENABLED=true -e API_KEYS="$E2E_ENV_API_KEY:default:admin" api
    ```
 
-2. Run `python scripts/browser_manual_test.py --only-scenario-21 --base-url http://localhost:8001` with the same `E2E_*` accounts and `E2E_ENV_API_KEY`. In this mode the runner fails (not skips) when `/v1` authentication is off or `E2E_ENV_API_KEY` is unset.
+2. Run `python scripts/browser_manual_test.py --only-scenario-21 --base-url http://localhost:8001` with the same `E2E_*` accounts and `E2E_ENV_API_KEY`. On a fresh database the runner first creates `manual-qa-tenant` with the environment key (`v1.6.4`). In this mode the runner fails (not skips) when `/v1` authentication is off or `E2E_ENV_API_KEY` is unset, and since `v1.6.4` also when the second API runs with Dashboard sign-in `off` (the auditor check needs `DASHBOARD_AUTH_MODE=session`).
 3. Stop the second API (`docker stop rh-e2e-auth`) and record both created and revoked `key_id`s.
 
 
@@ -402,6 +402,22 @@ The QA stack keeps `/v1` authentication off for Scenarios 1–20 (with it on, `/
 4. Revoke the Dashboard key: the row shows **Revoked**.
 5. `python -m app.jobs.api_keys list --created-by env` lists the same `key_id`s as the `env_created_api_keys` check, and `list --created-by unknown` the same as `unattributed_api_keys` (keys created through the API while `AUTH_ENABLED=false`, or written outside the application; the Governance page shows a second notice for them).
 
+## 5.22 Scenario 22: Large Budgets and Range Errors (`v1.6.4`)
+
+The runner uses a fresh tenant `qa-large-budget-<random>` and disables its budget at the end.
+
+1. On `/dashboard/admin/finops/budgets` create a budget with currency `JPY` and hard limit `25000000000`. The list shows `25000000000 JPY` (no `0E-8`, no trailing zeros) and `GET /v1/budgets?tenant_id=<tenant>` returns the same amount. Before `v1.6.4` Postgres refused this value (`numeric field overflow`).
+2. Submit the form again with hard limit `1000000000000` (13 integer digits): the page shows **amount_out_of_range** above the form and no second budget exists.
+3. On a pricing item's detail page, **Simple Edit** with unit price `0.0000000000001` (13 decimal places) shows **unit_price_out_of_range** and keeps the old price; a pricing import with such a row reports it per row with reason `unit_price_out_of_range` and imports nothing.
+
+## 5.23 Scenario 23: API Key Roles on the Dashboard (`v1.6.4`)
+
+The runner uses tenant `manual-qa-tenant`, names its keys `e2e-role-<random>-*` and revokes the key it creates.
+
+1. On `/dashboard/governance` the **Role** list of the API key form offers `viewer`, `operator`, `admin`, `finops_admin`, `tenant_admin`, `reviewer`, `auditor` and `end_user`; `super_admin` (platform only) and the non-existent `approver` are not offered. `operator` is preselected.
+2. Issue a key with role `tenant_admin`: the table lists it with that role. Revoke it.
+3. Submit the form with a role the list does not offer (the runner adds an `approver` option to the page): the page shows **invalid_role** above the form and no key is created. Up to `v1.6.3` such a key was silently created as `operator`.
+
 ## 6. Browser QA Sign-Off Checklist
 
 Before signing off a release via manual browser testing, verify all items below:
@@ -409,6 +425,7 @@ Before signing off a release via manual browser testing, verify all items below:
 - [ ] All primary navigation tabs (`Overview`, `Runs`, `Approvals`, `Reviews`, `Benchmark`, `Judge Profiles`, `Worker`, `Observability`, `Governance`, `Control Plane`, `Costs`, `Admin FinOps`, `Operations`, `Retention`, `Playground`, since `v1.6.1` `Users`, `Change Requests`, `Audit Chain`, and since `v1.6.2` `Sandbox` and `Verification`: 23 views) return HTTP 200 with zero server tracebacks.
 - [ ] In session mode the runner reports 0 unexpected re-authentication redirects, and Scenarios 12–15 ran (an off-mode run lists them as skipped).
 - [ ] Since `v1.6.3`: `--only-scenario-21` passed against the authenticated second API, so the environment-key part of Scenario 21 ran.
+- [ ] Since `v1.6.4`: Scenarios 22 (large budgets and range errors) and 23 (API key roles on the Dashboard) passed, and the release gate's `alembic_check`, `fresh_deploy`, `doc_headers` and `github_settings` steps passed.
 - [ ] Browser Developer Tools (`F12` $\rightarrow$ **Console** & **Network**) show `0` unhandled JavaScript errors or broken asset requests (`404`/`500`).
 - [ ] No scientific notation artifacts (`0E-8` or `0E-12`) appear on `/dashboard/costs`, `/dashboard/runs/{run_id}`, `/dashboard/admin/finops/pricing`, or `/dashboard/admin/finops/budgets`.
 - [ ] Budget violation inline buttons (**Acknowledge**, **Resolve**, **Ignore**) transition violation state and persist across page reloads.

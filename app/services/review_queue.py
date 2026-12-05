@@ -355,7 +355,12 @@ async def upsert_evaluation_policy(
     updated_by: str = "",
     allow_external_judge: bool | None = None,
     external_judge_profiles: list[str] | None = None,
+    actor: str | None = None,
 ) -> TenantEvaluationPolicy:
+    # v1.6.4 review: the governance events name the authenticated actor when the caller passes one. ``updated_by`` is
+    # a display field an API client may fill in, so it is the event actor only for callers that set it themselves
+    # (the Dashboard passes its signed-in actor there).
+    event_actor = updated_by if actor is None else actor
     cleaned = list(dict.fromkeys(normalize_path(item) for item in protected_paths if normalize_path(item)))
     policy = await get_evaluation_policy(session, tenant_id)
     if policy is None:
@@ -374,6 +379,7 @@ async def upsert_evaluation_policy(
         session.add(
             GovernanceEvent(
                 tenant_id=tenant_id,
+                user_id=event_actor,
                 event_type="evaluation.external_judge_consent.updated",
                 decision="allowed" if consent[0] else "denied",
                 reason=f"External judge consent updated by {updated_by or 'unknown'}",
@@ -383,6 +389,7 @@ async def upsert_evaluation_policy(
     session.add(
         GovernanceEvent(
             tenant_id=tenant_id,
+            user_id=event_actor,
             event_type="evaluation.policy.updated",
             decision="updated",
             reason=f"Protected paths updated by {updated_by or 'unknown'}",

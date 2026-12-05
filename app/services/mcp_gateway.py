@@ -659,6 +659,13 @@ def _merged_tool_arguments(request: AgentRequest) -> dict[str, Any]:
     return merged
 
 
+def _utc_now():
+    """The fixed one-minute quota window's clock (v1.6.4 D21: tests pin it so a minute boundary cannot reset a window)."""
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc)
+
+
 async def check_mcp_server_quotas(
     state_store: RunStateStore,
     *,
@@ -668,9 +675,7 @@ async def check_mcp_server_quotas(
     tool_mcp_map: dict[str, str],
     mcp_server_limits: dict[str, int],
 ) -> tuple[bool, str, QuotaResult | None]:
-    from datetime import datetime, timezone
-
-    minute = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+    minute = _utc_now().strftime("%Y%m%d%H%M")
     for tool_name, server_id in tool_mcp_map.items():
         limit = int(mcp_server_limits.get(server_id) or settings.mcp_server_call_limit_per_minute)
         res = await state_store.increment_quota(

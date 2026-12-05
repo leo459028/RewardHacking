@@ -226,6 +226,10 @@ def run_manual_test_suite(
             anonymous.dispose()
             if api_auth_on and env_key:
                 env_api = p.request.new_context(base_url=base_url, extra_http_headers={"X-API-Key": env_key})
+                # v1.6.4: a fresh database has no manual-qa-tenant when Scenario 21 runs alone (Scenario 1 does not create it).
+                if key_tenant not in [row["tenant_id"] for row in env_api.get("/v1/tenants").json()]:
+                    made = env_api.post("/v1/tenants", data={"tenant_id": key_tenant, "display_name": "Manual QA Tenant"})
+                    assert made.status == 200, f"creating {key_tenant} with E2E_ENV_API_KEY answered {made.status}"
                 created = env_api.post(f"/v1/tenants/{key_tenant}/api-keys", data={"name": f"{key_prefix_tag}-env", "role": "viewer"})
                 assert created.status == 200, f"creating a key with E2E_ENV_API_KEY answered {created.status}"
                 env_key_id = created.json()["key_id"]
@@ -299,6 +303,13 @@ def run_manual_test_suite(
             return 1 if console_errors or page_errors or failed_requests or unexpected_reauth else 0
 
         if only_scenario_21:
+            # v1.6.4 D26: the auditor check of Scenario 21.1 needs Dashboard session sign-in; in off mode it was skipped
+            # silently and the run still passed.
+            if not session_mode:
+                raise AssertionError(
+                    "--only-scenario-21 needs DASHBOARD_AUTH_MODE=session on the second API (the auditor check runs only "
+                    "with session sign-in); see docs/manual_test.md 5.21"
+                )
             print("[Scenario 21 only] Running Scenario 21 alone; Scenarios 1-20 run on the stack without /v1 authentication")
             scenario_21(require_env_part=True)
             return finish()
@@ -1611,6 +1622,78 @@ def run_manual_test_suite(
 
         scenario_21(require_env_part=False)
 
+        # Scenario 22 (v1.6.4 D5): a 25 billion JPY budget is stored and shown exactly on Postgres (it overflowed
+        # NUMERIC(18,8) before); 13 integer digits answer amount_out_of_range and create nothing.
+        large_tenant = f"qa-large-budget-{uuid.uuid4().hex[:8]}"
+        page.goto(f"{base_url}/dashboard/admin/finops/budgets?tenant_id={large_tenant}")
+        page.fill('input[name="name"]', "QA 25B JPY")
+        page.fill('input[name="tenant_id"]', large_tenant)
+        page.fill('input[name="scope_id"]', large_tenant)
+        page.fill('input[name="hard_limit_amount"]', "25000000000")
+        page.fill('input[name="currency"]', "JPY")
+        page.click('button:has-text("Create Budget Policy")')
+        page.goto(f"{base_url}/dashboard/admin/finops/budgets?tenant_id={large_tenant}")
+        large_html = page.content()
+        assert "25000000000 JPY" in large_html and "0E-8" not in large_html, "the 25 billion JPY budget is not listed"
+        large_budgets = page.request.get(f"{base_url}/v1/budgets", params={"tenant_id": large_tenant}).json()
+        assert len(large_budgets) == 1, large_budgets
+        large_budget_id = large_budgets[0]["budget_id"]
+        assert float(large_budgets[0]["hard_limit_amount"]) == 25000000000, large_budgets[0]
+        page.fill('input[name="name"]', "QA too large")
+        page.fill('input[name="tenant_id"]', large_tenant)
+        page.fill('input[name="scope_id"]', large_tenant)
+        page.fill('input[name="hard_limit_amount"]', "1000000000000")
+        page.fill('input[name="currency"]', "JPY")
+        page.click('button:has-text("Create Budget Policy")')
+        assert "amount_out_of_range" in page.inner_text('[data-testid="budget-form-error"]')
+        assert len(page.request.get(f"{base_url}/v1/budgets", params={"tenant_id": large_tenant}).json()) == 1
+        page.goto(f"{base_url}/dashboard/admin/finops/budgets?tenant_id={large_tenant}")
+        page.click(f'form[action="/dashboard/admin/finops/budgets/{large_budget_id}/disable"] button')
+        page.wait_for_load_state("networkidle")
+        print(f"[Scenario 22] {large_budget_id} stores 25000000000 JPY for {large_tenant}; 13 integer digits -> amount_out_of_range, nothing created; disabled")
+
+        # Scenario 23 (v1.6.4 D10): the Dashboard API key form offers every API key role except super_admin and no
+        # longer offers the non-existent "approver"; a tampered unknown role answers invalid_role and creates no key
+        # (up to v1.6.3 it silently became operator).
+        role_tenant = "manual-qa-tenant"
+        role_url = f"/dashboard/governance?tenant_id={role_tenant}"
+        role_tag = f"e2e-role-{uuid.uuid4().hex[:8]}"
+        key_form = 'form[action="/dashboard/governance/api-keys"]'
+        step_up(role_url)
+        page.goto(f"{base_url}{role_url}")
+        offered = page.eval_on_selector_all('[data-testid="api-key-role"] option', "options => options.map(o => o.value)")
+        expected_roles = {"viewer", "operator", "admin", "finops_admin", "tenant_admin", "reviewer", "auditor", "end_user"}
+        assert set(offered) == expected_roles, offered
+        page.fill(f'{key_form} input[name="tenant_id"]', role_tenant)
+        page.fill(f'{key_form} input[name="name"]', f"{role_tag}-tenant-admin")
+        page.select_option(f'{key_form} select[name="role"]', "tenant_admin")
+        page.click(f'{key_form} button[type="submit"]')
+        page.wait_for_load_state("networkidle")
+        page.goto(f"{base_url}{role_url}")
+        role_row = page.locator(f'tr:has(td:text-is("{role_tag}-tenant-admin"))')
+        assert role_row.count() == 1 and "tenant_admin" in role_row.inner_text(), "the tenant_admin key is not listed"
+        role_key_id = (role_row.locator('form[action$="/revoke"]').get_attribute("action") or "").rstrip("/").split("/")[-2]
+        assert role_key_id.startswith("key_"), role_key_id
+        step_up(role_url)
+        page.goto(f"{base_url}{role_url}")
+        page.fill(f'{key_form} input[name="tenant_id"]', role_tenant)
+        page.fill(f'{key_form} input[name="name"]', f"{role_tag}-approver")
+        page.eval_on_selector(
+            '[data-testid="api-key-role"]',
+            "select => { const o = document.createElement('option'); o.value = 'approver'; o.text = 'approver'; select.add(o); select.value = 'approver'; }",
+        )
+        page.click(f'{key_form} button[type="submit"]')
+        page.wait_for_load_state("networkidle")
+        assert "invalid_role" in page.inner_text('[data-testid="api-key-role-error"]')
+        assert page.locator(f'tr:has(td:text-is("{role_tag}-approver"))').count() == 0, "an unknown role created a key"
+        step_up(role_url)
+        page.goto(f"{base_url}{role_url}")
+        page.locator(f'form[action="/dashboard/governance/tenants/{role_tenant}/api-keys/{role_key_id}/revoke"] button').click()
+        page.wait_for_load_state("networkidle")
+        page.goto(f"{base_url}{role_url}")
+        assert "Revoked" in page.locator(f'tr:has(td:text-is("{role_tag}-tenant-admin"))').inner_text()
+        print(f"[Scenario 23] Role list offers {len(offered)} roles (no approver, no super_admin); {role_key_id} created as tenant_admin and revoked; unknown role -> invalid_role, no key")
+
         page.goto(f"{base_url}/dashboard/observability")
         obs_html = page.content()
         assert "FinOps" in obs_html
@@ -1660,13 +1743,14 @@ def run_manual_test_suite(
         assert "retention_policy" in ops_html and "sandbox_backend_health" in ops_html and "sandbox_runner_health" in ops_html
         assert "dashboard_auth_mode" in ops_html and "audit_chain_integrity" in ops_html and "dual_control_configured" in ops_html
         assert "api_auth_enabled" in ops_html and "env_created_api_keys" in ops_html and "unattributed_api_keys" in ops_html  # v1.6.3
+        assert "dashboard_csrf_secret" in ops_html and "sandbox_verify_sample_secret" in ops_html and "default_database_password" in ops_html  # v1.6.4
         release_ver = page.input_value('input[name="release_version"]')
-        assert release_ver == "v1.6.3"
+        assert release_ver == "v1.6.4"
 
         page.select_option('select[name="evidence_type"]', "safety_regression")
         page.select_option('select[name="status"]', "pass")
         page.fill('input[name="reference_url"]', "docs/manual_test.md")
-        page.fill('textarea[name="summary"]', "Completed full browser E2E manual_test.md suite for v1.6.3")
+        page.fill('textarea[name="summary"]', "Completed full browser E2E manual_test.md suite for v1.6.4")
         page.click('button:has-text("Save Evidence")')
         page.wait_for_load_state("networkidle")
         page.goto(f"{base_url}/dashboard/operations")
@@ -1674,9 +1758,9 @@ def run_manual_test_suite(
         page.click('button:has-text("Create Release Gate Snapshot")')
         page.wait_for_load_state("networkidle")
         page.goto(f"{base_url}/dashboard/operations")
-        assert "v1.6.3" in page.content()
+        assert "v1.6.4" in page.content()
         assert set(re.findall(r"gate_[0-9a-f]{12}", page.content())) - gates_before, "the release gate snapshot was not stored"
-        print("[Scenario 4.3] Operations evidence saved & v1.6.3 Release Gate snapshot created via browser")
+        print("[Scenario 4.3] Operations evidence saved & v1.6.4 Release Gate snapshot created via browser")
 
         # 6. Check all primary navigation tabs for 0E-8 and HTTP 200
         nav_routes = [

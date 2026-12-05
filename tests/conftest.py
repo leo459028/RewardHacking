@@ -1,38 +1,48 @@
 from __future__ import annotations
 
+import contextlib
 import os
 
 import pytest
+from sqlalchemy import event as sa_event
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import asyncio
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.infra.postgres import get_session
 from app.main import app
 from app.models.base import Base
+from app.models.governance_event import GovernanceEvent
 from app.api.deps import get_event_publisher, get_state_store
 from app.services.events import InMemoryEventPublisher
 from app.services.run_state import InMemoryRunStateStore
 
-# v1.5.10: the uniform random audit slice draws with a per-process secret by default. Disable it for the
-# suite so older tests that expect clean outcomes to stay ``completed`` are deterministic; the v1.5.10
-# tests enable it explicitly with a fixed EVALUATION_SAMPLE_SECRET. Settings are read lazily, so this
-# takes effect before any test builds them.
+# v1.6.4 D19: no test reads a developer's .env (CI has none, so a test that passed only because of it hid a dependency).
+# Settings reads model_config["env_file"] when it is built, and nothing builds one at import time.
+PRODUCT_ENV_FILE = Settings.model_config.get("env_file")
+Settings.model_config["env_file"] = None
+get_settings.cache_clear()
+
+# Environment overrides. Two kinds, marked on each:
+#   [default]   the suite runs with a value other than the program default; tests that need the default set it back.
+#   [isolation] the value equals the program default; it only stops a developer's shell (or an exported QA stack
+#               environment) from changing it. Environment variables win over .env, so these were the only defence
+#               before D19 and stay as one against the shell.
+# v1.5.10 [default]: the uniform random audit slice (default 0.02) draws with a per-process secret. The suite turns it
+# off so older tests that expect clean outcomes to stay ``completed`` are deterministic; the v1.5.10 tests enable it
+# with a fixed EVALUATION_SAMPLE_SECRET.
 os.environ.setdefault("EVALUATION_SAMPLE_RANDOM_RATE", "0")
-# v1.6.1 D48: the suite runs with Dashboard sign-in off, whatever a developer's .env says (the browser E2E stack sets
-# DASHBOARD_AUTH_ENABLED=true locally). Tests for session mode set DASHBOARD_AUTH_MODE=session themselves, usually
-# through the ``signed_in`` fixture.
+# v1.6.1 D48 [default]: Dashboard sign-in defaults to session mode; the suite runs with it off. Tests for session mode
+# set DASHBOARD_AUTH_MODE=session themselves, usually through the ``signed_in`` fixture.
 os.environ["DASHBOARD_AUTH_MODE"] = "off"
-# v1.6.3 D16: the program default is now AUTH_ENABLED=true. The suite keeps authentication off unless a test turns it on
+# v1.6.3 D16 [default]: AUTH_ENABLED defaults to true. The suite keeps authentication off unless a test turns it on
 # (monkeypatch.setenv("AUTH_ENABLED", "true") together with API_KEYS or a database key from tests/auth_helpers.py).
 os.environ["AUTH_ENABLED"] = "false"
-# v1.6.1 P8: the same for the other settings the E2E QA stack puts in .env (dual control for hold release, the audit
-# chain signing key). Environment variables win over .env, so the suite keeps the defaults; tests that need them set
-# them with monkeypatch.
+# v1.6.1 P8 [isolation]: dual control for hold release and the audit chain signing key, which the E2E QA stack sets.
 os.environ["DUAL_CONTROL_ACTIONS"] = ""
 os.environ["AUDIT_CHAIN_SIGNING_KEY_FILE"] = ""
-# v1.6.2 D44: the local QA stack turns the Docker sandbox on in .env; the suite never reaches Docker by default.
+# v1.6.2 D44 [isolation]: the local QA stack turns the Docker sandbox on; the suite never reaches Docker by default.
 os.environ["SANDBOX_BACKEND"] = "simulated"
 os.environ["SANDBOX_EXECUTION_ENABLED"] = "false"
 os.environ["SANDBOX_VERIFY_MODE"] = "off"
@@ -40,6 +50,76 @@ os.environ["SANDBOX_MIN_ISOLATION_DEFAULT"] = "container"
 os.environ["SANDBOX_MIN_ISOLATION_HIGH_RISK"] = "gvisor"
 os.environ["SANDBOX_DOCKER_ALLOW_LOCAL_IMAGE_IDS"] = "false"
 os.environ["SANDBOX_IMAGES"] = ""
+
+
+
+def pytest_collection_modifyitems(config, items):
+    """v1.6.4 D6: ``@pytest.mark.postgres`` tests need RH_TEST_POSTGRES_DSN (tests/postgres_helpers.py).
+
+    Without it they are skipped, unless RH_REQUIRE_POSTGRES_TESTS=1 (CI), where a missing DSN stops the run.
+    """
+    from tests.postgres_helpers import DSN_ENV, REQUIRE_ENV, postgres_dsn, postgres_required
+
+    selected = [item for item in items if item.get_closest_marker("postgres")]
+    if not selected or postgres_dsn():
+        return
+    if postgres_required():
+        raise pytest.UsageError(f"{REQUIRE_ENV}=1 but {DSN_ENV} is not set: the Postgres tests cannot run")
+    skip = pytest.mark.skip(reason=f"needs {DSN_ENV} (a Postgres DSN that may create databases)")
+    for item in selected:
+        item.add_marker(skip)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """v1.6.4 D6: with RH_REQUIRE_POSTGRES_TESTS=1 a skipped Postgres test is a failure, never a silent pass."""
+    outcome = yield
+    report = outcome.get_result()
+    if report.skipped and item.get_closest_marker("postgres"):
+        from tests.postgres_helpers import REQUIRE_ENV, postgres_required
+
+        if postgres_required():
+            report.outcome = "failed"
+            report.longrepr = f"{REQUIRE_ENV}=1: a Postgres test was skipped ({report.longrepr})"
+
+# v1.6.4 D13: with API authentication on, every governance event must say who did it ("system" for the platform itself).
+# Checked here rather than refused at write time: a refused write would lose the audit event. The listener sees ORM
+# inserts, which is how every writer in app/ creates GovernanceEvent rows.
+BLANK_ACTOR_ALLOWLIST: frozenset[str] = frozenset()
+_blank_actor_events: list[str] = []
+_seeding_legacy_rows: list[bool] = [False]
+
+
+@contextlib.contextmanager
+def legacy_governance_rows():
+    """Seed rows the way older releases wrote them (no actor) without tripping the D13 check. Test data only."""
+    _seeding_legacy_rows[0] = True
+    try:
+        yield
+    finally:
+        _seeding_legacy_rows[0] = False
+
+
+def _authentication_on() -> bool:
+    """API authentication on. With it off an API caller is unknown and the event stays blank on purpose
+    (api_key_provenance reports ``no_actor``); Dashboard writers always name someone (``actor_for``)."""
+    return bool(get_settings().auth_enabled)
+
+
+@sa_event.listens_for(GovernanceEvent, "before_insert")
+def _record_blank_actor(mapper, connection, target):  # noqa: ARG001 - SQLAlchemy listener signature
+    if not (target.user_id or "").strip() and not _seeding_legacy_rows[0] and _authentication_on():
+        _blank_actor_events.append(target.event_type)
+
+
+@pytest.fixture(autouse=True)
+def _governance_actor_check():
+    _blank_actor_events.clear()
+    yield
+    found = sorted(set(_blank_actor_events) - BLANK_ACTOR_ALLOWLIST)
+    _blank_actor_events.clear()
+    if found:
+        pytest.fail(f"governance events written with a blank user_id while authentication is on: {found}")
 
 
 @pytest.fixture(autouse=True)
