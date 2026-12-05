@@ -168,7 +168,7 @@ These checks run around coding agents and commits. Product behaviour does not de
 | `.claude/settings.json` ask rules | Claude Code tool calls | Asks before `git push`, `gh pr merge` and reading or editing `.env` |
 | `scripts/hooks/post_edit_lint.py` | After `Edit` / `Write` on a Python file under `app/`, `tests/` or `scripts/` | Runs `ruff check` on that file and shows errors to the agent (exit 2) |
 | `scripts/hooks/stop_check.py` | When the agent ends a turn with Python changes | Runs `ruff check` on the changed files, `git diff --check` and, when `app/` changed, `lint-imports`; exit 2 keeps the agent working. It passes when `stop_hook_active` is set or after 30 seconds |
-| `scripts/git-hooks/pre-commit` | Every `git commit` in a clone that enabled it | Refuses `docs/plan/`, `docs/handoff.md`, `.env*` (except `.env.example`), private key files (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`), `config/judge_profiles.yaml` and added lines that name a home directory (Windows, Git Bash, macOS or Linux; placeholder names pass), and runs `git diff --cached --check` |
+| `scripts/git-hooks/pre-commit` | Every `git commit` in a clone that enabled it | Refuses `docs/plan/`, `docs/handoff.md`, downloaded third-party datasets (`dataset/` and any `*.parquet` file), `.env*` (except `.env.example`), private key files (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`), `config/judge_profiles.yaml` and added lines that name a home directory (Windows, Git Bash, macOS or Linux; placeholder names pass), and runs `git diff --cached --check` |
 
 Enable the pre-commit check once per clone:
 
@@ -177,6 +177,16 @@ git config core.hooksPath scripts/git-hooks
 ```
 
 When a hook fails, fix the reported problem and repeat the step; do not skip the hook with `--no-verify`. If a forbidden file was staged by mistake, run `git restore --staged <file>`. The full test suite is not part of these hooks: it runs in Stage 2 and CI. The limits of these checks are listed in [`security.md`](security.md), Known Boundaries.
+
+## Release Sizing (`v1.6.5`)
+
+A release is sized by its work, not by a fixed number of phases (decided 2026-12-05; the earlier limit of five phases only pushed work into larger phases).
+
+- **Phase**: one session and one topic, testable on its own, about 1,000–1,800 lines including tests. A phase that is too large splits into a / b.
+- **Release**: one theme that can be reviewed as a whole, about 4–8 phases. Themes that do not depend on each other are not merged to save a release.
+- **One highest-risk change per release**: a change to the permission model, real side effects or data deletion gets its own release and review.
+- **More than 8 phases**: the plan states why the release is not split.
+- **More than 5 phases**: open a draft pull request after P2, push every phase so CI runs, and run `/code-review high` mid-way as well as before the pull request is marked ready. Pushing still needs the user's authorization (`AGENTS.md` §5), given once for the release.
 
 ## CI / CD Verification Gate
 
