@@ -118,6 +118,7 @@ Facts that drifted once are now checked. In pytest: every variable in [`configur
 | `tests/test_v163_key_provenance.py` | `v1.6.3` P2 / P2.1: creator attribution from the three event shapes, `unknown` (`no_actor` / `no_event`), `env_created_api_keys` and `unattributed_api_keys` warn → pass, the Governance column and notices by role and tenant, the `app.jobs.api_keys` CLI (plaintext once, chained event, `list` matching the checks). |
 | `tests/test_v162_release.py` | `v1.6.2` release (series checks since `v1.6.3`): version series, browser E2E coverage of Scenarios 16–20, `v1.6.2` kept in the release history, Alembic head, ID prefixes. |
 | `tests/test_v162_image_hardening.py` / `tests/test_v162_housekeeping.py` / `tests/test_v162_agent_harness.py` | Image build context, Dockerfile, release workflows and the content scan; risk weights against `docs/security.md` and process documents; `AGENTS.md` limits, permission rules, hooks and the pre-commit check. |
+| `tests/test_v166_dev_workflow.py` | Development workflow rules (2026-12-23): `docs/dev_workflow.md` has every part of the AI-orchestrated workflow; `AGENTS.md`, the release sizing rules, the project skills and the plan template point to it and agree on the Git strategy (local phase commits, one push and pull request after the local release gate, merge and release only on command), the resume command, the state file and its statuses; the withdrawn rules (one session per phase, a draft pull request after P2, a push for every phase) appear nowhere; no review or check was dropped; the commit messages the documents name pass `phase_check.py`. |
 | `tests/test_v162_rerun_detector.py` / `tests/test_v162_rerun_replay.py` | `RV-001`–`RV-004` against positive and negative fixtures (`tests/fixtures/v162/`), shadow safety, `platform_verified` conditions, the benchmark what-if, sandbox replay (no dispatch, Kafka or lease), Run and Review Detail panels. |
 | `tests/test_v162_sandbox_models.py` | `v1.6.2` migration against the models, settings defaults, hardening case list, backend registry, image ID rules, isolation enforcement, status report without Docker. |
 | `tests/test_v162_docker_backend.py` | `DockerBackend` with a fake Docker client (every hardening setting, statuses, cleanup, bounded output, artifact checks, orphan sweep), hardening cases against weak containers, every gate reason, fingerprint inputs, Docker SDK import contracts. |
@@ -183,15 +184,17 @@ git config core.hooksPath scripts/git-hooks
 
 When a hook fails, fix the reported problem and repeat the step; do not skip the hook with `--no-verify`. If a forbidden file was staged by mistake, run `git restore --staged <file>`. The full test suite is not part of these hooks: it runs in Stage 2 and CI. The limits of these checks are listed in [`security.md`](security.md), Known Boundaries.
 
-## Release Sizing (`v1.6.5`)
+## Release Sizing (`v1.6.6`)
 
-A release is sized by its work, not by a fixed number of phases (decided 2026-12-05; the earlier limit of five phases only pushed work into larger phases).
+A release is sized by its work, not by a fixed number of phases (decided 2026-12-05; the earlier limit of five phases only pushed work into larger phases). How phases are run, accepted and resumed is in [`dev_workflow.md`](dev_workflow.md) (decided 2026-12-23).
 
-- **Phase**: one session and one topic, testable on its own, about 1,000–1,800 lines including tests. A phase that is too large splits into a / b.
-- **Release**: one theme that can be reviewed as a whole, about 4–8 phases. Themes that do not depend on each other are not merged to save a release.
+- **Phase**: one topic, testable on its own, about 1,000–1,800 lines including tests. A phase that is too large splits into a / b. One main session may run several phases in a row; each phase is still accepted, logged and committed on its own.
+- **Release**: one theme that can be reviewed as a whole. The number of phases follows the work and the plan gives the reason for it. Themes that do not depend on each other are not merged to save a release.
 - **One highest-risk change per release**: a change to the permission model, real side effects or data deletion gets its own release and review.
 - **More than 8 phases**: the plan states why the release is not split.
-- **More than 5 phases**: open a draft pull request after P2, push every phase so CI runs, and run `/code-review high` mid-way as well as before the pull request is marked ready. Pushing still needs the user's authorization (`AGENTS.md` §5), given once for the release.
+- **Phase acceptance**: Stage 1 and the full suite pass before the phase commit. A sub-commit point inside a phase (`P<n>.<k>`) needs Stage 1 on its targeted tests.
+- **More than 5 phases**: run `/code-review high` mid-way on the local branch, together with the fresh-environment suite of the next section, as well as before the pull request is opened.
+- **Push and pull request**: phases are committed locally and not pushed. The branch is pushed and the pull request opened once, after every phase, the required reviews and the local release gate have passed, under the kick-off authorization given for the release (`AGENTS.md` §5). The rule of 2026-12-05 (a draft pull request after P2 and a push for every phase) was withdrawn on 2026-12-23. Checks that exist only in CI are therefore first seen at the end; a plan may ask for one earlier push for that reason, and it is then named in the kick-off authorization.
 
 ## CI / CD Verification Gate
 

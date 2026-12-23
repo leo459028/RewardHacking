@@ -264,6 +264,7 @@ Comprehensive technical documentation is maintained under the [`docs/`](docs/) d
 - [Configuration & Environment Variables](docs/configuration.md)
 - [Deployment & Production Hardening](docs/deployment.md)
 - [Developer Guide & Local Setup](docs/development.md)
+- [AI-Orchestrated Development Workflow](docs/dev_workflow.md)
 - [Testing Guide & Red-Team Corpus](docs/testing_guide.md)
 - [Manual QA & Browser Testing Guide](docs/manual_test.md)
 - [Production Runbooks & Incident Response](docs/runbook.md)

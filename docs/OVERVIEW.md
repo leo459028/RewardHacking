@@ -66,6 +66,7 @@ RewardHacking is a production-grade safety guardrail and governance control plan
 | [Configuration Reference](configuration.md) | Environment variables, `.env` settings, and production recommendations |
 | [Deployment & Hardening](deployment.md) | Docker Compose setup, container configurations, and production readiness |
 | [Developer Guide](development.md) | Local development workflow, code style, and contribution standards |
+| [AI-Orchestrated Development Workflow](dev_workflow.md) | How a release is built: one kick-off authorization, parallel agents, automatic phase acceptance, Git strategy, resuming |
 | [Testing Guide](testing_guide.md) | Pytest test suite, adversarial red-team corpus, and CI verification |
 | [Manual QA & Browser Testing Guide](manual_test.md) | Step-by-step interactive browser walkthroughs and manual QA checklists |
 | [Database Data Model](data_model.md) | SQLAlchemy schemas, audit trail models, and data lifecycles |

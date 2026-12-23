@@ -223,7 +223,7 @@ def test_release_gate_keeps_the_full_browser_output_next_to_the_summary(tmp_path
 # D29 project skills and D33 AGENTS.md slimming
 # ---------------------------------------------------------------------------
 
-SKILLS = ("rh-plan-new-version", "rh-phase-commit", "rh-version-bump", "rh-release-gate", "rh-testing-conventions")
+SKILLS = ("rh-plan-new-version", "rh-run-version", "rh-phase-commit", "rh-version-bump", "rh-release-gate", "rh-testing-conventions")
 
 
 def _frontmatter(text: str) -> dict[str, str]:
