@@ -88,6 +88,30 @@ def chained_decisions(world: World) -> list[str]:  # noqa: F811
     return [entry["run_id"] for entry in entries if entry["entry_type"] == "approval_decision"]
 
 
+# --- a run ID that another tenant's ledger also holds ----------------------------------------------------------------
+
+RELEASES = {
+    "deny": ("awaiting_run", {}, lambda run_id: (f"/v1/approvals/{run_id}/decision", decision("deny"))),
+    "expire": ("awaiting_run", {"expires_at": LONG_AGO}, lambda run_id: ("/v1/approvals/expire-stale", None)),
+    "resolve": ("dlq_attempt", {}, lambda run_id: (f"/v1/worker/dlq/{run_id}/resolve", {"reason": "r"})),
+}
+
+
+@pytest.mark.parametrize("cost_type", ("estimated", "actual"))
+@pytest.mark.parametrize("kind", RELEASES)
+def test_a_release_leaves_the_ledger_of_another_tenant_alone(world: World, kind, cost_type):  # noqa: F811
+    """Run IDs in the ledger come from clients. A foreign row is not released and does not stop the own release."""
+    entity, values, request = RELEASES[kind]
+    run_id = with_lease(world, entity, world.a, **values).run_id
+    foreign = world.create("cost_event", world.b, run_id=run_id, cost_type=cost_type).id
+    path, body = request(run_id)
+    expect(world.call("operator", "POST", path, json=body), 200)
+    status = {row.tenant_id: row.metadata_payload["lease_status"] for row in world.rows(CostEvent, run_id=run_id)}
+    assert status == {world.a.tenant_id: "released", world.b.tenant_id: "active"}
+    assert world.row(CostEvent, cost_id=foreign).metadata_payload == {"lease_id": f"lease_{run_id}", "lease_status": "active"}
+    assert world.row(ExecutionPlan, run_id=run_id).model_route["token_lease"]["status"] == "released"
+
+
 # --- (9) approval decisions -----------------------------------------------------------------------------------------
 
 

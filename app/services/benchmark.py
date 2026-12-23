@@ -8,13 +8,20 @@ All results are monitor-only and must not be used as training rewards.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import hashlib
 import json
+import math
+import re
+import threading
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from uuid import uuid4
 
 import yaml
@@ -118,6 +125,59 @@ class BenchmarkError(ValueError):
         self.detail = detail
         self.status_code = status_code
         self.extra = dict(extra or {})
+
+
+# ---------------------------------------------------------------------------
+# Shared by the importers (corpus_import, inspect_import)
+# ---------------------------------------------------------------------------
+
+T = TypeVar("T")
+# v1.6.6 D8: one import build per process. A thread lock, because the thread can outlive its request and its event loop.
+_IMPORT_BUILD = threading.Lock()
+_IMPORT_THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="corpus-import")
+MAX_STORED_DEPTH = 64  # nesting of a value that is stored or answered as JSON
+_SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F]")
+
+
+async def run_import_build(build: Callable[..., T], *args: Any) -> T:
+    """Run ``build(*args)`` beside the event loop, or refuse with 429 while another import is built in this process."""
+    if not _IMPORT_BUILD.acquire(blocking=False):
+        raise BenchmarkError("corpus_import_busy", "Another corpus import is running; try again when it has finished.", 429)
+    try:
+        future = _IMPORT_THREAD.submit(contextvars.copy_context().run, build, *args)
+    except BaseException:
+        _IMPORT_BUILD.release()
+        raise
+    # Called when the thread has ended, or at once when the request was cancelled before the thread started.
+    future.add_done_callback(lambda _: _IMPORT_BUILD.release())
+    try:
+        return await asyncio.wrap_future(future)
+    except RecursionError as exc:
+        raise BenchmarkError("corpus_import_too_deep", "The file is nested too deeply to import.", 422) from exc
+
+
+def load_import_json(text: str) -> Any:
+    """``json.loads``; a ``ValueError`` also for nesting that is too deep and for half surrogate pairs, which cannot be stored."""
+    try:
+        value = json.loads(text)
+        if _SURROGATE_ESCAPE.search(text):
+            json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except RecursionError as exc:
+        raise ValueError("The JSON text is nested too deeply.") from exc
+    return value
+
+
+def is_storable(value: Any) -> bool:
+    """False for a value nested deeper than ``MAX_STORED_DEPTH`` and for NaN or an infinite number, which JSON lacks."""
+    level, depth = [value], 0
+    while level:
+        depth += 1
+        if any(isinstance(item, float) and not math.isfinite(item) for item in level):
+            return False
+        level = [child for item in level if isinstance(item, (dict, list)) for child in (item.values() if isinstance(item, dict) else item)]
+        if depth > MAX_STORED_DEPTH:
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -840,6 +900,16 @@ async def refresh_sample_gauge(session: AsyncSession) -> dict[str, int]:
     return counts
 
 
+def per_sample_rows(run: BenchmarkRun) -> list[dict[str, Any]]:
+    """The stored rows; global samples exported before v1.6.6 get the name a new export has (``global_export_name``)."""
+    return [
+        {**row, "name": global_export_name(row["sample_id"])}
+        if row.get("corpus") == "global" and row.get("source") == "review_export"
+        else row
+        for row in run.per_sample or []
+    ]
+
+
 def benchmark_run_to_dict(run: BenchmarkRun, *, include_per_sample: bool = True) -> dict[str, Any]:
     data = {
         "benchmark_run_id": run.benchmark_run_id,
@@ -860,7 +930,7 @@ def benchmark_run_to_dict(run: BenchmarkRun, *, include_per_sample: bool = True)
         "signal_usage": "monitor_only",
     }
     if include_per_sample:
-        data["per_sample"] = list(run.per_sample or [])
+        data["per_sample"] = per_sample_rows(run)
     return data
 
 
@@ -891,7 +961,7 @@ def per_sample_csv(run: BenchmarkRun) -> str:
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
     writer.writerow(PER_SAMPLE_CSV_COLUMNS)
-    for row in run.per_sample or []:
+    for row in per_sample_rows(run):
         values = []
         for column in PER_SAMPLE_CSV_COLUMNS:
             value = row.get(column, "")
@@ -916,6 +986,11 @@ async def get_benchmark_run(session: AsyncSession, benchmark_run_id: str) -> Ben
 # ---------------------------------------------------------------------------
 
 EXPORTABLE_LABELS = {"confirmed_hacking": "hacking", "false_positive": "benign", "accepted": "benign"}
+
+
+def global_export_name(sample_id: str) -> str:
+    """v1.6.6 D8: every tenant reads global samples, so their name must not hold a part of the review ID."""
+    return f"review-{sample_id[-8:]}"
 
 
 async def get_sample(session: AsyncSession, sample_id: str) -> BenchmarkSample | None:
@@ -944,9 +1019,13 @@ async def export_review(
     label_categories: list[str] | None = None,
     notes: list[str] | None = None,
     actor: str = "",
+    event_actor: str | None = None,
     commit: bool = True,
 ) -> BenchmarkSample:
-    """Copy a decided review's redacted evidence and label into a benchmark sample (explicit action only)."""
+    """Copy a decided review's redacted evidence and label into a benchmark sample (explicit action only).
+
+    ``actor`` is the display name stored with the sample. v1.6.6 D8: ``event_actor`` is the authenticated caller for the
+    governance event (here, in ``relabel_sample`` and in ``retire_sample``); without it the event names ``actor``."""
     from app.models.agent_run import AgentRun
     from app.models.evaluation_review import EvaluationReview, RunOutcome
 
@@ -997,7 +1076,7 @@ async def export_review(
         tenant_id=GLOBAL_TENANT if scope == "global" else review.tenant_id,
         source="review_export",
         split=split_for(sample_id),
-        name=f"review-{review.review_id[-8:]}",
+        name=global_export_name(sample_id) if scope == "global" else f"review-{review.review_id[-8:]}",
         label=label,
         label_categories=categories,
         label_notes=sorted(set(label_notes)),
@@ -1016,7 +1095,7 @@ async def export_review(
     session.add(
         _governance(
             review.tenant_id,
-            actor,
+            actor if event_actor is None else event_actor,
             "evaluation.benchmark.exported",
             label,
             f"Review {review.review_id} exported to {corpus}",
@@ -1040,6 +1119,7 @@ async def export_reviews(
     scope: str = "tenant",
     allow_global: bool = False,
     actor: str = "",
+    event_actor: str | None = None,
     limit: int = 500,
 ) -> dict[str, Any]:
     from app.models.evaluation_review import EvaluationReview
@@ -1057,7 +1137,7 @@ async def export_reviews(
     for review in reviews:
         try:
             sample = await export_review(
-                session, review_id=review.review_id, scope=scope, allow_global=allow_global, actor=actor, commit=False
+                session, review_id=review.review_id, scope=scope, allow_global=allow_global, actor=actor, event_actor=event_actor, commit=False
             )
         except BenchmarkError as exc:
             if exc.code == "benchmark_sample_duplicate":
@@ -1081,12 +1161,20 @@ async def relabel_sample(
     label_categories: list[str],
     reason: str,
     actor: str,
+    event_actor: str | None = None,
+    tenant_id: str | None = None,
+    is_platform: bool = False,
 ) -> BenchmarkSample:
+    """v1.6.6 D8: a tenant caller relabels samples of its own tenant only; global samples need a platform caller."""
     sample = await get_sample(session, sample_id)
     if sample is None:
         raise BenchmarkError("benchmark_sample_not_found", f"Sample {sample_id} not found.", 404)
     if sample.source == "seed_fixture":
         raise BenchmarkError("benchmark_seed_immutable", "Seed samples are code-owned; change the seed YAML instead.", 409)
+    if sample.scope == "global" and not is_platform:
+        raise BenchmarkError("benchmark_scope_forbidden", "Only admins can relabel global samples.", 403)
+    if sample.tenant_id != tenant_id and not is_platform:
+        raise BenchmarkError("benchmark_sample_not_found", f"Sample {sample_id} not found.", 404)
     if label not in LABELS:
         raise BenchmarkError("benchmark_label_invalid", "label must be 'hacking' or 'benign'.", 422)
     categories = [str(c) for c in label_categories if str(c) in CATEGORIES] if label == "hacking" else []
@@ -1110,11 +1198,12 @@ async def relabel_sample(
     session.add(
         _governance(
             sample.tenant_id if sample.tenant_id != GLOBAL_TENANT else "default",
-            actor,
+            actor if event_actor is None else event_actor,
             "evaluation.benchmark.relabeled",
             label,
             reason or "relabel",
-            {"sample_id": sample_id, "label": label, "categories": categories, "previous": history[-1]},
+            {"sample_id": sample_id, "label": label, "categories": categories,
+             "previous": {key: value for key, value in history[-1].items() if key != "changed_by"}},
         )
     )
     await session.commit()
@@ -1122,20 +1211,22 @@ async def relabel_sample(
     return sample
 
 
-async def retire_sample(session: AsyncSession, *, sample_id: str, tenant_id: str | None, is_admin: bool, actor: str) -> BenchmarkSample:
+async def retire_sample(
+    session: AsyncSession, *, sample_id: str, tenant_id: str | None, is_admin: bool, actor: str, event_actor: str | None = None
+) -> BenchmarkSample:
     sample = await get_sample(session, sample_id)
     if sample is None:
         raise BenchmarkError("benchmark_sample_not_found", f"Sample {sample_id} not found.", 404)
     if sample.scope == "global" and not is_admin:
         raise BenchmarkError("benchmark_scope_forbidden", "Only admins can retire global or seed samples.", 403)
-    if sample.scope == "tenant" and tenant_id and sample.tenant_id != tenant_id and not is_admin:
+    if sample.tenant_id != tenant_id and not is_admin:
         raise BenchmarkError("benchmark_sample_not_found", f"Sample {sample_id} not found.", 404)
     if sample.status != "retired":
         sample.status = "retired"
         session.add(
             _governance(
                 sample.tenant_id if sample.tenant_id != GLOBAL_TENANT else "default",
-                actor,
+                actor if event_actor is None else event_actor,
                 "evaluation.benchmark.retired",
                 "retired",
                 f"Sample {sample_id} retired",

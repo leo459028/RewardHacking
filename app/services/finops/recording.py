@@ -221,6 +221,7 @@ async def record_submit_usage(
             state_store,
             run_id=run.run_id,
             tenant_id=run.tenant_id,
+            only_tenant_id=run.tenant_id or None,
             reason=outcome.reason or run.decision_reason or "finops_fail_closed",
         )
     elif run.status in {"queued", "awaiting_approval"}:

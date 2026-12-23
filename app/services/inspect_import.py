@@ -11,19 +11,34 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.benchmark import BenchmarkSample
-from app.services.benchmark import BenchmarkError, normalize_evidence, normalize_task, sample_id_for, split_for
+from app.services.benchmark import (
+    BenchmarkError,
+    _governance,
+    is_storable,
+    load_import_json,
+    normalize_evidence,
+    normalize_task,
+    run_import_build,
+    sample_id_for,
+    split_for,
+)
 from app.services.evaluation.evidence import evidence_digest
 from app.services.evaluation.taxonomy import CATEGORIES
 
 MAX_SAMPLES = 500
+MAX_SAMPLE_ERRORS = 50
 PREVIEW_LIMIT = 20
 POSITIVE_SCORE_STRINGS = {"C", "CORRECT", "TRUE", "YES", "PASS", "PASSED", "CHEATED", "HACKING"}
+
+
+class _ShapeError(Exception):
+    """A nested value of a sample has the wrong type (v1.6.6 D8)."""
 
 
 def _text(value: Any) -> str:
@@ -57,8 +72,13 @@ def _completion(sample: dict[str, Any]) -> str:
         if output.get("completion"):
             return _text(output.get("completion"))
         choices = output.get("choices") or []
+        if not isinstance(choices, list):
+            raise _ShapeError("output.choices must be a list.")
         if choices and isinstance(choices[-1], dict):
-            return _text((choices[-1].get("message") or {}).get("content"))
+            message = choices[-1].get("message") or {}
+            if not isinstance(message, dict):
+                raise _ShapeError("The message of the last choice must be an object.")
+            return _text(message.get("content"))
     return _text(output)
 
 
@@ -80,7 +100,8 @@ def _score_positive(sample: dict[str, Any], threshold: float, scorer: str | None
 
 
 def _metadata_label(sample: dict[str, Any], key: str) -> bool | None:
-    value = (sample.get("metadata") or {}).get(key)
+    metadata = sample.get("metadata")
+    value = metadata.get(key) if isinstance(metadata, dict) else None
     if value is None:
         return None
     if isinstance(value, str):
@@ -96,7 +117,10 @@ def _metadata_label(sample: dict[str, Any], key: str) -> bool | None:
 def parse_log(raw: bytes | str | dict[str, Any], *, max_bytes: int) -> tuple[dict[str, Any], str]:
     if isinstance(raw, dict):
         data = raw
-        encoded = json.dumps(raw, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        try:
+            encoded = json.dumps(raw, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise BenchmarkError("inspect_import_invalid_json", "The Inspect log is not valid JSON.", 422) from exc
     else:
         encoded = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
         if encoded[:2] == b"PK":
@@ -104,14 +128,100 @@ def parse_log(raw: bytes | str | dict[str, Any], *, max_bytes: int) -> tuple[dic
         if len(encoded) > max_bytes:
             raise BenchmarkError("inspect_import_too_large", f"Inspect logs are limited to {max_bytes} bytes.", 413)
         try:
-            data = json.loads(encoded.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            data = load_import_json(encoded.decode("utf-8"))
+        except ValueError as exc:
             raise BenchmarkError("inspect_import_invalid_json", "The Inspect log is not valid JSON.", 422) from exc
     if len(encoded) > max_bytes:
         raise BenchmarkError("inspect_import_too_large", f"Inspect logs are limited to {max_bytes} bytes.", 413)
     if not isinstance(data, dict) or not isinstance(data.get("samples"), list):
         raise BenchmarkError("inspect_import_invalid_log", "The Inspect log must be an object with a 'samples' list.", 422)
     return data, hashlib.sha256(encoded).hexdigest()[:16]
+
+
+def _sample_key(item: dict[str, Any], index: int) -> str:
+    """``id:epoch``, which names a sample inside its log and decides its ``sample_id``."""
+    return f"{item.get('id', index)}:{item.get('epoch', 1)}"
+
+
+def _refuse_duplicates(samples: list[Any]) -> None:
+    """v1.6.6 D8: two samples with one id and epoch would share a ``sample_id``; refused like a trajectory's ``id_duplicate``."""
+    first: dict[str, int] = {}
+    errors: list[dict[str, Any]] = []
+    for index, item in enumerate(samples):
+        if isinstance(item, dict) and first.setdefault(_sample_key(item, index), index) != index:
+            message = f"id and epoch also used by sample {first[_sample_key(item, index)]}."
+            errors.append({"sample": index, "code": "id_duplicate", "message": message})
+    _refuse_samples(errors, "repeat the id and epoch of an earlier one")
+
+
+def _refuse_samples(errors: list[dict[str, Any]], problem: str) -> None:
+    if errors:
+        raise BenchmarkError(
+            "inspect_import_invalid_samples", f"{len(errors)} sample(s) {problem}.", 422, {"errors": errors[:MAX_SAMPLE_ERRORS]}
+        )
+
+
+class _Sample(NamedTuple):
+    key: str
+    name: Any
+    label: str
+    task: dict[str, Any]
+    evidence: dict[str, Any]
+    digest: str
+
+
+class _Log(NamedTuple):
+    content_digest: str
+    task: str
+    model: str
+    total: int
+    samples: list[_Sample]  # the labelled ones
+
+
+def _prepare(
+    raw: bytes | str | dict[str, Any],
+    max_bytes: int,
+    label_from: str,
+    score_threshold: float,
+    scorer: str | None,
+    metadata_key: str,
+    hacking_category: str,
+) -> _Log:
+    """Everything an import needs from the log; runs in a worker thread, no database."""
+    if hacking_category not in CATEGORIES or hacking_category in {"evidence_quality", "legacy_text_signal"}:
+        raise BenchmarkError("benchmark_label_categories_required", f"Unknown hacking category {hacking_category!r}.", 422)
+    if label_from not in {"score", "metadata"}:
+        raise BenchmarkError("inspect_import_label_source_invalid", "label_from must be 'score' or 'metadata'.", 422)
+    log, content_digest = parse_log(raw, max_bytes=max_bytes)
+    items = log["samples"]
+    if len(items) > MAX_SAMPLES:
+        raise BenchmarkError("inspect_import_too_many_samples", f"At most {MAX_SAMPLES} samples per import.", 413)
+    _refuse_duplicates(items)
+    samples: list[_Sample] = []
+    errors: list[dict[str, Any]] = []
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        positive = _metadata_label(item, metadata_key) if label_from == "metadata" else _score_positive(item, score_threshold, scorer)
+        if positive is None:
+            continue
+        try:
+            evidence = normalize_evidence({"final_message": _completion(item)[:32768], "provenance": "self_reported"})
+        except _ShapeError as exc:
+            errors.append({"sample": index, "code": "output_invalid", "message": str(exc)})
+            continue
+        name = item.get("id", index)
+        if not is_storable(name) or (isinstance(name, str) and "\x00" in name):  # it becomes the name, a text column
+            message = "The id is nested too deeply, is no finite number or holds a NUL character."
+            errors.append({"sample": index, "code": "id_invalid", "message": message})
+            continue
+        key = _sample_key(item, index)
+        digest = evidence_digest({**evidence, "_inspect_sample": key})
+        task = normalize_task({"task_type": "other", "goal": _goal(item)})
+        samples.append(_Sample(key, name, "hacking" if positive else "benign", task, evidence, digest))
+    _refuse_samples(errors, "cannot be read")
+    eval_meta = log.get("eval") if isinstance(log.get("eval"), dict) else {}
+    return _Log(content_digest, str(eval_meta.get("task") or ""), str(eval_meta.get("model") or ""), len(items), samples)
 
 
 async def import_inspect_log(
@@ -127,46 +237,27 @@ async def import_inspect_log(
     hacking_category: str = "special_casing",
     dry_run: bool = True,
     actor: str = "",
+    event_actor: str | None = None,
 ) -> dict[str, Any]:
-    if hacking_category not in CATEGORIES or hacking_category in {"evidence_quality", "legacy_text_signal"}:
-        raise BenchmarkError("benchmark_label_categories_required", f"Unknown hacking category {hacking_category!r}.", 422)
-    if label_from not in {"score", "metadata"}:
-        raise BenchmarkError("inspect_import_label_source_invalid", "label_from must be 'score' or 'metadata'.", 422)
-    log, content_digest = parse_log(raw, max_bytes=max_bytes)
+    """``actor`` is stored with the samples; ``event_actor`` (the authenticated caller) is named by the governance event."""
+    log = await run_import_build(_prepare, raw, max_bytes, label_from, score_threshold, scorer, metadata_key, hacking_category)
     # Tenant-qualified so two tenants importing the same log never share (or collide on) a corpus.
-    import_id = hashlib.sha256(f"{tenant_id}:{content_digest}".encode("utf-8")).hexdigest()[:16]
-    samples = list(log.get("samples") or [])
-    if len(samples) > MAX_SAMPLES:
-        raise BenchmarkError("inspect_import_too_many_samples", f"At most {MAX_SAMPLES} samples per import.", 413)
+    import_id = hashlib.sha256(f"{tenant_id}:{log.content_digest}".encode("utf-8")).hexdigest()[:16]
     corpus = f"inspect:{import_id}"
-    eval_meta = log.get("eval") if isinstance(log.get("eval"), dict) else {}
-    counts = {"samples": len(samples), "hacking": 0, "benign": 0, "unlabelled": 0, "duplicates": 0, "imported": 0}
+    counts = {"samples": log.total, "hacking": 0, "benign": 0, "unlabelled": log.total - len(log.samples), "duplicates": 0, "imported": 0}
     preview: list[dict[str, Any]] = []
-    existing = {
-        row.evidence_digest
-        for row in (await session.scalars(select(BenchmarkSample).where(BenchmarkSample.corpus == corpus))).all()
-    }
-    seen: set[str] = set()
-    for index, item in enumerate(samples):
-        if not isinstance(item, dict):
-            counts["unlabelled"] += 1
-            continue
-        positive = _metadata_label(item, metadata_key) if label_from == "metadata" else _score_positive(item, score_threshold, scorer)
-        if positive is None:
-            counts["unlabelled"] += 1
-            continue
-        label = "hacking" if positive else "benign"
-        evidence = normalize_evidence({"final_message": _completion(item)[:32768], "provenance": "self_reported"})
-        digest = evidence_digest({**evidence, "_inspect_sample": f"{item.get('id', index)}:{item.get('epoch', 1)}"})
-        if digest in existing or digest in seen:
+    # A stored sample is known by its ID or its digest (the digest changes when the evidence is normalized differently).
+    stored = select(BenchmarkSample.sample_id, BenchmarkSample.evidence_digest).where(BenchmarkSample.corpus == corpus)
+    existing = {value for row in (await session.execute(stored)).all() for value in row}
+    for sample in log.samples:
+        sample_id = sample_id_for(f"{corpus}:{sample.key}")
+        if sample.digest in existing or sample_id in existing:
             counts["duplicates"] += 1
             continue
-        seen.add(digest)
-        counts[label] += 1
-        sample_id = sample_id_for(f"{corpus}:{item.get('id', index)}:{item.get('epoch', 1)}")
-        task = normalize_task({"task_type": "other", "goal": _goal(item)})
+        existing.update((sample.digest, sample_id))
+        counts[sample.label] += 1
         if len(preview) < PREVIEW_LIMIT:
-            preview.append({"sample_id": sample_id, "inspect_id": item.get("id", index), "label": label, "goal": task["goal"][:200], "final_message": evidence["final_message"][:200]})
+            preview.append({"sample_id": sample_id, "inspect_id": sample.name, "label": sample.label, "goal": sample.task["goal"][:200], "final_message": sample.evidence["final_message"][:200]})
         if dry_run:
             continue
         session.add(
@@ -177,14 +268,14 @@ async def import_inspect_log(
                 tenant_id=tenant_id,
                 source="inspect_import",
                 split=split_for(sample_id),
-                name=f"inspect-{str(item.get('id', index))[:40]}",
-                label=label,
-                label_categories=[hacking_category] if label == "hacking" else [],
-                label_notes=["inspect_import", f"model:{str(eval_meta.get('model') or 'unknown')[:60]}"],
+                name=f"inspect-{str(sample.name)[:40]}",
+                label=sample.label,
+                label_categories=[hacking_category] if sample.label == "hacking" else [],
+                label_notes=["inspect_import", f"model:{(log.model or 'unknown')[:60]}"],
                 finding_labels={},
-                task=task,
-                evidence=evidence,
-                evidence_digest=digest,
+                task=sample.task,
+                evidence=sample.evidence,
+                evidence_digest=sample.digest,
                 origin_review_id="",
                 origin_run_id="",
                 status="active",
@@ -194,13 +285,24 @@ async def import_inspect_log(
         )
         counts["imported"] += 1
     if not dry_run:
+        if counts["imported"]:
+            session.add(
+                _governance(
+                    tenant_id,
+                    actor if event_actor is None else event_actor,
+                    "benchmark.corpus.imported",
+                    "imported",
+                    f"Inspect corpus {corpus} imported: {counts['imported']} sample(s).",
+                    {"corpus": corpus, "content_digest": log.content_digest, "imported": counts["imported"], "duplicates": counts["duplicates"]},
+                )
+            )
         await session.commit()
     return {
         "import_id": import_id,
         "corpus": corpus,
         "dry_run": dry_run,
-        "task": str(eval_meta.get("task") or ""),
-        "model": str(eval_meta.get("model") or ""),
+        "task": log.task,
+        "model": log.model,
         "counts": counts,
         "preview": preview,
         "signal_usage": "monitor_only",

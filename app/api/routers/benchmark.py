@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_control_plane_planner, get_event_publisher, get_orchestrator, get_state_store
 from app.core.config import get_settings
 from app.infra.postgres import get_session
+from app.models.benchmark import BenchmarkSample
 from app.schemas.agent import AgentConstraints, AgentRequest
 from app.schemas.benchmark import (
     BenchmarkRunRequest,
@@ -59,6 +60,28 @@ def _actor(explicit: str, auth_context: AuthContext) -> str:
     return explicit or (auth_context.key_id if auth_context.enabled else "") or "dashboard"
 
 
+def _sample_view(sample: BenchmarkSample, auth_context: AuthContext, *, include_evidence: bool = True) -> dict[str, Any]:
+    """v1.6.6 D8: a tenant reader gets a global sample without the review and run it came from (also not in its
+    name), without its actors and without the CI attestation, whose signed statement names the run."""
+    data = bench.sample_to_dict(sample, include_evidence=include_evidence)
+    if sample.scope != "global" or is_platform(auth_context):
+        return data
+    if include_evidence:
+        data["evidence"] = {**data["evidence"], "attestation": {}}
+    return {
+        **data,
+        "name": bench.global_export_name(sample.sample_id) if sample.source == "review_export" else data["name"],
+        "origin_review_id": "",
+        "origin_run_id": "",
+        "created_by": _platform_actor(data["created_by"]),
+        "label_history": [{**entry, "changed_by": _platform_actor(entry.get("changed_by"))} for entry in data["label_history"]],
+    }
+
+
+def _platform_actor(actor: str | None) -> str:
+    return "platform" if actor else ""
+
+
 # ---------------------------------------------------------------------------
 # Samples
 # ---------------------------------------------------------------------------
@@ -89,7 +112,7 @@ async def get_benchmark_samples(
     return {
         "tenant_id": tenant,
         "count": len(rows),
-        "samples": [bench.sample_to_dict(row, include_evidence=include_evidence) for row in rows],
+        "samples": [_sample_view(row, auth_context, include_evidence=include_evidence) for row in rows],
         "signal_usage": "monitor_only",
     }
 
@@ -111,7 +134,7 @@ async def get_benchmark_sample(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, *READ_ROLES)
-    return bench.sample_to_dict(await _visible_sample(session, sample_id, auth_context))
+    return _sample_view(await _visible_sample(session, sample_id, auth_context), auth_context)
 
 
 @router.post("/reviews/{review_id}/export-benchmark", status_code=201)
@@ -137,10 +160,11 @@ async def post_review_export(
             label_categories=payload.label_categories or None,
             notes=payload.notes,
             actor=_actor(payload.exported_by, auth_context),
+            event_actor=_event_actor(auth_context),
         )
     except bench.BenchmarkError as exc:
         raise _http(exc) from exc
-    return bench.sample_to_dict(sample)
+    return _sample_view(sample, auth_context)
 
 
 @router.post("/benchmark/samples/export-reviews")
@@ -162,6 +186,7 @@ async def post_bulk_review_export(
             scope=payload.scope,
             allow_global=is_platform(auth_context),
             actor=_actor(payload.exported_by, auth_context),
+            event_actor=_event_actor(auth_context),
             limit=payload.limit,
         )
     except bench.BenchmarkError as exc:
@@ -175,7 +200,7 @@ async def post_sample_relabel(
     auth_context: AuthContext = Depends(get_auth_context),
     session: AsyncSession = Depends(get_session),
 ):
-    require_role(auth_context, "admin")
+    require_role(auth_context, *WRITE_ROLES)
     await _visible_sample(session, sample_id, auth_context)
     try:
         sample = await bench.relabel_sample(
@@ -185,10 +210,13 @@ async def post_sample_relabel(
             label_categories=payload.label_categories,
             reason=payload.reason,
             actor=_actor(payload.relabeled_by, auth_context),
+            event_actor=_event_actor(auth_context),
+            tenant_id=_query_tenant(None, auth_context),
+            is_platform=is_platform(auth_context),
         )
     except bench.BenchmarkError as exc:
         raise _http(exc) from exc
-    return bench.sample_to_dict(sample)
+    return _sample_view(sample, auth_context)
 
 
 @router.post("/benchmark/samples/{sample_id}/retire")
@@ -207,10 +235,11 @@ async def post_sample_retire(
             tenant_id=_query_tenant(None, auth_context),
             is_admin=is_platform(auth_context),
             actor=_actor(payload.retired_by, auth_context),
+            event_actor=_event_actor(auth_context),
         )
     except bench.BenchmarkError as exc:
         raise _http(exc) from exc
-    return bench.sample_to_dict(sample, include_evidence=False)
+    return _sample_view(sample, auth_context, include_evidence=False)
 
 
 @router.post("/benchmark/imports/inspect")
@@ -220,7 +249,7 @@ async def post_inspect_import(
     session: AsyncSession = Depends(get_session),
 ):
     """Optional: import an Inspect JSON eval log as tenant-scoped samples (dry run by default)."""
-    require_role(auth_context, "admin")
+    require_role(auth_context, *WRITE_ROLES)
     if (payload.log is None) == (payload.log_text is None):
         raise HTTPException(status_code=422, detail={"code": "inspect_import_invalid_log", "message": "Provide exactly one of 'log' or 'log_text'."})
     tenant = _query_tenant(payload.tenant_id, auth_context) or "default"
@@ -237,6 +266,7 @@ async def post_inspect_import(
             hacking_category=payload.hacking_category,
             dry_run=payload.dry_run,
             actor=_actor(payload.imported_by, auth_context),
+            event_actor=_event_actor(auth_context),
         )
     except bench.BenchmarkError as exc:
         raise _http(exc) from exc
@@ -249,7 +279,7 @@ async def post_trajectory_import(
     session: AsyncSession = Depends(get_session),
 ):
     """v1.6.5 D12: import an ``rh-trajectory/1`` JSONL corpus as tenant samples (dry run by default)."""
-    require_role(auth_context, "admin")
+    require_role(auth_context, *WRITE_ROLES)
     tenant = _query_tenant(payload.tenant_id, auth_context) or "default"
     try:
         return await corpus_import.import_trajectories(
@@ -284,7 +314,7 @@ async def post_trajectory_corpus_retire(
     session: AsyncSession = Depends(get_session),
 ):
     """Soft delete every active sample of an imported corpus in the caller's tenant."""
-    require_role(auth_context, "admin")
+    require_role(auth_context, *WRITE_ROLES)
     tenant = _query_tenant(payload.tenant_id, auth_context) or "default"
     try:
         return await corpus_import.retire_corpus(session, corpus=payload.corpus, tenant_id=tenant, actor=_event_actor(auth_context))
@@ -388,7 +418,7 @@ async def get_benchmark_run_export(
         "benchmark_run_id": run.benchmark_run_id,
         "evaluator_version": run.evaluator_version,
         "corpus_digest": run.corpus_digest,
-        "per_sample": list(run.per_sample or []),
+        "per_sample": bench.per_sample_rows(run),
         "signal_usage": "monitor_only",
     }
 

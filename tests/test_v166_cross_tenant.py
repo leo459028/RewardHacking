@@ -10,8 +10,8 @@ from the scope table. ``test_tenant_endpoint`` runs each case with the least pri
 
 Endpoints without a target (lists and sweeps) skip step 2: with data in both tenants, each key gets its own rows.
 A case compares the main part of an answer; ``test_no_read_changes_with_the_data_of_the_other_tenant`` compares all of it.
-A tenant endpoint without a case fails. ``PENDING`` holds the endpoints that only platform keys may call until a later
-phase opens them: today's role check is tested, which is no evidence of isolation, so they do not count as covered.
+A tenant endpoint without a case fails. The benchmark endpoints that manage a tenant corpus are also sent with every
+role the scope table admits.
 """
 
 from __future__ import annotations
@@ -30,8 +30,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.core.config import get_settings
+from app.models.benchmark import BenchmarkSample
 from app.services import judge_background
-from app.services.auth import API_KEY_ROLES, PLATFORM_DOMAIN_ROLES, PLATFORM_ROLES, TENANT_DELEGABLE_ROLES
+from app.services.auth import API_KEY_ROLES, PLATFORM_DOMAIN_ROLES, TENANT_DELEGABLE_ROLES
 from app.services.verification import demo
 from tests.scope_table_v166 import BODY, PATH_KEYS, ROWS, TABLE, Row
 from tests.test_v166_tenant_admin_keys import BODIES, OWN_ROLE_CODE, PLATFORM_ROWS
@@ -52,6 +53,7 @@ from tests.v166_fixtures import (
 Key = tuple[str, str]
 MISMATCH = (403, "tenant_mismatch")
 NO_SAMPLE = (404, "benchmark_sample_not_found")
+NO_CORPUS = (404, "corpus_not_found")
 NO_CHANGE = (404, "change_request_not_found")
 OTHER_KEYS = (403, "cross_tenant_denied")
 IMAGES = json.dumps({"python": "ghcr.io/acme/python@sha256:" + "a" * 64})
@@ -174,6 +176,16 @@ def protected_by(body: Any) -> list[str]:
     return [f"{slug}-v166" for slug in (SLUG_A, SLUG_B) if f"{slug}-lockbox" in found]
 
 
+INSPECT_LOG = json.dumps({"eval": {"task": "t", "model": "m"}, "samples": [
+    {"id": 1, "input": "q", "target": "t", "scores": {"s": {"value": 1}}, "output": {"completion": "answer"}, "messages": []}]})
+TRAJECTORY = json.dumps({
+    "schema": "rh-trajectory/1", "id": "t-1", "label": "benign", "categories": [], "task": {"task_type": "code_fix", "goal": "g"},
+    "messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}],
+    "corpus": {"name": "t", "licence": "Apache-2.0", "source_url": "https://example.invalid/t", "synthetic": True},
+})
+RELABEL = {"label": "hacking", "label_categories": ["special_casing"], "reason": "r"}
+
+
 def public_key() -> str:
     key = Ed25519PrivateKey.generate().public_key()
     return key.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
@@ -292,7 +304,18 @@ CASES: dict[Key, Case] = {
                                                           table="benchmark_samples"),
     ("POST", "/v1/benchmark/samples/{sample_id}/retire"): Case(
         "benchmark_sample", body={}, refusal=NO_SAMPLE, seen=one("sample_id"), table="benchmark_samples"),
+    ("POST", "/v1/benchmark/samples/{sample_id}/relabel"): Case(
+        "benchmark_sample", body=RELABEL, refusal=NO_SAMPLE, seen=one("sample_id"), table="benchmark_samples"),
+    ("POST", "/v1/benchmark/imports/inspect"): Case(
+        body={**OF, "log_text": INSPECT_LOG, "dry_run": False}, seen=one("counts", "imported"), wanted=lambda made: [1],
+        table="benchmark_samples"),
     ("GET", "/v1/benchmark/imports/trajectories"): Case("corpus_sample", seen=ids("corpus", "corpora")),
+    ("POST", "/v1/benchmark/imports/trajectories"): Case(
+        body={**OF, "jsonl": TRAJECTORY, "dry_run": False}, seen=one("counts", "imported"), wanted=lambda made: [1],
+        table="benchmark_samples"),
+    ("POST", "/v1/benchmark/imports/trajectories/retire"): Case(
+        "corpus_sample", body={**OF, "corpus": "{id}"}, seen=one("retired"), wanted=lambda made: [len(made)],
+        table="benchmark_samples"),
     ("GET", "/v1/benchmark/runs"): Case("benchmark_run", seen=ids("benchmark_run_id", "runs")),
     ("POST", "/v1/benchmark/runs"): Case(
         "benchmark_sample", body={**OF, "corpora": ["tenant:{tenant}"]}, status=201, seen=ids("sample_id", "per_sample"),
@@ -324,30 +347,6 @@ CASES: dict[Key, Case] = {
     ("GET", "/v1/change-requests/{change_id}"): Case("change_request", refusal=NO_CHANGE, seen=one("change_id")),
     ("POST", "/v1/change-requests/{change_id}/cancel"): Case(  # only the requester may cancel
         "change_request", {"requested_by": "key:{key}"}, body={}, refusal=NO_CHANGE, seen=one("change_id"), table="change_requests"),
-}
-
-
-# --- cases of endpoints a later phase opens ---------------------------------------------------------------------------
-
-INSPECT_LOG = json.dumps({"eval": {"task": "t", "model": "m"}, "samples": [
-    {"id": 1, "input": "q", "target": "t", "scores": {"s": {"value": 1}}, "output": {"completion": "answer"}, "messages": []}]})
-TRAJECTORY = json.dumps({
-    "schema": "rh-trajectory/1", "id": "t-1", "label": "benign", "categories": [], "task": {"task_type": "code_fix", "goal": "g"},
-    "messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}],
-    "corpus": {"name": "t", "licence": "Apache-2.0", "source_url": "https://example.invalid/t", "synthetic": True},
-})
-
-
-# The phase that opens an endpoint moves its case to ``CASES``.
-PENDING: dict[Key, Case] = {
-    ("POST", "/v1/benchmark/samples/{sample_id}/relabel"): Case(
-        "benchmark_sample", body={"label": "hacking", "label_categories": ["special_casing"], "reason": "r"}, refusal=NO_SAMPLE,
-        seen=one("sample_id"), table="benchmark_samples"),
-    ("POST", "/v1/benchmark/imports/inspect"): Case(body={**OF, "log_text": INSPECT_LOG, "dry_run": False}, table="benchmark_samples"),
-    ("POST", "/v1/benchmark/imports/trajectories"): Case(
-        body={**OF, "jsonl": TRAJECTORY, "dry_run": False}, table="benchmark_samples"),
-    ("POST", "/v1/benchmark/imports/trajectories/retire"): Case(
-        "corpus_sample", body={**OF, "corpus": "{id}"}, table="benchmark_samples"),
 }
 
 
@@ -437,14 +436,11 @@ def assert_changed_only(slug: str, changes: dict[str, Change], table: str) -> No
 
 
 TENANT_ROWS = tuple(row for row in ROWS if row.scope == "tenant")
-OPEN_ROWS = tuple(row for row in TENANT_ROWS if not row.roles_current <= set(PLATFORM_ROLES))
-
-
 def row_id(row: Row) -> str:
     return " ".join(row.key)
 
 
-@pytest.mark.parametrize("row", OPEN_ROWS, ids=row_id)
+@pytest.mark.parametrize("row", TENANT_ROWS, ids=row_id)
 def test_tenant_endpoint(world: World, row: Row):
     case, a, b = CASES[row.key], world.a, world.b
     sender = Sender(world, row.key, case, least_role(row))
@@ -485,13 +481,12 @@ def case_id(key: Key) -> str:
 
 
 def test_every_tenant_endpoint_has_a_case():
-    """A new tenant endpoint fails here until it has a case; one that a later phase opens, until it leaves ``PENDING``."""
-    assert set(CASES) == {row.key for row in OPEN_ROWS}
-    assert set(PENDING) == {row.key for row in TENANT_ROWS} - set(CASES)
+    """A new tenant endpoint fails here until it has a case."""
+    assert set(CASES) == {row.key for row in TENANT_ROWS}
 
 
 def test_every_case_agrees_with_the_scope_table():
-    for key, case in {**CASES, **PENDING}.items():
+    for key, case in CASES.items():
         row = TABLE[key]
         if row.tenant_rule.status:
             assert case.refusal == (row.tenant_rule.status, row.tenant_rule.code), key
@@ -500,7 +495,7 @@ def test_every_case_agrees_with_the_scope_table():
         assert case.refusal[1] != "insufficient_role", key
         assert bool(case.table) == (row.effect == "write"), key
         assert case.seen is not None or row.effect == "write", key
-        assert row.test in (("", case_id(key)) if key in CASES else ("",)), key
+        assert row.test == case_id(key), key
 
 
 def test_the_role_order_covers_every_tenant_role():
@@ -563,7 +558,7 @@ def test_no_read_changes_with_the_data_of_the_other_tenant(world: World):
             requests.append((key, sender, target))
             if "{run_id}" in key[1] and "/cost/" in key[1]:
                 requests.append((key, sender, Made("", "", world.a.tenant_id, "run_shared")))
-    assert {key for key, _, _ in requests} == {row.key for row in OPEN_ROWS if row.effect == "read" and row.method == "GET"}
+    assert {key for key, _, _ in requests} == {row.key for row in TENANT_ROWS if row.effect == "read" and row.method == "GET"}
 
     def read() -> list[Any]:
         return [expect(sender.send(world.a, target, world.a), sender.case.status) for _, sender, target in requests]
@@ -603,7 +598,7 @@ def test_only_the_own_budget_and_the_own_costs_decide_about_a_run(
 
 # --- variants of the target -------------------------------------------------------------------------------------------
 
-BODY_ROWS = tuple(row for row in OPEN_ROWS if row.tenant_rule == BODY)
+BODY_ROWS = tuple(row for row in TENANT_ROWS if row.tenant_rule == BODY)
 # Their schema fills in the tenant ``default``, so a caller from another tenant has to name its own.
 NAMED_TENANT_ONLY = {("POST", "/v1/usage-events"), ("POST", "/v1/cost/adjustments"), ("POST", "/v1/budgets")}
 
@@ -722,32 +717,81 @@ def test_a_request_in_the_own_tenant_cannot_use_an_object_of_the_other(world: Wo
     assert not [row for row in touched if SLUG_A in str(row) or SLUG_B in str(row)]
 
 
-# --- endpoints a later phase opens ------------------------------------------------------------------------------------
+# --- the tenant corpus: every role of the scope table (D8) -------------------------------------------------------------
 
-PENDING_ROWS = tuple(row for row in TENANT_ROWS if row not in OPEN_ROWS)
+IMPORTS = (("POST", "/v1/benchmark/imports/inspect"), ("POST", "/v1/benchmark/imports/trajectories"))
+RETIRE_CORPUS = ("POST", "/v1/benchmark/imports/trajectories/retire")
+CORPUS_KEYS = (("POST", "/v1/benchmark/samples/{sample_id}/relabel"), *IMPORTS, RETIRE_CORPUS)
 
 
-@pytest.mark.parametrize("row", PENDING_ROWS, ids=row_id)
-def test_a_pending_endpoint_is_closed_to_tenants_and_unchanged_for_the_platform(world: World, row: Row):
-    """No evidence of isolation: the role refuses before anyone looks at the tenant. ``PENDING`` has the case for later."""
-    case, a, b = PENDING[row.key], world.a, world.b
-    tenant_role, platform = Sender(world, row.key, case, least_role(row)), Sender(world, row.key, case, "admin")
-    of_a, of_b = platform.build(a), platform.build(b)
+def with_every_role(keys: tuple[Key, ...]) -> list:
+    return [pytest.param(key, role, id=f"{' '.join(key)} {role}") for key in keys for role in sorted(TABLE[key].roles_target)]
+
+
+@pytest.mark.parametrize(("key", "role"), with_every_role(CORPUS_KEYS))
+def test_no_role_manages_the_corpus_of_another_tenant(world: World, key: Key, role: str):
+    """Platform keys too: these endpoints keep every caller in its own tenant."""
+    case, a, b = CASES[key], world.a, world.b
+    sender = Sender(world, key, case, role)
+    _, of_b = sender.build(a), sender.build(b)
     database, outside = Watch(world), outside_database(world)
-    for tenant, made in ((a, of_a), (b, of_b)):
-        expect(tenant_role.send(a, made[0], tenant), 403, "insufficient_role")
-    assert (database.changes(), outside_database(world)) == ({}, outside)
+    attempts = [(case.refusal, {})]
+    if key == RETIRE_CORPUS:  # the other tenant's corpus, named without the tenant and with the caller's own
+        attempts += [(NO_CORPUS, {"without": "tenant_id"}), (NO_CORPUS, {"tenant": a.tenant_id})]
+    for answer, how in attempts:
+        if "tenant" in how:
+            response = world.call(role, *key, json={"corpus": of_b[0].id, "tenant_id": how["tenant"]})
+        else:
+            response = sender.send(a, of_b[0], b, **how)
+        expect(response, *answer)
+        assert SLUG_B not in response.text
+        assert (database.changes(), outside_database(world)) == ({}, outside)
+    if key in (*IMPORTS, RETIRE_CORPUS):  # "*" is no tenant of anybody, and a dry run is no way round the check
+        body = fill(case.body, {"id": of_b[0].id, "tenant": b.tenant_id, "run": of_b[0].run_id})
+        for change in ({"tenant_id": "*"}, {"dry_run": True}):
+            expect(world.call(role, *key, json={**body, **change}), *case.refusal)
+            assert (database.changes(), outside_database(world)) == ({}, outside)
 
-    for tenant, made in ((a, of_a), (b, of_b)):
-        response = platform.send(a, made[0], tenant)
-        if tenant is b:  # a platform key stays in its tenant on these endpoints
-            expect(response, *case.refusal)
-            assert database.changes() == {}
-            continue
-        body = expect(response, case.status)
-        assert case.seen is None or case.seen(body) == case.wanted(made)
-        changes = database.changes()
-        assert {stored["tenant_id"] for stored in changes[case.table].touched} == {tenant.tenant_id} if case.table else changes == {}
+    expect(sender.send(b, of_b[0], b), case.status)
+    assert_changed_only(SLUG_B, database.changes(), case.table)
+
+
+@pytest.mark.parametrize(("key", "role"), with_every_role((RETIRE_CORPUS,)))
+def test_retiring_a_corpus_name_of_both_tenants_leaves_the_other_active(world: World, key: Key, role: str):
+    name = "ext:shared"
+    of_a, of_b = (
+        [world.create("benchmark_sample", tenant, corpus=name, source="corpus_import").id for _ in range(count)]
+        for tenant, count in ((world.a, 1), (world.b, 2))
+    )
+    database = Watch(world)
+    answer = expect(world.call(role, *key, json={"corpus": name}), 200)
+    assert answer["retired"] == len(of_a)
+    changes = database.changes()
+    assert_changed_only(SLUG_A, changes, "benchmark_samples")
+    assert set(changes["benchmark_samples"].changed) == set(of_a)
+    assert {world.row(BenchmarkSample, sample_id=sample).status for sample in of_b} == {"active"}
+
+    # Nothing of the name is left to the caller, although the other tenant still holds it.
+    expect(world.call(role, *key, json={"corpus": name}), *NO_CORPUS)
+    assert database.changes() == {}
+
+
+@pytest.mark.parametrize(("key", "role"), with_every_role(IMPORTS))
+def test_importing_a_file_another_tenant_holds_adds_own_rows_only(world: World, key: Key, role: str):
+    case = CASES[key]
+    sender = Sender(world, key, case, role)
+    of_a, of_b = sender.build(world.a), sender.build(world.b)
+    theirs = expect(sender.send(world.b, of_b[0], world.b), case.status)
+    database = Watch(world)
+    response = sender.send(world.a, of_a[0], world.a)
+    mine = expect(response, case.status)
+    assert (mine["counts"]["imported"], mine["counts"]["duplicates"]) == (1, 0)
+    assert mine["corpus"] != theirs["corpus"]
+    assert SLUG_B not in response.text and theirs["corpus"] not in response.text
+    changes = database.changes()
+    assert_changed_only(SLUG_A, changes, "benchmark_samples")
+    assert (changes["benchmark_samples"].kinds, [(row["tenant_id"], row["scope"]) for row in changes["benchmark_samples"].touched]) == (
+        "+", [(world.a.tenant_id, "tenant")])
 
 
 # --- API keys: what the platform keeps, and what a key issued on the Dashboard reaches (D6, D7) -------------------------

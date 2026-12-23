@@ -813,6 +813,7 @@ async def apply_approval_decision(
             None,
             run_id=run.run_id,
             tenant_id=run.tenant_id,
+            only_tenant_id=run.tenant_id or None,
             reason=run.decision_reason,
         )
     elif decision.decision == "approve_once":
@@ -897,6 +898,7 @@ async def expire_stale_approvals(session: AsyncSession, *, tenant_id: str | None
                 None,
                 run_id=run.run_id,
                 tenant_id=run.tenant_id,
+                only_tenant_id=run.tenant_id or None,
                 reason=reason,
             )
             summary = dict(run.evaluation_summary or {})
@@ -978,23 +980,21 @@ async def resolve_dlq_run(
         attempt.status = "dlq_resolved"
         base_reason = (attempt.failure_reason or "").strip()
         attempt.failure_reason = f"{base_reason} | resolved: {reason}".strip(" |")
-    actual_cost_count = (
-        await session.scalar(
-            select(func.count())
-            .select_from(CostEvent)
-            .where(CostEvent.run_id == run_id, CostEvent.cost_type == "actual")
-        )
-        or 0
-    )
-    if actual_cost_count == 0:
+    # v1.6.6: run IDs in the ledger come from clients, so only rows of the run's tenant count and are released.
+    run = await get_run(session, run_id)
+    only_tenant_id = (run.tenant_id or None) if run is not None else None
+    actual_costs = select(func.count()).select_from(CostEvent).where(CostEvent.run_id == run_id, CostEvent.cost_type == "actual")
+    if only_tenant_id is not None:
+        actual_costs = actual_costs.where(CostEvent.tenant_id == only_tenant_id)
+    if not await session.scalar(actual_costs):
         from app.services.finops import release_run_budget_lease
 
-        run = await get_run(session, run_id)
         await release_run_budget_lease(
             session,
             None,
             run_id=run_id,
             tenant_id=run.tenant_id if run is not None else None,
+            only_tenant_id=only_tenant_id,
             reason=f"DLQ resolved without actual execution: {reason}",
         )
     await session.commit()

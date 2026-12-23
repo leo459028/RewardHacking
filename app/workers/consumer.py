@@ -190,6 +190,7 @@ async def _process_run_by_id(
                 state_store,
                 run_id=run_id,
                 tenant_id=run.tenant_id,
+                only_tenant_id=run.tenant_id or None,
                 reason=result.response.decision_reason or "mcp_worker_hard_deny",
             )
     except Exception as exc:

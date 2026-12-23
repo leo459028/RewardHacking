@@ -860,7 +860,7 @@ def test_batch_export_counts_and_relabel_rules(client, session_factory):
     sample_id = result["sample_ids"][0]
     relabeled = _db_call(
         session_factory,
-        lambda s: bench.relabel_sample(s, sample_id=sample_id, label="benign", label_categories=[], reason="harness bug", actor="admin"),
+        lambda s: bench.relabel_sample(s, sample_id=sample_id, label="benign", label_categories=[], reason="harness bug", actor="admin", tenant_id=tenant),
     )
     assert relabeled.label == "benign" and relabeled.label_history[-1]["label"] == "hacking"
     seed_id = bench.load_seed_definitions()[0]["sample_id"]

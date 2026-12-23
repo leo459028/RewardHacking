@@ -170,8 +170,7 @@ _CATALOG = "platform catalog; the table has no tenant column"
 _GLOBAL_PRICES = "installation-wide price catalog"
 _LLM_BRANCH = Branch("run with an LLM judge", "insufficient_role", "handler")
 _KEY_TEST = "tests/test_v166_tenant_admin_keys.py::test_tenant_admin_manages_no_key_of_another_tenant"
-_IMPORT_GAPS = (Gap("P2b", "roles: tenant corpus (D8)"),)
-_SAMPLE_GAPS = (Gap("P2b", "isolation: tenant scope (D5a+)"),)
+_SCOPE = "tests/test_v166_benchmark_scope.py::"
 _MASK_GAPS = (Gap("P4", "isolation: masking (D15)"),)
 _ACTOR_GAPS = (Gap("P4", "isolation: actor projection (D17)"),)
 
@@ -384,26 +383,36 @@ ROWS: tuple[Row, ...] = (
     _platform("POST /v1/evaluations/judge/profiles/{name}/zero-cost-pricing"),
     _platform("POST /v1/evaluations/judge/deactivate"),
     # --- benchmark (reads return the tenant's own samples plus the shared global corpus) ---
-    _tenant("GET /v1/benchmark/samples", RV, "read", QUERY, "partial", gaps=_SAMPLE_GAPS,
-            test=_matrix("GET /v1/benchmark/samples")),
-    _tenant("GET /v1/benchmark/samples/{sample_id}", RV, "read", SAMPLE_404, "partial", gaps=_SAMPLE_GAPS,
-            test=_matrix("GET /v1/benchmark/samples/{sample_id}")),
+    _tenant("GET /v1/benchmark/samples", RV, "read", QUERY, "filter",
+            test=_matrix("GET /v1/benchmark/samples"),
+            closed=(Closed("P2b", _SCOPE + "test_tenant_readers_do_not_see_the_origin_or_the_actor_of_a_global_sample"),)),
+    _tenant("GET /v1/benchmark/samples/{sample_id}", RV, "read", SAMPLE_404, "handler",
+            test=_matrix("GET /v1/benchmark/samples/{sample_id}"),
+            closed=(Closed("P2b", _SCOPE + "test_tenant_readers_do_not_see_the_origin_or_the_actor_of_a_global_sample"),)),
     _tenant("POST /v1/reviews/{review_id}/export-benchmark", TA, "write", RESOURCE, "handler",
             branches=(Branch("export to the global corpus", "benchmark_scope_forbidden", "app.services.benchmark:export_review"),),
             test=_matrix("POST /v1/reviews/{review_id}/export-benchmark")),
     _tenant("POST /v1/benchmark/samples/export-reviews", TA, "write", BODY, "handler",
             branches=(Branch("bulk export to the global corpus", "benchmark_scope_forbidden", "handler"),),
             test=_matrix("POST /v1/benchmark/samples/export-reviews")),
-    _tenant("POST /v1/benchmark/samples/{sample_id}/relabel", P, "write", SAMPLE_404, "partial", target=TA,
-            gaps=(Gap("P2b", "roles+isolation: tenant corpus (D8)"),)),
+    _tenant("POST /v1/benchmark/samples/{sample_id}/relabel", TA, "write", SAMPLE_404, "handler",
+            branches=(Branch("relabel a global sample", "benchmark_scope_forbidden", "app.services.benchmark:relabel_sample"),),
+            test=_matrix("POST /v1/benchmark/samples/{sample_id}/relabel"),
+            closed=(Closed("P2b", _SCOPE + "test_objects_of_another_tenant_look_like_unknown_ones"),)),
     _tenant("POST /v1/benchmark/samples/{sample_id}/retire", TA, "write", SAMPLE_404, "handler",
             branches=(Branch("retire a global sample", "benchmark_scope_forbidden", "app.services.benchmark:retire_sample"),),
             test=_matrix("POST /v1/benchmark/samples/{sample_id}/retire")),
-    _tenant("POST /v1/benchmark/imports/inspect", P, "write", BODY, "handler", target=TA, gaps=_IMPORT_GAPS),
+    _tenant("POST /v1/benchmark/imports/inspect", TA, "write", BODY, "handler",
+            test=_matrix("POST /v1/benchmark/imports/inspect"),
+            closed=(Closed("P2b", _SCOPE + "test_naming_another_tenant_is_refused"),)),
     _tenant("GET /v1/benchmark/imports/trajectories", RV, "read", QUERY, "filter",
             test=_matrix("GET /v1/benchmark/imports/trajectories")),
-    _tenant("POST /v1/benchmark/imports/trajectories", P, "write", BODY, "handler", target=TA, gaps=_IMPORT_GAPS),
-    _tenant("POST /v1/benchmark/imports/trajectories/retire", P, "write", BODY, "handler", target=TA, gaps=_IMPORT_GAPS),
+    _tenant("POST /v1/benchmark/imports/trajectories", TA, "write", BODY, "handler",
+            test=_matrix("POST /v1/benchmark/imports/trajectories"),
+            closed=(Closed("P2b", _SCOPE + "test_naming_another_tenant_is_refused"),)),
+    _tenant("POST /v1/benchmark/imports/trajectories/retire", TA, "write", BODY, "handler",
+            test=_matrix("POST /v1/benchmark/imports/trajectories/retire"),
+            closed=(Closed("P2b", _SCOPE + "test_naming_another_tenant_is_refused"),)),
     _tenant("GET /v1/benchmark/runs", RV, "read", QUERY, "filter",
             test=_matrix("GET /v1/benchmark/runs")),
     _tenant("POST /v1/benchmark/runs", TA, "write", BODY, "handler", branches=(_LLM_BRANCH,),

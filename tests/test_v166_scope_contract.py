@@ -33,6 +33,7 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.main import app
 from app.models.base import Base
+from app.models.benchmark import BenchmarkSample
 from app.models.evaluation_review import EvaluationReview
 from app.services import auth
 from app.services.auth import AuthContext, get_auth_context, require_role
@@ -149,7 +150,7 @@ INITIAL_GAPS_BY_PHASE: dict[str, frozenset[Key]] = {
 OPEN_GAPS_BY_PHASE: dict[str, frozenset[Key]] = {
     "P1b": frozenset(),
     "P2a": frozenset(),
-    "P2b": INITIAL_GAPS_BY_PHASE["P2b"],
+    "P2b": frozenset(),
     "P4": INITIAL_GAPS_BY_PHASE["P4"],
 }
 
@@ -687,8 +688,9 @@ def test_the_platform_only_branches_are_listed_and_exist():
         ("POST", "/v1/reviews/{review_id}/export-benchmark"): "benchmark_scope_forbidden",
         ("POST", "/v1/benchmark/samples/export-reviews"): "benchmark_scope_forbidden",
         ("POST", "/v1/benchmark/samples/{sample_id}/retire"): "benchmark_scope_forbidden",
+        ("POST", "/v1/benchmark/samples/{sample_id}/relabel"): "benchmark_scope_forbidden",
     }
-    assert len(BRANCHES) == 4
+    assert len(BRANCHES) == 5
     for key, branch in BRANCHES.items():
         if branch.where == "handler":
             code = ROUTES[key[:2]].endpoint
@@ -705,6 +707,8 @@ def test_the_platform_only_branches_refuse_a_tenant_admin(keyed_client, session_
     async def seed():
         async with session_factory() as session:
             session.add(EvaluationReview(review_id="review_scope", run_id="run_scope", tenant_id=OWN, status="closed", label="accepted"))
+            session.add(BenchmarkSample(sample_id="bms_scope", corpus="global", scope="global", tenant_id="*", source="review_export",
+                                        label="benign", evidence_digest="scope"))
             await session.commit()
 
     asyncio.run(seed())
@@ -716,6 +720,8 @@ def test_the_platform_only_branches_refuse_a_tenant_admin(keyed_client, session_
         ("POST", "/v1/reviews/{review_id}/export-benchmark"): ("/v1/reviews/review_scope/export-benchmark", {"scope": "global"}),
         ("POST", "/v1/benchmark/samples/export-reviews"): ("/v1/benchmark/samples/export-reviews", {"scope": "global"}),
         ("POST", "/v1/benchmark/samples/{sample_id}/retire"): (f"/v1/benchmark/samples/{shared}/retire", {}),
+        # Not a seed sample: those answer 409 to every caller.
+        ("POST", "/v1/benchmark/samples/{sample_id}/relabel"): ("/v1/benchmark/samples/bms_scope/relabel", {"label": "benign", "reason": "r"}),
     }
     assert set(requests) == {key[:2] for key in BRANCHES}
     for key, branch in BRANCHES.items():

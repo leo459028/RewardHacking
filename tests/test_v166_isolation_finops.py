@@ -5,11 +5,13 @@ What platform callers get is locked in ``tests/test_v166_behavior_lock.py``; the
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import hashlib
 import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +24,8 @@ from app.services.access import permissions, users
 from app.services.finops import create_cost_adjustment, release_run_budget_lease
 from app.services.finops.core import _decimal_json, _money
 from tests.v166_fixtures import SLUG_A, SLUG_B, Tenant, World, world  # noqa: F401
+
+ROOT = Path(__file__).resolve().parents[1]
 
 RELEASERS = ("operator", "finops_admin")
 READERS = ("viewer", "operator", "reviewer", "tenant_admin", "finops_admin", "auditor")
@@ -170,7 +174,7 @@ def test_a_running_own_run_is_still_refused(world: World):  # noqa: F811
 
 @pytest.mark.parametrize("scoped", (False, True), ids=("internal", "scoped"))
 def test_the_service_filters_only_when_it_is_told_to(world: World, scoped):  # noqa: F811
-    """Internal callers pass ``tenant_id``, which names the tenant of the lease and never was a filter."""
+    """``tenant_id`` alone names the tenant of the lease; it is no filter."""
     pair = world.both("cost_event", run_id=PURGED)
     plan_with_lease(world, world.a, PURGED)
 
@@ -187,6 +191,17 @@ def test_the_service_filters_only_when_it_is_told_to(world: World, scoped):  # n
     assert released == ({pair.b.id} if scoped else pair.ids)
     lease = world.row(ExecutionPlan, run_id=PURGED).model_route["token_lease"]
     assert lease["status"] == ("active" if scoped else "released")
+
+
+def test_every_caller_that_knows_the_run_limits_the_release_to_its_tenant():
+    """The Dashboard form is for platform users, who also release leases of runs that no longer exist."""
+    unlimited = []
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "release_run_budget_lease":
+                if "only_tenant_id" not in {keyword.arg for keyword in node.keywords}:
+                    unlimited.append(path.relative_to(ROOT).as_posix())
+    assert unlimited == ["app/ui/routers/finops.py"]
 
 
 def test_the_service_does_not_find_the_run_of_another_tenant(world: World):  # noqa: F811
