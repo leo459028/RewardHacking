@@ -29,6 +29,14 @@ API_KEY_ROLES: tuple[str, ...] = (
 # The Dashboard never issued super_admin keys and still does not.
 DASHBOARD_API_KEY_ROLES: tuple[str, ...] = tuple(role for role in API_KEY_ROLES if role != "super_admin")
 
+# v1.6.6 D1: every API key role is in exactly one of these three classes (contract test). They are written out, never
+# computed from API_KEY_ROLES, so a new role cannot be delegated until someone classifies it.
+PLATFORM_ROLES: tuple[str, ...] = ("admin", "super_admin")
+# Roles a tenant_admin key may give to a key of its own tenant.
+TENANT_DELEGABLE_ROLES: tuple[str, ...] = ("viewer", "operator", "reviewer", "tenant_admin", "end_user")
+# Roles with a platform-wide function that are not platform roles; never delegable.
+PLATFORM_DOMAIN_ROLES: tuple[str, ...] = ("finops_admin", "auditor")
+
 
 @dataclass(frozen=True)
 class AuthContext:
@@ -86,6 +94,43 @@ def require_role(auth_context: AuthContext, *roles: str) -> None:
         return
     if auth_context.role not in roles:
         raise auth_error(403, "insufficient_role", "API key role is not allowed for this operation.")
+
+
+def is_platform_role(role: str) -> bool:
+    """v1.6.6 D1: the one test for a role that acts for the platform rather than for a tenant."""
+    return role in PLATFORM_ROLES
+
+
+def is_platform(ctx: AuthContext) -> bool:
+    """v1.6.6 D2: a platform caller. Authentication off counts as one (local admin, dev only)."""
+    return not ctx.enabled or is_platform_role(ctx.role)
+
+
+def service_role(ctx: AuthContext) -> str:
+    """v1.6.6 D2: the role the service layer checks: ``admin`` for every platform caller, else the key's own role."""
+    return "admin" if is_platform(ctx) else ctx.role
+
+
+def require_tenant_scope(
+    ctx: AuthContext, target_tenant_id: str | None, *, platform_may_cross: bool, code: str
+) -> str | None:
+    """v1.6.6 D2: the tenant a request may act on; the only place that decides about crossing tenants.
+
+    Authentication off, or a platform caller where ``platform_may_cross``: the target unchanged. ``None`` stays
+    ``None`` (every tenant); filling in a default tenant is the caller's decision. Everyone else: their own tenant,
+    and a different target answers ``403 <code>``. Both keywords are required so each call site states its intent.
+    """
+    if not ctx.enabled or (platform_may_cross and is_platform(ctx)):
+        return target_tenant_id
+    own_tenant = ctx.tenant_id or "default"
+    if target_tenant_id and target_tenant_id != own_tenant:
+        message = (
+            "Query tenant_id does not match API key tenant."
+            if code == "tenant_mismatch"
+            else "The target belongs to a different tenant than the API key."
+        )
+        raise auth_error(403, code, message)
+    return own_tenant
 
 
 async def get_auth_context(
