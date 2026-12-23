@@ -3,12 +3,13 @@ from __future__ import annotations
 import hashlib
 import secrets
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, Header, HTTPException
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.infra.postgres import get_session
 from app.models.tenant import Tenant, TenantApiKey
 
@@ -133,6 +134,84 @@ def require_tenant_scope(
     return own_tenant
 
 
+# --- v1.6.6 D10: "the key itself is valid" and the expiry rules -----------------------------------------------------
+# The one definition: active, not revoked, not expired. ``api_key_problem`` tests a loaded key,
+# ``valid_api_key_condition`` is the same rule in SQL (a contract test refuses a third copy under app/). The status of
+# the key's tenant is not part of it; authentication checks that separately.
+INVALID_API_KEY = "invalid_api_key"
+API_KEY_EXPIRED = "api_key_expired"
+
+
+def _as_utc(value: datetime) -> datetime:
+    """SQLite returns timestamps without a time zone; they are UTC."""
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def api_key_problem(key: TenantApiKey, *, now: datetime | None = None) -> str | None:
+    """Why ``key`` cannot be used: ``invalid_api_key`` (revoked or not active) before ``api_key_expired``, or None."""
+    if key.revoked or key.status != "active":
+        return INVALID_API_KEY
+    if key.expires_at is not None and _as_utc(key.expires_at) <= _as_utc(now or datetime.now(timezone.utc)):
+        return API_KEY_EXPIRED
+    return None
+
+
+def is_key_valid(key: TenantApiKey, *, now: datetime | None = None) -> bool:
+    return api_key_problem(key, now=now) is None
+
+
+def valid_api_key_condition(*, now: datetime | None = None) -> ColumnElement[bool]:
+    """``is_key_valid`` as a ``WHERE`` condition on ``TenantApiKey``."""
+    return and_(
+        TenantApiKey.status == "active",
+        TenantApiKey.revoked.is_(False),
+        or_(TenantApiKey.expires_at.is_(None), TenantApiKey.expires_at > _as_utc(now or datetime.now(timezone.utc))),
+    )
+
+
+class ApiKeyExpiryError(ValueError):
+    """A requested key lifetime that the rules refuse; ``code`` is the API error code."""
+
+    status = 422
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def resolve_api_key_expiry(
+    role: str,
+    expires_in_days: int | None,
+    *,
+    settings: Settings,
+    issuer_expires_at: datetime | None = None,
+    now: datetime | None = None,
+) -> datetime | None:
+    """When a new key expires (UTC; None = never). Every way to issue a key uses this function.
+
+    A platform role always gets an expiry: ``expires_in_days`` or the default, at most the platform maximum and never
+    after the issuing key's own expiry. A requested lifetime beyond that is refused; the default is shortened to it.
+    Other roles expire only on request, up to ``API_KEY_MAX_TTL_DAYS``, whatever the issuer's expiry is.
+    """
+    if expires_in_days is not None and (type(expires_in_days) is not int or expires_in_days < 1):
+        raise ApiKeyExpiryError("invalid_expires_in_days", "expires_in_days must be a whole number of days, at least 1.")
+    platform = is_platform_role(role)
+    if expires_in_days is None and not platform:
+        return None
+    limit = settings.platform_api_key_max_ttl_days if platform else settings.api_key_max_ttl_days
+    days = settings.platform_api_key_default_ttl_days if expires_in_days is None else expires_in_days
+    if days > limit:
+        raise ApiKeyExpiryError("expires_too_far", f"A key with this role may be valid for at most {limit} days.")
+    issued_at = _as_utc(now or datetime.now(timezone.utc))
+    expires_at = issued_at + timedelta(days=days)
+    if platform and issuer_expires_at is not None and expires_at > _as_utc(issuer_expires_at):
+        expires_at = _as_utc(issuer_expires_at)
+        if expires_in_days is not None or expires_at <= issued_at:
+            raise ApiKeyExpiryError("expires_too_far", "A platform key may not expire later than the key that issues it.")
+    return expires_at
+
+
 async def get_auth_context(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     session: AsyncSession = Depends(get_session),
@@ -160,8 +239,11 @@ async def get_auth_context(
     api_key = await session.scalar(
         select(TenantApiKey).where(TenantApiKey.key_hash == hash_api_key(x_api_key))
     )
-    if api_key is None or api_key.revoked or api_key.status != "active":
-        raise auth_error(401, "invalid_api_key", "X-API-Key is invalid.")
+    problem = INVALID_API_KEY if api_key is None else api_key_problem(api_key)
+    if problem == API_KEY_EXPIRED:  # v1.6.6 D10: only the holder of the key sees the difference
+        raise auth_error(401, API_KEY_EXPIRED, "X-API-Key has expired.")
+    if problem is not None:
+        raise auth_error(401, INVALID_API_KEY, "X-API-Key is invalid.")
 
     tenant = await session.scalar(select(Tenant).where(Tenant.tenant_id == api_key.tenant_id))
     if tenant is None or tenant.status != "active":

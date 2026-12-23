@@ -2,7 +2,7 @@
 
 > **Data Model Version**: `v1.6.4`
 > **ORM**: SQLAlchemy (asyncio)  
-> **Migration Baseline**: Alembic revision `202612050001` (head)
+> **Migration Baseline**: Alembic revision `202612230001` (head)
 
 This specification details the relational data models and audit schemas maintained in PostgreSQL for the **RewardHacking** platform.
 
@@ -195,6 +195,8 @@ Provides multi-tenant governance with hashed credential storage.
 
 - **`tenants`**: Records `tenant_id`, `name`, `status`, `request_limit_per_minute`, `high_risk_limit_per_hour`.
 - **`tenant_api_keys`**: Records `key_id`, `tenant_id`, `key_prefix`, `key_hash` (SHA-256), `role` (`viewer`, `operator`, `admin`, `finops_admin`), and `revoked_at`.
+  - `expires_at` (nullable, `v1.6.6`): end of validity in UTC; from that moment the key is answered `401 api_key_expired`. `NULL` = no expiry, which includes every key issued before `v1.6.6`.
+  - `issued_by_key_id` (nullable, indexed, `v1.6.6`): the `key_id` that issued this key, or a label when no database key did (`cli`, `env`, `dashboard:<usr_id>`, `auth_disabled`). `NULL` = issued before `v1.6.6`. Not a foreign key.
 
 ---
 

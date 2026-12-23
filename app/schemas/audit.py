@@ -165,6 +165,8 @@ class ApiKeyRecord(BaseModel):
     revoked: bool
     created_at: datetime
     revoked_at: datetime | None = None
+    expires_at: datetime | None = None  # v1.6.6 D9
+    issued_by_key_id: str | None = None
 
     model_config = {"from_attributes": True}
 

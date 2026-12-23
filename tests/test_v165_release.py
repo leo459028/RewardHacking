@@ -41,8 +41,12 @@ def test_v165_release_version_anchors():
 def test_no_migration_in_this_release():
     config = Config()
     config.set_main_option("script_location", str(ROOT / "migrations"))
-    assert ScriptDirectory.from_config(config).get_current_head() == HEAD
-    assert f"Current Alembic head: `{HEAD}`" in _read("AGENTS.md")
+    scripts = ScriptDirectory.from_config(config)
+    # Since v1.6.6: the revision right after v1.6.4's is the v1.6.6 one, so v1.6.5 added none.
+    chain = {rev.revision: rev.down_revision for rev in scripts.walk_revisions()}
+    assert [revision for revision, down in chain.items() if down == HEAD] == ["202612230001"]
+    assert [revision for revision in chain if HEAD < revision < "202612230001"] == []
+    assert f"Current Alembic head: `{scripts.get_current_head()}`" in _read("AGENTS.md")
     current = _read("README.md").split("### Release History", 1)[0]
     assert f"No migration (Alembic head `{HEAD}`)" in current
     assert f"No migration (Alembic head `{HEAD}`)" in _read("docs/OVERVIEW.md").split("- **`v1.6.4` (Historical)**", 1)[0]

@@ -26,7 +26,7 @@ Rules for AI agents and engineers on **RewardHacking**, repository-wide unless a
 | Image and delivery | `Dockerfile`, `.dockerignore`, `deploy/`, `scripts/image_content_check.py`, `.github/workflows/` | `docs/deployment.md` |
 | Development guardrails | `.claude/settings.json`, `scripts/hooks/`, `scripts/git-hooks/` | `docs/testing_guide.md` |
 
-Current Alembic head: `202612050001`. New revision IDs follow `docs/migrations.md` § Revision ID Rule (real creation date, never earlier than the current head). Prefer existing columns or JSONB to a new migration.
+Current Alembic head: `202612230001`. New revision IDs follow `docs/migrations.md` § Revision ID Rule (real creation date, never earlier than the current head). Prefer existing columns or JSONB to a new migration.
 
 ## 1. Planning Requirements
 

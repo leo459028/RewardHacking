@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.governance_event import GovernanceEvent
 from app.models.tenant import TenantApiKey
-from app.services.auth import PLATFORM_ROLES
+from app.services.auth import PLATFORM_ROLES, is_key_valid
 
 API_KEY_CREATED = "api_key.created"
 ENV_ACTOR_KEY_ID = "legacy"
@@ -149,7 +149,7 @@ async def creators_for_keys(session: AsyncSession, keys: Sequence[TenantApiKey])
 
 
 def is_active(key: TenantApiKey) -> bool:
-    return key.status == "active" and not key.revoked
+    return is_key_valid(key)  # v1.6.6 D10: an expired key is not active
 
 
 async def list_keys_with_creators(

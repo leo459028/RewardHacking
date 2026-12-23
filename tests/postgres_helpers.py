@@ -13,6 +13,7 @@ missing DSN or any skipped Postgres test into a failure (``tests/conftest.py``),
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import threading
 import uuid
@@ -74,8 +75,8 @@ def scratch_database(prefix: str = "rh_test") -> Iterator[str]:
     """Create an empty database next to the one in ``RH_TEST_POSTGRES_DSN`` and yield its asyncpg DSN."""
     base = postgres_dsn()
     name = f"{prefix}_{uuid.uuid4().hex[:12]}"
-    run_async(lambda: _admin_execute(base, f'CREATE DATABASE "{name}"'))
-    try:
+    try:  # the create too: an interrupt during it must not leave the database behind
+        run_async(lambda: _admin_execute(base, f'CREATE DATABASE "{name}"'))
         yield make_url(base).set(database=name).render_as_string(hide_password=False)
     finally:
         run_async(lambda: _admin_execute(base, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
@@ -99,6 +100,20 @@ def _settings_dsn(dsn: str) -> Iterator[None]:
         get_settings.cache_clear()
 
 
+@contextmanager
+def logging_unchanged() -> Iterator[None]:
+    """Alembic's ``env.py`` configures logging for its own process and disables every existing logger; undo that here,
+    or later tests that read the log find nothing."""
+    known = [logging.getLogger(), *(item for item in logging.Logger.manager.loggerDict.values() if isinstance(item, logging.Logger))]
+    before = [(logger, logger.disabled, logger.level, logger.propagate, logger.handlers[:]) for logger in known]
+    try:
+        yield
+    finally:
+        for logger, disabled, level, propagate, handlers in before:
+            logger.disabled, logger.propagate, logger.handlers[:] = disabled, propagate, handlers
+            logger.setLevel(level)
+
+
 def alembic(dsn: str, command_name: str, *args: Any) -> Any:
     """Run an Alembic command (``upgrade``, ``downgrade``, ``check``, ``current``) against ``dsn``.
 
@@ -110,7 +125,7 @@ def alembic(dsn: str, command_name: str, *args: Any) -> Any:
     config = Config("alembic.ini")
 
     def call() -> Any:
-        with _settings_dsn(dsn):
+        with logging_unchanged(), _settings_dsn(dsn):
             return getattr(command, command_name)(config, *args)
 
     return _in_thread(call)

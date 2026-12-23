@@ -26,6 +26,10 @@ DEFAULT_FINOPS_FX_RATES: dict[str, Decimal] = {
 DEVELOPMENT_APP_ENVS: frozenset[str] = frozenset({"dev", "test"})
 
 
+# v1.6.6 D10: upper bound of the API key lifetime settings (10 years), so that an expiry date can always be computed.
+API_KEY_TTL_DAYS_LIMIT = 3650
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -109,6 +113,10 @@ class Settings(BaseSettings):
     # person: retention.apply, legal_hold.release, judge.activate, evaluation_policy.protected_paths. Empty = off.
     dual_control_actions: str = ""
     dual_control_request_ttl_hours: int = 24
+    # v1.6.6 D10: lifetime of new database API keys, in days. Platform roles (admin, super_admin) always expire.
+    platform_api_key_default_ttl_days: int = 30
+    platform_api_key_max_ttl_days: int = 90
+    api_key_max_ttl_days: int = 365
     # v1.6.0 D21 / D23, v1.6.2 D14-D20: sandbox. "simulated" executes nothing. "docker" is used only by sandbox-runner
     # for conformance and platform re-runs, and only behind the execution gate; agent-run tools stay simulated.
     sandbox_backend: str = "simulated"
@@ -257,6 +265,15 @@ class Settings(BaseSettings):
             raise ValueError("FINOPS_BURN_RATE_MIN_SAMPLES must be >= 1.")
         if self.finops_token_lease_ttl_seconds < self.approval_ttl_seconds:
             raise ValueError("FINOPS_TOKEN_LEASE_TTL_SECONDS must be >= APPROVAL_TTL_SECONDS.")
+        for name in ("platform_api_key_default_ttl_days", "platform_api_key_max_ttl_days", "api_key_max_ttl_days"):
+            if getattr(self, name) > API_KEY_TTL_DAYS_LIMIT:
+                raise ValueError(f"{name.upper()} must be <= {API_KEY_TTL_DAYS_LIMIT}.")
+        if self.platform_api_key_default_ttl_days < 1:
+            raise ValueError("PLATFORM_API_KEY_DEFAULT_TTL_DAYS must be >= 1.")
+        if self.platform_api_key_max_ttl_days < self.platform_api_key_default_ttl_days:
+            raise ValueError("PLATFORM_API_KEY_MAX_TTL_DAYS must be >= PLATFORM_API_KEY_DEFAULT_TTL_DAYS.")
+        if self.api_key_max_ttl_days < 1:
+            raise ValueError("API_KEY_MAX_TTL_DAYS must be >= 1.")
         if self.user_request_limit_per_minute < 1:
             raise ValueError("USER_REQUEST_LIMIT_PER_MINUTE must be >= 1.")
         if self.tool_call_limit_per_minute < 1:

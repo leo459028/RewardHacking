@@ -31,3 +31,7 @@ class TenantApiKey(Base):
     revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     revoked_at = mapped_column(DateTime(timezone=True), nullable=True)
+    # v1.6.6 D9: NULL = no expiry. The issuer is a key_id or a label (cli, env, dashboard:<usr_id>, auth_disabled);
+    # NULL = issued before v1.6.6. Not a foreign key, because of the labels.
+    expires_at = mapped_column(DateTime(timezone=True), nullable=True)
+    issued_by_key_id: Mapped[str | None] = mapped_column(String(128), index=True, nullable=True)

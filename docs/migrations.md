@@ -2,7 +2,7 @@
 
 > **Migration Baseline**: `v1.6.4`
 > **Tool**: Alembic  
-> **Current Head Revision**: `202612050001` (`align_finops_schema_with_models`)
+> **Current Head Revision**: `202612230001` (`api_key_expiry_and_issuer`)
 
 RewardHacking employs Alembic to manage relational schema evolutions across PostgreSQL audit tables. The `v1.5.2` release maintains strict schema compatibility with revision `202606010004`.
 
@@ -31,7 +31,8 @@ migrations/versions/
 ├── 202611120003_add_v161_access_audit_integrity.py (dashboard_users, dashboard_sessions, change_requests, audit_chain_entries, audit_chain_checkpoints)
 ├── 202611180001_add_v162_sandbox_verification.py (sandbox_jobs, sandbox_conformance_runs, verification_suites, sandbox_artifacts, verification_runs)
 ├── 202611180002_add_default_verification_suite.py (tenant_evaluation_policies.default_verification_suite_id)
-└── 202612050001_align_finops_schema_with_models.py (Head: FinOps NUMERIC columns widened to the model types, cost_events.calculation_method VARCHAR(64), ix_budget_violations_resolution_status)
+├── 202612050001_align_finops_schema_with_models.py (FinOps NUMERIC columns widened to the model types, cost_events.calculation_method VARCHAR(64), ix_budget_violations_resolution_status)
+└── 202612230001_api_key_expiry_and_issuer.py (Head: tenant_api_keys.expires_at / issued_by_key_id, ix_tenant_api_keys_issued_by_key_id)
 ```
 
 ### Revision ID Rule (since `v1.6.0`)
@@ -63,7 +64,7 @@ alembic current
 alembic downgrade -1
 ```
 
-**A downgrade can delete data, and upgrading again does not bring it back.** Take a backup first (`pg_dump`). Below `202612050001` the FinOps columns go back to `NUMERIC(18,8)` / `NUMERIC(18,6)` / `VARCHAR(32)`: the downgrade first counts rows that would not fit (integer part of 10 or more digits, 12 for `usage_events.quantity`; more than 8 decimal places, 6 for `usage_events.quantity`; or a `calculation_method` over 32 characters) and stops with `downgrade_refused: <n> row(s) in <table> ...` without changing anything, so no value is rounded. Below `202611180002` the tenants' default verification suite is dropped; below `202611180001` the five sandbox tables are dropped with every verification suite, snapshot, platform re-run, sandbox job and conformance run.
+**A downgrade can delete data, and upgrading again does not bring it back.** Take a backup first (`pg_dump`). Below `202612230001` the expiry and the issuer of every API key are dropped: keys that had an expiry (expired ones included) work without a time limit, and a cascade revocation can no longer tell which keys a key issued. Revoke expired keys before such a downgrade. Going back to an image older than `v1.6.6` **without** a schema downgrade makes expired keys usable again too, because that image does not check the expiry (the same holds for old replicas during a rolling update), so revoke expired keys first. In the other direction, run `alembic upgrade head` before the `v1.6.6` image serves requests: it reads both columns. Below `202612050001` the FinOps columns go back to `NUMERIC(18,8)` / `NUMERIC(18,6)` / `VARCHAR(32)`: the downgrade first counts rows that would not fit (integer part of 10 or more digits, 12 for `usage_events.quantity`; more than 8 decimal places, 6 for `usage_events.quantity`; or a `calculation_method` over 32 characters) and stops with `downgrade_refused: <n> row(s) in <table> ...` without changing anything, so no value is rounded. Below `202611180002` the tenants' default verification suite is dropped; below `202611180001` the five sandbox tables are dropped with every verification suite, snapshot, platform re-run, sandbox job and conformance run.
 
 ### Generating a New Migration
 When altering SQLAlchemy models under `app/models/`:

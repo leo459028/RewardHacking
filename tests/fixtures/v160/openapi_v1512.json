@@ -727,7 +727,7 @@
    "path:tenant_id"
   ],
   "request": "",
-  "response_200": "8145267170522baa"
+  "response_200": "085b8ef1599292f9"
  },
  "GET /v1/tenants/{tenant_id}/attestation-keys": {
   "params": [
@@ -1453,7 +1453,7 @@
    "path:tenant_id"
   ],
   "request": "57838cbceaebf98e",
-  "response_200": "e59a11b7847bf553"
+  "response_200": "d3ab1cded152775e"
  },
  "POST /v1/tenants/{tenant_id}/api-keys/{key_id}/revoke": {
   "params": [
@@ -1462,7 +1462,7 @@
    "path:tenant_id"
   ],
   "request": "",
-  "response_200": "6781a55721c3be06"
+  "response_200": "988a5aad492b3fd9"
  },
  "POST /v1/tenants/{tenant_id}/attestation-keys": {
   "params": [

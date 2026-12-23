@@ -19,7 +19,7 @@ from app.models.operations import OperationsEvidence, ReleaseGateItem, ReleaseGa
 from app.models.tenant import TenantApiKey
 from app.models.worker_attempt import WorkerAttempt
 from app.services import api_key_provenance, audit_chain, retention
-from app.services.auth import configured_env_api_key_count
+from app.services.auth import configured_env_api_key_count, valid_api_key_condition
 from app.services.finops import ensure_default_pricing
 from app.services.sandbox import docker_config
 from app.services.sandbox import gate as sandbox_gate
@@ -898,7 +898,7 @@ async def compute_operations_readiness(
         await session.scalar(
             select(func.count())
             .select_from(TenantApiKey)
-            .where(TenantApiKey.status == "active", TenantApiKey.revoked.is_(False))
+            .where(valid_api_key_condition(now=now))
         )
         or 0
     )

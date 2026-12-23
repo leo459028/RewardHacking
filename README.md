@@ -271,7 +271,7 @@ Comprehensive technical documentation is maintained under the [`docs/`](docs/) d
 - [Observability, Metrics & SLOs](docs/observability.md)
 - [Kafka Topics & Event Contracts](docs/kafka_topics.md)
 - [Redis Keyspace & Rate Limiting](docs/redis_keys.md)
-- [Database Migrations Guide](docs/migrations.md)
+- [Database Migrations Guide](docs/migrations.md) (Alembic head `202612230001`)
 - [Project Roadmap](docs/roadmap.md)
 - [Agent FinOps Core Reference](docs/finops_core.md)
 - [Evidence-Based Evaluation, Benchmark & Detector Rules](docs/evaluation.md)

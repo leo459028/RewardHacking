@@ -421,7 +421,7 @@ def test_postgres_enforces_a_25_billion_jpy_budget(migrated_dsn, monkeypatch):
 @pytest.mark.postgres
 def test_postgres_downgrade_refuses_rows_the_old_types_cannot_hold():
     with pg.scratch_database("rh_v164_downgrade") as dsn:
-        pg.alembic(dsn, "upgrade", "head")
+        pg.alembic(dsn, "upgrade", "202612050001")  # not head: v1.6.6 adds a revision
         async def insert():
             engine, factory = _pg_session(dsn)
             try:
@@ -447,7 +447,7 @@ def test_postgres_downgrade_refuses_rows_the_old_types_cannot_hold():
 def test_postgres_downgrade_refuses_an_amount_it_would_round():
     """Code review finding 7: a value with more decimal places than the old type would be rounded; downgrade refuses."""
     with pg.scratch_database("rh_v164_downgrade_scale") as dsn:
-        pg.alembic(dsn, "upgrade", "head")
+        pg.alembic(dsn, "upgrade", "202612050001")  # not head: v1.6.6 adds a revision
 
         async def insert():
             engine, factory = _pg_session(dsn)

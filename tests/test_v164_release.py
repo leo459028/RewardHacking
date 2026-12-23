@@ -37,8 +37,11 @@ def test_release_version_stays_in_the_v16_series():
 def test_alembic_head_is_the_finops_alignment_and_the_documents_say_so():
     config = Config()
     config.set_main_option("script_location", str(ROOT / "migrations"))
-    assert ScriptDirectory.from_config(config).get_current_head() == HEAD
-    assert f"Current Alembic head: `{HEAD}`" in _read("AGENTS.md")
+    scripts = ScriptDirectory.from_config(config)
+    # Series check since v1.6.6 (which adds the next revision): this one stays in the chain, right after v1.6.2's.
+    chain = {rev.revision: rev.down_revision for rev in scripts.walk_revisions()}
+    assert HEAD in chain and chain[HEAD] == "202611180002"
+    assert f"Current Alembic head: `{scripts.get_current_head()}`" in _read("AGENTS.md")
     assert f"Alembic head `{HEAD}`" in _read("README.md")
     assert f"Alembic head `{HEAD}`" in _read("docs/OVERVIEW.md").split("- **`v1.6.3` (Historical)**", 1)[0]
 

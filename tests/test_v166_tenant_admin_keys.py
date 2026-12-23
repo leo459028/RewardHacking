@@ -25,7 +25,8 @@ NO_KEY_ADMIN = ("viewer", "operator", "reviewer", "end_user", *DOMAIN)
 
 ONE_KEY_AND_ITS_EVENT = {"tenant_api_keys": "+", "governance_events": "+", "audit_chain_entries": "+"}
 REVOKED_AND_ITS_EVENT = {**ONE_KEY_AND_ITS_EVENT, "tenant_api_keys": "~"}
-RECORD_FIELDS = {"key_id", "tenant_id", "name", "key_prefix", "role", "status", "revoked", "created_at", "revoked_at"}
+RECORD_FIELDS = {"key_id", "tenant_id", "name", "key_prefix", "role", "status", "revoked", "created_at", "revoked_at",
+                 "expires_at", "issued_by_key_id"}
 
 
 def _expect(response, status: int, code: str | None = None) -> Any:

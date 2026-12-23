@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.models.tenant import TenantApiKey
-from app.services.auth import configured_env_api_key_count
+from app.services.auth import configured_env_api_key_count, valid_api_key_condition
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ async def _active_db_key_count(session_factory: Callable[[], AsyncSession]) -> i
         count = await session.scalar(
             select(func.count())
             .select_from(TenantApiKey)
-            .where(TenantApiKey.revoked.is_(False), TenantApiKey.status == "active")
+            .where(valid_api_key_condition())
         )
     return int(count or 0)
 
