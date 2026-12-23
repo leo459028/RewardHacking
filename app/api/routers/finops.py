@@ -84,6 +84,7 @@ from app.services.finops import (
     workflow_cost_summary,
 )
 from app.models.finops import PricingChangeLog, PricingImportBatch, PricingSourceDocument
+from app.services.finops.pricing import _price_visible_to
 from app.services.pricing_import import apply_pricing_seed, dry_run_pricing_seed, load_pricing_seed
 from app.api.common import _actor, _query_tenant
 
@@ -120,6 +121,14 @@ def _own_tenant(auth_context: AuthContext) -> str | None:
     return require_tenant_scope(auth_context, None, platform_may_cross=True, code="tenant_mismatch")
 
 
+def _price_reader_tenant(auth_context: AuthContext) -> str | None:
+    """v1.6.6 D5b: the tenant whose own prices a catalog reader sees besides the shared ones; ``None`` sees every row.
+
+    ``finops_admin`` maintains the whole catalog (it may change any row by ID), so it reads the whole catalog too.
+    """
+    return None if auth_context.role in _FINOPS_ADMIN_ROLES else _own_tenant(auth_context)
+
+
 def _pricing_record(item) -> PricingCatalogRecord:
     return PricingCatalogRecord(**pricing_to_dict(item))
 
@@ -153,6 +162,19 @@ def _pricing_import_batch_record(item) -> PricingImportBatchRecord:
         summary=item.summary,
         error_details=item.error_details,
     )
+
+
+def _import_record_for(item, tenant_id: str | None) -> PricingImportBatchRecord:
+    """v1.6.6 D5b: an import may hold prices agreed with one tenant, so tenant readers get its counts without the rows."""
+    record = _pricing_import_batch_record(item)
+    if tenant_id is None:
+        return record
+    known = PricingImportBatchRecord.model_fields
+    summary = {
+        name: value if isinstance(value, int) or (name in known and isinstance(value, str)) else []
+        for name, value in record.summary.items()
+    }
+    return record.model_copy(update={"summary": summary, "error_details": {}})
 
 
 def _pricing_change_record(item) -> PricingChangeLogRecord:
@@ -273,7 +295,9 @@ async def get_pricing_catalog(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "viewer", "operator", "admin")
-    return [_pricing_record(item) for item in await list_pricing_items(session, active_only=active_only)]
+    tenant_id = _price_reader_tenant(auth_context)
+    items = await list_pricing_items(session, active_only=active_only)
+    return [_pricing_record(item) for item in items if _price_visible_to(item, tenant_id)]
 
 
 @router.post("/pricing", response_model=PricingCatalogRecord)
@@ -326,6 +350,7 @@ async def admin_get_pricing_catalog(
     session: AsyncSession = Depends(get_session),
 ):
     _require_finops_reviewer(auth_context)
+    tenant_id = _price_reader_tenant(auth_context)
     return [
         _pricing_record(item)
         for item in await list_pricing_items(
@@ -338,6 +363,7 @@ async def admin_get_pricing_catalog(
             token_type=token_type,
             scope_type=scope_type,
         )
+        if _price_visible_to(item, tenant_id)
     ]
 
 
@@ -386,7 +412,8 @@ async def admin_list_pricing_imports(
 ):
     _require_finops_reviewer(auth_context)
     rows = list((await session.scalars(select(PricingImportBatch).order_by(PricingImportBatch.created_at.desc()))).all())
-    return [_pricing_import_batch_record(item) for item in rows]
+    tenant_id = _price_reader_tenant(auth_context)
+    return [_import_record_for(item, tenant_id) for item in rows]
 
 
 @router.get("/admin/finops/pricing/imports/{import_batch_id}", response_model=PricingImportBatchRecord)
@@ -399,7 +426,7 @@ async def admin_get_pricing_import(
     item = await session.scalar(select(PricingImportBatch).where(PricingImportBatch.import_batch_id == import_batch_id))
     if item is None:
         raise HTTPException(status_code=404, detail="Pricing import batch not found.")
-    return _pricing_import_batch_record(item)
+    return _import_record_for(item, _price_reader_tenant(auth_context))
 
 
 @router.get("/admin/finops/pricing/sources", response_model=list[PricingSourceDocumentRecord])
@@ -419,6 +446,11 @@ async def admin_list_pricing_changes(
 ):
     _require_finops_reviewer(auth_context)
     rows = list((await session.scalars(select(PricingChangeLog).order_by(PricingChangeLog.changed_at.desc()))).all())
+    # v1.6.6 D5b: a change is about its price rows, so it is read by whoever may read both of them.
+    tenant_id = _price_reader_tenant(auth_context)
+    if tenant_id is not None:
+        hidden = {item.pricing_id for item in await list_pricing_items(session) if not _price_visible_to(item, tenant_id)}
+        rows = [item for item in rows if hidden.isdisjoint((item.pricing_id_old, item.pricing_id_new))]
     return [_pricing_change_record(item) for item in rows]
 
 
@@ -430,7 +462,7 @@ async def admin_get_pricing_item(
 ):
     _require_finops_reviewer(auth_context)
     item = await get_pricing_item(session, pricing_id)
-    if item is None:
+    if item is None or not _price_visible_to(item, _price_reader_tenant(auth_context)):
         raise HTTPException(status_code=404, detail="Pricing item not found.")
     return _pricing_record(item)
 

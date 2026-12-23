@@ -81,6 +81,23 @@ def test_execution_plan_for_platform_callers_and_without_authentication(world: W
         assert expect(world.call(None, "GET", plan_path(plan.run_id)), 200)["plan_id"] == plan.id
 
 
+@pytest.mark.parametrize(
+    ("entity", "path"), (("dlq_attempt", "worker-attempts"), ("tool_execution", "tool-executions"), ("incident", "incidents")))
+def test_rows_without_a_run_belong_to_no_tenant(world: World, entity, path):  # noqa: F811
+    """These tables name the run only, so without the run nobody but the platform reads the rows."""
+    run_id = world.new_id("run_", world.a)
+    world.create(entity, world.a, run_id=run_id)
+    assert not world.rows(AgentRun)
+    url = f"/v1/runs/{run_id}/{path}"
+    for tenant in (world.a, world.b):
+        for role in TENANT_READERS:
+            assert expect(world.call(role, "GET", url, tenant=tenant), 200) == []
+    for role in PLATFORM:
+        assert [row["run_id"] for row in expect(world.call(role, "GET", url), 200)] == [run_id]
+    world.configure(AUTH_ENABLED="false")
+    assert len(expect(world.call(None, "GET", url), 200)) == 1
+
+
 # --- item 12: GET /v1/dashboard/summary -------------------------------------------------------------------------------
 
 

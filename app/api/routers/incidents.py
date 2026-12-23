@@ -9,7 +9,7 @@ from app.api.common import _query_tenant, raise_if_purged
 from app.infra.postgres import get_session
 from app.schemas.audit import IncidentRecord
 from app.services.audit_log import get_run, incidents_for_run, list_incidents
-from app.services.auth import AuthContext, get_auth_context, require_role
+from app.services.auth import AuthContext, get_auth_context, is_platform, require_role
 
 router = APIRouter(prefix="/v1", tags=["agent"])
 
@@ -46,4 +46,6 @@ async def get_run_incidents(
         _query_tenant(run.tenant_id, auth_context)
     else:
         await raise_if_purged(session, run_id, auth_context)
+        if not is_platform(auth_context):
+            return []  # v1.6.6: without a run nothing tells which tenant the rows belong to
     return await incidents_for_run(session, run_id)

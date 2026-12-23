@@ -335,6 +335,8 @@ class PricingCatalogUpdateRequest(FinOpsBaseModel):
 
 class PricingCatalogRecord(PricingCatalogCreateRequest):
     pricing_id: str
+    # v1.6.6 D5b: any stored unit is readable; the built-in prices use usage units that create and update do not accept.
+    price_unit: str
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

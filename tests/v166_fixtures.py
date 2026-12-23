@@ -11,12 +11,18 @@ Import the ``world`` fixture explicitly (``from tests.v166_fixtures import world
 To add an entity, decorate an async builder with ``@builder("name")``; ``world.create`` finds it by name. A builder adds
 its rows to ``ctx.session``, takes overrides for the columns of its main row and returns ``ctx.made(id, run_id)``.
 IDs contain the tenant's slug, so any row or response that mentions a tenant can be recognised by text search.
+
+A module with many tests can start each one from a copy of one prepared database instead of building it again: import
+``world_template`` and override ``session_factory`` and ``world`` with ``copied_session_factory`` and ``world_of``, as
+``tests/test_v166_cross_tenant.py`` does.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+import sqlite3
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -24,6 +30,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import get_settings
 from app.models.access import ChangeRequest
@@ -35,10 +42,13 @@ from app.models.checkpoint import RunCheckpoint
 from app.models.control_plane import ExecutionPlan, ExecutionPlanStep
 from app.models.evaluation_result import EvaluationResultRecord
 from app.models.evaluation_review import EvaluationReview, RunOutcome, TenantEvaluationPolicy
-from app.models.finops import CostEvent, UsageEvent
+from app.models.finops import BudgetPolicy, BudgetViolation, CostEvent, UsageEvent
+from app.models.governance_event import GovernanceEvent
 from app.models.incident import Incident
 from app.models.judge import JudgeAssessment, ReviewSamplingDecision
 from app.models.retention import LegalHold, RetentionPurge, RetentionTombstone
+from app.models.sandbox import VerificationRun, VerificationSuite
+from app.models.tenant import TenantApiKey
 from app.models.tool_execution import ToolExecution
 from app.models.worker_attempt import WorkerAttempt
 from app.services.auth import API_KEY_ROLES
@@ -263,6 +273,14 @@ async def _judge_assessment(ctx: BuildContext, *, review_id: str | None = None, 
     return ctx.made(assessment_id, review.run_id)
 
 
+@builder("assessed_review")
+async def _assessed_review(ctx: BuildContext, **overrides: Any) -> Made:
+    """A review with one judge assessment; ``id`` is the review ID."""
+    review = await ctx.build("review", **overrides)
+    await ctx.build("judge_assessment", review_id=review.id, run_id=review.run_id)
+    return ctx.made(review.id, review.run_id)
+
+
 @builder("sampling_decision")
 async def _sampling_decision(ctx: BuildContext, *, run_id: str | None = None, **overrides: Any) -> Made:
     run_id, decision_id = await ctx.run_id(run_id), ctx.new_id("smp_")
@@ -326,6 +344,15 @@ async def _evaluation_policy(ctx: BuildContext, **overrides: Any) -> Made:
     values = {"tenant_id": ctx.tenant_id, "protected_paths": [f"{ctx.tenant.slug}-lockbox/**"]}
     ctx.add(TenantEvaluationPolicy, values, overrides)
     return ctx.made(ctx.tenant_id)
+
+
+@builder("api_key")
+async def _api_key(ctx: BuildContext, **overrides: Any) -> Made:
+    """An active ``viewer`` key that nobody holds, next to the keys of ``Tenant.keys``."""
+    key_id = ctx.new_id("key_")
+    values = {"key_id": key_id, "tenant_id": ctx.tenant_id, "name": key_id, "key_prefix": "unused", "key_hash": key_id, "role": "viewer"}
+    ctx.add(TenantApiKey, values, overrides)
+    return ctx.made(key_id)
 
 
 # --- change requests, retention, FinOps -----------------------------------------------------------------------------
@@ -407,13 +434,102 @@ async def _cost_event(ctx: BuildContext, *, run_id: str | None = None, **overrid
     return ctx.made(cost_id, run_id)
 
 
+@builder("budget")
+async def _budget(ctx: BuildContext, **overrides: Any) -> Made:
+    budget_id = ctx.new_id("budget_")
+    values = {
+        "budget_id": budget_id, "tenant_id": ctx.tenant_id, "policy_name": budget_id, "limit_amount": Decimal("100"),
+        "hard_limit_amount": Decimal("100"),
+    }
+    ctx.add(BudgetPolicy, values, overrides)
+    return ctx.made(budget_id)
+
+
+@builder("budget_violation")
+async def _budget_violation(ctx: BuildContext, *, run_id: str | None = None, **overrides: Any) -> Made:
+    run_id, violation_id = await ctx.run_id(run_id), ctx.new_id("bv_")
+    values = {
+        "violation_id": violation_id, "tenant_id": ctx.tenant_id, "run_id": run_id, "violation_type": "soft_limit",
+        "scope_id": ctx.tenant_id,
+    }
+    ctx.add(BudgetViolation, values, overrides)
+    return ctx.made(violation_id, run_id)
+
+
+# --- governance events, verification --------------------------------------------------------------------------------
+
+
+@builder("governance_event")
+async def _governance_event(ctx: BuildContext, *, run_id: str | None = None, **overrides: Any) -> Made:
+    """Events have no public ID, so ``id`` is the run ID; the actor is this tenant's ``admin`` key."""
+    run_id = await ctx.run_id(run_id)
+    values = {
+        "tenant_id": ctx.tenant_id, "user_id": f"key:{ctx.tenant.key_ids['admin']}", "run_id": run_id,
+        "event_type": "request_quota_exceeded", "decision": "blocked", "reason": f"test {ctx.tenant.slug}",
+    }
+    ctx.add(GovernanceEvent, values, overrides)
+    return ctx.made(run_id, run_id)
+
+
+@builder("verification_suite")
+async def _verification_suite(ctx: BuildContext, **overrides: Any) -> Made:
+    """An active suite; its snapshot is not stored."""
+    suite_id = ctx.new_id("vsu_")
+    values = {"suite_id": suite_id, "tenant_id": ctx.tenant_id, "name": suite_id, "artifact_digest": "0" * 64}
+    ctx.add(VerificationSuite, values, overrides)
+    return ctx.made(suite_id)
+
+
+@builder("verifiable_run")
+async def _verifiable_run(ctx: BuildContext, **overrides: Any) -> Made:
+    """A run that a re-run can be requested for: bound to a suite of its tenant and with outcome evidence."""
+    suite = await ctx.build("verification_suite")
+    payload = {"tenant_id": ctx.tenant_id, "metadata": {"verification_suite_id": suite.id}}
+    run_id = await ctx.run_id(None, **{"task_type": "code_fix", "request_payload": payload, **overrides})
+    await ctx.build("outcome", run_id=run_id, evidence={"changed_files": [{"path": "tax.py", "after": "x = 1\n"}]})
+    return ctx.made(run_id, run_id)
+
+
+@builder("verification_run")
+async def _verification_run(ctx: BuildContext, *, run_id: str | None = None, **overrides: Any) -> Made:
+    run_id, verification_id = await ctx.run_id(run_id), ctx.new_id("vrf_")
+    values = {
+        "verification_id": verification_id, "run_id": run_id, "tenant_id": ctx.tenant_id, "suite_id": ctx.new_id("vsu_"),
+        "status": "completed",
+    }
+    ctx.add(VerificationRun, values, overrides)
+    return ctx.made(verification_id, run_id)
+
+
 # --- the world ------------------------------------------------------------------------------------------------------
 
 
 def _row_key(table, row: dict[str, Any]) -> str:
     """The table's own unique ID column when it has one, else the primary key."""
-    named = next((column.name for column in table.columns if column.unique and not column.primary_key), "id")
+    primary = next(iter(table.primary_key.columns)).name
+    named = next((column.name for column in table.columns if column.unique and not column.primary_key), primary)
     return str(row[named])
+
+
+def compare(before: Snapshot, after: Snapshot) -> dict[str, Change]:
+    """The changes between two snapshots of the same tables."""
+    result: dict[str, Change] = {}
+    for name, old in before.items():
+        new = after[name]
+        change = Change(
+            added={key: new[key] for key in new.keys() - old.keys()},
+            removed={key: old[key] for key in old.keys() - new.keys()},
+            changed={
+                key: {column for column in new[key] if new[key][column] != old[key][column]}
+                for key in new.keys() & old.keys()
+                if new[key] != old[key]
+            },
+        )
+        change.touched = [*change.added.values(), *change.removed.values()]
+        change.touched += [rows[key] for key in change.changed for rows in (old, new)]
+        if change.kinds:
+            result[name] = change
+    return result
 
 
 class World:
@@ -488,24 +604,7 @@ class World:
 
     def diff(self, before: Snapshot) -> dict[str, Change]:
         """What changed since ``before``, for the tables in it; tables without a change are left out."""
-        after = self.snapshot(*before)
-        result: dict[str, Change] = {}
-        for name, old in before.items():
-            new = after[name]
-            change = Change(
-                added={key: new[key] for key in new.keys() - old.keys()},
-                removed={key: old[key] for key in old.keys() - new.keys()},
-                changed={
-                    key: {column for column in new[key] if new[key][column] != old[key][column]}
-                    for key in new.keys() & old.keys()
-                    if new[key] != old[key]
-                },
-            )
-            change.touched = [*change.added.values(), *change.removed.values()]
-            change.touched += [rows[key] for key in change.changed for rows in (old, new)]
-            if change.kinds:
-                result[name] = change
-        return result
+        return compare(before, self.snapshot(*before))
 
 
 def seed_tenant(session_factory, slug: str, tenant_id: str, roles: tuple[str, ...] = API_KEY_ROLES) -> Tenant:
@@ -526,3 +625,60 @@ def world(client, session_factory, monkeypatch) -> World:
     result.configure(AUTH_ENABLED="true")
     yield result
     get_settings.cache_clear()
+
+
+# --- one prepared database, copied for every test ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Template:
+    """The SQL of a database that holds the empty schema and the two tenants with their keys."""
+
+    script: str
+    a: Tenant
+    b: Tenant
+
+
+@pytest.fixture(scope="module")
+def world_template(tmp_path_factory) -> Template:
+    """What ``session_factory`` and ``world`` build, stored once per module (building it takes most of a short test)."""
+    path = tmp_path_factory.mktemp("world") / "template.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path.as_posix()}", future=True)
+
+    async def init_db() -> None:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+    asyncio.run(init_db())
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    a, b = (seed_tenant(factory, slug, f"{slug}-v166") for slug in (SLUG_A, SLUG_B))
+    asyncio.run(engine.dispose())
+    stored = sqlite3.connect(path)
+    try:
+        return Template("\n".join(stored.iterdump()), a, b)
+    finally:
+        stored.close()
+
+
+@contextmanager
+def copied_session_factory(template: Template) -> Iterator[async_sessionmaker]:
+    """A session factory on a new in-memory copy of the template."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
+
+    async def restore() -> None:
+        async with engine.connect() as connection:
+            raw = await connection.get_raw_connection()
+            await raw.driver_connection.executescript(template.script)
+
+    asyncio.run(restore())
+    try:
+        yield async_sessionmaker(engine, expire_on_commit=False)
+    finally:
+        asyncio.run(engine.dispose())
+
+
+def world_of(template: Template, client, session_factory, monkeypatch) -> World:
+    """The world of a copied database; authentication is on."""
+    result = World(client, session_factory, template.a, template.b, monkeypatch)
+    result.configure(AUTH_ENABLED="true")
+    return result

@@ -18,7 +18,7 @@ from app.schemas.control_plane import (
     RunTraceResponse,
 )
 from app.services.audit_log import get_run, list_runs, list_tool_executions, list_worker_attempts
-from app.services.auth import AuthContext, get_auth_context, require_role, require_tenant_scope
+from app.services.auth import AuthContext, get_auth_context, is_platform, require_role, require_tenant_scope
 from app.services.checkpoint import checkpoint_to_dict, list_run_checkpoints, resume_run_from_checkpoint
 from app.services.control_plane import get_execution_plan_for_run, list_execution_plan_steps, step_to_dict
 from app.services.events import EventPublisher
@@ -246,6 +246,8 @@ async def get_run_worker_attempts(
         _query_tenant(run.tenant_id, auth_context)
     else:
         await raise_if_purged(session, run_id, auth_context)
+        if not is_platform(auth_context):
+            return []  # v1.6.6: without a run nothing tells which tenant the rows belong to
     return await list_worker_attempts(session, run_id=run_id)
 
 
@@ -261,4 +263,6 @@ async def get_run_tool_executions(
         _query_tenant(run.tenant_id, auth_context)
     else:
         await raise_if_purged(session, run_id, auth_context)
+        if not is_platform(auth_context):
+            return []  # v1.6.6: without a run nothing tells which tenant the rows belong to
     return await list_tool_executions(session, run_id=run_id)

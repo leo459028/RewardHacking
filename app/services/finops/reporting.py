@@ -34,6 +34,7 @@ from app.services.finops.ledger import (
     list_usage_events,
 )
 from app.services.finops.pricing import (
+    _price_visible_to,
     list_pricing_items,
 )
 from app.services.finops.settlement import (
@@ -56,14 +57,17 @@ async def _compute_savings_for_costs(
     if not costs:
         return Decimal("0"), Decimal("0")
     active_pricing = await list_pricing_items(session, active_only=True)
-    std_input_prices: dict[tuple[str, str], Decimal] = {}
-    for row in active_pricing:
-        if (
-            row.pricing_mode == "standard"
-            and row.token_type == "input"
-            and row.input_threshold_tokens_min is None
-        ):
-            std_input_prices.setdefault((row.provider, row.model_name), _money(row.unit_price))
+    # v1.6.6 D5b: a saving is measured against the prices of the tenant that has the cost, never another tenant's price.
+    std_input_prices: dict[tuple[str, str, str], Decimal] = {}
+    for tenant_id in {item.tenant_id for item in costs}:
+        for row in active_pricing:
+            if (
+                row.pricing_mode == "standard"
+                and row.token_type == "input"
+                and row.input_threshold_tokens_min is None
+                and _price_visible_to(row, tenant_id)
+            ):
+                std_input_prices.setdefault((tenant_id, row.provider, row.model_name), _money(row.unit_price))
 
     cache_savings = Decimal("0")
     batch_savings = Decimal("0")
@@ -74,7 +78,7 @@ async def _compute_savings_for_costs(
         pricing_mode = str(snap.get("pricing_mode") or meta.get("pricing_mode") or "")
 
         if token_type == "cached_input":
-            std_price = std_input_prices.get((item.provider, item.model_name))
+            std_price = std_input_prices.get((item.tenant_id, item.provider, item.model_name))
             actual_unit = _money(item.unit_price)
             if std_price is not None and std_price > actual_unit:
                 cache_savings += _money((std_price - actual_unit) * _decimal(item.quantity))
@@ -86,7 +90,7 @@ async def _compute_savings_for_costs(
             if diff > Decimal("0"):
                 batch_savings += diff
             else:
-                std_price = std_input_prices.get((item.provider, item.model_name))
+                std_price = std_input_prices.get((item.tenant_id, item.provider, item.model_name))
                 actual_unit = _money(item.unit_price)
                 if std_price is not None and std_price > actual_unit:
                     batch_savings += _money((std_price - actual_unit) * _decimal(item.quantity))
