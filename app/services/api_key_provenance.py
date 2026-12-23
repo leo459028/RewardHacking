@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.governance_event import GovernanceEvent
 from app.models.tenant import TenantApiKey
+from app.services.auth import PLATFORM_ROLES
 
 API_KEY_CREATED = "api_key.created"
 ENV_ACTOR_KEY_ID = "legacy"
@@ -191,7 +192,6 @@ async def active_unattributed_keys(
 # --- v1.6.5 D8: platform-scope audit (read-only) -------------------------------------------------------------------
 # ``admin`` and ``super_admin`` keys act on every tenant (Gap 18; the role change is v1.6.6). Nothing here changes a
 # permission or writes a row: the CLI ``audit-scope`` and the Operations check ``platform_api_keys`` only list them.
-PLATFORM_ROLES: tuple[str, ...] = ("admin", "super_admin")
 DEFAULT_TENANT = "default"
 AUDIT_SCOPE_ROWS = 200
 

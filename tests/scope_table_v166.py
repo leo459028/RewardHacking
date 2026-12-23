@@ -1,0 +1,385 @@
+"""v1.6.6 D4: the scope of every ``/v1`` endpoint, one row per ``(METHOD, path)``.
+
+This table is data; ``tests/test_v166_scope_contract.py`` compares it with the registered routes and with the roles the
+handlers really accept. It lives next to the tests because ``app/`` may hold only one list of API key roles.
+
+Columns
+    scope          ``platform``: data or effect crosses tenants, or belongs to the whole installation.
+                   ``tenant``: the data belongs to one tenant. ``global_read``: a catalog, a setting or an aggregate
+                   that belongs to no tenant.
+    roles_current  roles the code accepts today. ``ANONYMOUS`` = the endpoint needs no key at all.
+    roles_target   roles it must accept when the release is done; the rules are judged on this column.
+    effect         ``read`` / ``write``, as the caller sees it. A few reads also do idempotent upkeep that the caller
+                   neither controls nor sees (built-in seed rows, gauges, expiry of stale change requests).
+    tenant_rule    tenant rows: where the target tenant comes from and the exact answer for another tenant's target.
+    check          where that rule is enforced (``ISOLATION_CHECKS``), or the state of a row whose gap a later phase of this
+                   release closes (``OPEN_CHECKS``). No other value is accepted.
+    branches       platform-only branches inside a tenant endpoint.
+    gaps           one ``Gap(phase, "<kind>: <topic> (<plan item>)")`` per phase that still has to change the endpoint;
+                   empty = current and target agree. Kinds: ``roles`` (the two role columns differ), ``isolation``,
+                   ``roles+isolation``. The text names the kind, a topic and the plan item, nothing else. Actor gaps list
+                   the endpoints this release projects, not every response with an actor field.
+    closed         one ``Closed(phase, test ID)`` per gap the row had at the start and has no longer: the evidence of that
+                   phase. Two phases never share a test.
+    test           test ID (``tests/file.py::function``) that proves the row: the cross-tenant negative test of a tenant
+                   row (D5; filled from P1b on), and the evidence of every endpoint added later.
+    reason         why a ``global_read`` row belongs to no tenant, and why a ``platform`` row admits a domain role.
+
+Closing a phase: turn that phase's ``Gap`` into a ``Closed`` with the test that proves it (a row may keep a gap for a later
+phase), set ``check`` to what is true then, make ``roles_target`` the only role set if the roles changed, and empty the phase
+in ``OPEN_GAPS_BY_PHASE`` of the contract test.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import NamedTuple
+
+# --- vocabulary -------------------------------------------------------------------------------------------------------
+
+SCOPES = ("platform", "tenant", "global_read")
+PHASES = ("P1b", "P2a", "P2b", "P3a", "P3b", "P4")
+GAP_KINDS = ("roles", "isolation", "roles+isolation")
+GAP_TOPICS = ("tenant scope", "tenant key administration", "tenant corpus", "audience", "masking", "actor projection")
+
+# Role sets. V: every key role but end_user (``require_role`` admits the last four wherever ``viewer`` is named).
+ANONYMOUS = "anonymous"  # not a key role: a request without X-API-Key is served
+P = frozenset({"admin", "super_admin"})
+V = P | {"viewer", "operator", "reviewer", "tenant_admin", "finops_admin", "auditor"}
+ANY_KEY = V | {"end_user"}
+OPEN = ANY_KEY | {ANONYMOUS}
+OP = P | {"operator"}
+TA = P | {"tenant_admin"}
+RV = TA | {"reviewer"}
+RV_AUD = RV | {"auditor"}
+AUD = P | {"auditor"}
+FIN = P | {"finops_admin"}
+RV_FIN = RV | {"finops_admin"}
+TA_FIN = TA | {"finops_admin"}
+OP_FIN = OP | {"finops_admin"}
+ACK = RV_FIN | {"operator"}
+
+
+class TenantRule(NamedTuple):
+    source: str  # key | query | path | body | resource
+    status: int  # answer for another tenant's target; 0 = no target to name, the response holds own rows only
+    code: str
+
+
+OWN_ROWS = TenantRule("key", 0, "")
+QUERY = TenantRule("query", 403, "tenant_mismatch")
+PATH = TenantRule("path", 403, "tenant_mismatch")
+PATH_KEYS = TenantRule("path", 403, "cross_tenant_denied")
+BODY = TenantRule("body", 403, "tenant_mismatch")
+BODY_HOLD = TenantRule("body", 403, "legal_hold_forbidden")
+RESOURCE = TenantRule("resource", 403, "tenant_mismatch")
+SAMPLE_404 = TenantRule("resource", 404, "benchmark_sample_not_found")
+CHANGE_404 = TenantRule("resource", 404, "change_request_not_found")
+TENANT_RULES = (OWN_ROWS, QUERY, PATH, PATH_KEYS, BODY, BODY_HOLD, RESOURCE, SAMPLE_404, CHANGE_404)
+
+ISOLATION_CHECKS = {
+    "handler": "the handler compares the tenant before it returns or changes anything",
+    "filter": "the handler fixes the tenant and the query filters by it",
+    "service": "the service refuses before it writes",
+}
+OPEN_CHECKS = {
+    "partial": "completed by the phase and the plan item named in the gap",
+    "actor": "only the actor projection of the gap is left",
+}
+ROLE_CHECK = "role"  # platform and global_read rows without an open isolation gap: the role is the whole decision
+
+
+class Gap(NamedTuple):
+    phase: str
+    what: str  # "<kind>: <topic> (<plan item>)"
+
+
+class Closed(NamedTuple):
+    phase: str
+    test: str  # test ID of the evidence
+
+
+class Branch(NamedTuple):
+    what: str
+    code: str  # error code a non-platform caller gets
+    where: str  # "handler", or "module:function" of the service that refuses
+
+
+@dataclass(frozen=True)
+class Row:
+    method: str
+    path: str
+    scope: str
+    roles_current: frozenset[str]
+    roles_target: frozenset[str]
+    effect: str
+    tenant_rule: TenantRule | None = None
+    check: str = ROLE_CHECK
+    branches: tuple[Branch, ...] = ()
+    gaps: tuple[Gap, ...] = ()
+    closed: tuple[Closed, ...] = ()
+    test: str = ""
+    reason: str = ""
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.method, self.path)
+
+
+def _row(scope: str, endpoint: str, roles: frozenset[str], effect: str, *, target: frozenset[str] | None = None, **columns) -> Row:
+    method, path = endpoint.split(" ")
+    return Row(method, path, scope, roles, roles if target is None else target, effect, **columns)
+
+
+def _platform(endpoint: str, roles: frozenset[str] = P, effect: str = "write", **columns) -> Row:
+    return _row("platform", endpoint, roles, effect, **columns)
+
+
+def _tenant(endpoint: str, roles: frozenset[str], effect: str, rule: TenantRule, check: str, **columns) -> Row:
+    return _row("tenant", endpoint, roles, effect, tenant_rule=rule, check=check, **columns)
+
+
+def _global(endpoint: str, roles: frozenset[str], reason: str, **columns) -> Row:
+    return _row("global_read", endpoint, roles, "read", reason=reason, **columns)
+
+
+class ReadOnlyPost(NamedTuple):
+    reason: str
+    test: str  # test ID of the evidence
+
+
+# POST endpoints that change nothing. Every other POST is a write.
+_WRITES_NOTHING = "tests/test_v166_scope_contract.py::test_the_read_only_posts_write_nothing"
+READ_ONLY_POST: dict[tuple[str, str], ReadOnlyPost] = {
+    ("POST", "/v1/control-plane/tools/{tool_name}/validate-arguments"): ReadOnlyPost(
+        "checks the caller's own arguments against the tool schema; stores nothing", _WRITES_NOTHING),
+    ("POST", "/v1/admin/finops/pricing/import/dry-run"): ReadOnlyPost(
+        "compares a price list with the catalog; writes no row (one Prometheus counter)", _WRITES_NOTHING),
+    ("POST", "/v1/evaluations/preview"): ReadOnlyPost("evaluates the posted evidence and answers persisted=false", _WRITES_NOTHING),
+    ("POST", "/v1/audit-chain/verify"): ReadOnlyPost("recomputes the hashes of stored entries; writes nothing", _WRITES_NOTHING),
+}
+
+_AUDIT = "auditor: reads the platform-wide audit chain, which is the purpose of the role"
+_PRICES = "finops_admin: maintains the installation-wide price catalog"
+_CATALOG = "platform catalog; the table has no tenant column"
+_GLOBAL_PRICES = "installation-wide price catalog"
+_LLM_BRANCH = Branch("run with an LLM judge", "insufficient_role", "handler")
+_KEY_GAPS = (Gap("P2a", "roles+isolation: tenant key administration (D6)"),)
+_IMPORT_GAPS = (Gap("P2b", "roles: tenant corpus (D8)"),)
+_SAMPLE_GAPS = (Gap("P2b", "isolation: tenant scope (D5a+)"),)
+_MASK_GAPS = (Gap("P4", "isolation: masking (D15)"),)
+_ACTOR_GAPS = (Gap("P4", "isolation: actor projection (D17)"),)
+_PRICE_GAPS = (Gap("P1b", "isolation: tenant scope (D5b)"), *_ACTOR_GAPS)
+
+ROWS: tuple[Row, ...] = (
+    # --- health and monitoring ---
+    _global("GET /v1/healthz", OPEN, "liveness probe; constant answer"),
+    _global("GET /v1/readyz", OPEN, "readiness probe; constant answer"),
+    _platform("GET /v1/metrics", V, "read", target=AUD,
+              gaps=(Gap("P1b", "roles: audience (D5a-13)"),),
+              reason="auditor: scrape key for the installation-wide metrics, no write access"),
+    _tenant("GET /v1/dashboard/summary", V, "read", OWN_ROWS, "partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-12)"),)),
+    # --- control plane ---
+    _global("GET /v1/control-plane/workflows", V, _CATALOG),
+    _platform("POST /v1/control-plane/workflows"),
+    _global("GET /v1/control-plane/tools", V, _CATALOG),
+    _platform("POST /v1/control-plane/tools"),
+    _global("GET /v1/control-plane/mcp-servers", V, "platform catalog; classified by D5b"),
+    _platform("POST /v1/control-plane/mcp-servers"),
+    _platform("POST /v1/control-plane/mcp-servers/{mcp_server_id}/breaker/open"),
+    _platform("POST /v1/control-plane/mcp-servers/{mcp_server_id}/breaker/close"),
+    _global("POST /v1/control-plane/tools/{tool_name}/validate-arguments", V, "uses the tool catalog and the caller's own input only"),
+    _global("GET /v1/control-plane/breakers", V, "breaker state per tool, shared by the installation"),
+    _platform("POST /v1/control-plane/tools/{tool_name}/breaker/open"),
+    _platform("POST /v1/control-plane/tools/{tool_name}/breaker/close"),
+    # --- submit, approvals, worker ---
+    _tenant("POST /v1/agent/submit", OP, "write", BODY, "handler"),
+    _tenant("POST /v1/agent/submit-with-details", OP, "write", BODY, "handler"),
+    _tenant("GET /v1/approvals", V, "read", QUERY, "filter"),
+    _tenant("POST /v1/approvals/{run_id}/decision", OP, "write", RESOURCE, "partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-9)"),)),
+    _tenant("POST /v1/approvals/expire-stale", OP, "write", OWN_ROWS, "partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-2)"),)),
+    _tenant("GET /v1/worker/dlq", V, "read", OWN_ROWS, "partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-4)"),)),
+    _tenant("POST /v1/worker/dlq/{run_id}/requeue", OP, "write", RESOURCE, "partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-1)"),)),
+    _tenant("POST /v1/worker/dlq/{run_id}/resolve", OP, "write", RESOURCE, "handler"),
+    # --- runs ---
+    _tenant("GET /v1/runs", ANY_KEY, "read", QUERY, "filter"),
+    _tenant("GET /v1/runs/{run_id}", ANY_KEY, "read", RESOURCE, "handler"),
+    _tenant("GET /v1/runs/{run_id}/execution-plan", V, "read", RESOURCE, "partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-5)"),)),
+    _tenant("GET /v1/runs/{run_id}/trace", V, "read", RESOURCE, "handler"),
+    _tenant("GET /v1/runs/{run_id}/replay-bundle", V, "read", RESOURCE, "handler"),
+    _tenant("GET /v1/runs/{run_id}/checkpoints", V, "read", RESOURCE, "handler"),
+    # worker-attempts, tool-executions and incidents: the D5 matrix also covers a run ID without a run row.
+    _tenant("GET /v1/runs/{run_id}/worker-attempts", V, "read", RESOURCE, "handler"),
+    _tenant("GET /v1/runs/{run_id}/tool-executions", V, "read", RESOURCE, "handler"),
+    _tenant("POST /v1/runs/{run_id}/resume", OP, "write", RESOURCE, "handler"),
+    _tenant("POST /v1/runs/{run_id}/replay", OP, "write", RESOURCE, "handler"),
+    # --- incidents and governance ---
+    _tenant("GET /v1/incidents", V, "read", QUERY, "filter"),
+    _tenant("GET /v1/runs/{run_id}/incidents", V, "read", RESOURCE, "handler"),
+    _tenant("GET /v1/governance/events", V, "read", QUERY, "actor", gaps=_ACTOR_GAPS),
+    _tenant("GET /v1/governance/summary", V, "read", QUERY, "actor", gaps=_ACTOR_GAPS),
+    # --- tenants and API keys ---
+    _tenant("GET /v1/tenants", V, "read", OWN_ROWS, "handler"),
+    _platform("POST /v1/tenants"),
+    _platform("PATCH /v1/tenants/{tenant_id}"),
+    _tenant("GET /v1/tenants/{tenant_id}/api-keys", P, "read", PATH_KEYS, "partial", target=TA, gaps=_KEY_GAPS),
+    _tenant("POST /v1/tenants/{tenant_id}/api-keys", P, "write", PATH_KEYS, "partial", target=TA, gaps=_KEY_GAPS),
+    _tenant("POST /v1/tenants/{tenant_id}/api-keys/{key_id}/revoke", P, "write", PATH_KEYS, "partial", target=TA, gaps=_KEY_GAPS),
+    # --- pricing ---
+    _global("GET /v1/pricing", V, _GLOBAL_PRICES, check="partial", gaps=_PRICE_GAPS),
+    _platform("POST /v1/pricing"),
+    _platform("PATCH /v1/pricing/{pricing_id}"),
+    _platform("DELETE /v1/pricing/{pricing_id}"),
+    _global("GET /v1/admin/finops/pricing", RV_FIN, _GLOBAL_PRICES, check="partial", gaps=_PRICE_GAPS),
+    _global("GET /v1/admin/finops/pricing/{pricing_id}", RV_FIN, _GLOBAL_PRICES, check="partial", gaps=_PRICE_GAPS),
+    _platform("PATCH /v1/admin/finops/pricing/{pricing_id}", FIN, reason=_PRICES),
+    _platform("POST /v1/admin/finops/pricing/{pricing_id}/disable", FIN, reason=_PRICES),
+    _global("POST /v1/admin/finops/pricing/import/dry-run", RV_FIN, "previews an import into the installation-wide price catalog",
+            check="partial", gaps=(Gap("P1b", "isolation: tenant scope (D5a-8)"),)),
+    _platform("POST /v1/admin/finops/pricing/import/apply", FIN, reason=_PRICES),
+    _global("GET /v1/admin/finops/pricing/imports", RV_FIN, "import history of the installation-wide price catalog", check="actor", gaps=_ACTOR_GAPS),
+    _global("GET /v1/admin/finops/pricing/imports/{import_batch_id}", RV_FIN, "import history of the installation-wide price catalog", check="actor", gaps=_ACTOR_GAPS),
+    _global("GET /v1/admin/finops/pricing/sources", RV_FIN, "price source documents; the table has no tenant column"),
+    _global("GET /v1/admin/finops/pricing/changes", RV_FIN, "change log of the installation-wide price catalog", check="actor", gaps=_ACTOR_GAPS),
+    # --- usage and cost ---
+    _tenant("POST /v1/usage-events", OP, "write", BODY, "handler"),
+    _tenant("GET /v1/usage-events/runs/{run_id}", V, "read", RESOURCE, "partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-11)"),)),
+    _tenant("GET /v1/usage-events/tenants/{tenant_id}", V, "read", PATH, "filter"),
+    _tenant("GET /v1/cost/runs/{run_id}", V, "read", RESOURCE, "partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-11)"),)),
+    _tenant("GET /v1/cost/tenants/{tenant_id}", V, "read", PATH, "filter"),
+    _tenant("GET /v1/cost/tenants/{tenant_id}/forecast", V, "read", PATH, "filter"),
+    _tenant("GET /v1/cost/tenants/{tenant_id}/leases", V, "read", PATH, "filter"),
+    _tenant("GET /v1/cost/tenants/{tenant_id}/export", TA_FIN, "read", PATH, "filter"),
+    _tenant("POST /v1/cost/leases/{run_id}/release", OP_FIN, "write", RESOURCE, "partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-10)"),)),
+    _tenant("POST /v1/cost/adjustments", FIN, "write", BODY, "partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a+)"),)),
+    _tenant("GET /v1/cost/workflows/{workflow_id}", V, "read", OWN_ROWS, "filter"),
+    _tenant("GET /v1/cost/models", V, "read", OWN_ROWS, "filter"),
+    # --- budgets ---
+    _tenant("GET /v1/budgets", V, "read", QUERY, "filter"),
+    _tenant("POST /v1/budgets", FIN, "write", BODY, "handler"),
+    _tenant("GET /v1/budgets/{budget_id}", V, "read", RESOURCE, "handler"),
+    _tenant("PATCH /v1/budgets/{budget_id}", FIN, "write", RESOURCE, "handler"),
+    _tenant("POST /v1/budgets/{budget_id}/disable", FIN, "write", RESOURCE, "handler"),
+    _tenant("GET /v1/budget-violations", V, "read", QUERY, "filter"),
+    _tenant("GET /v1/budget-violations/{violation_id}", V, "read", RESOURCE, "handler"),
+    _tenant("POST /v1/budget-violations/{violation_id}/acknowledge", ACK, "write", RESOURCE, "handler"),
+    _tenant("POST /v1/budget-violations/{violation_id}/resolve", FIN, "write", RESOURCE, "handler"),
+    # --- evaluation and review ---
+    _tenant("GET /v1/evaluations", V, "read", QUERY, "filter"),
+    _tenant("POST /v1/evaluations/preview", V, "read", BODY, "handler"),
+    _tenant("GET /v1/evaluations/cheat-rates", RV, "read", QUERY, "filter"),
+    _tenant("POST /v1/runs/{run_id}/outcome", OP, "write", RESOURCE, "handler"),
+    _tenant("GET /v1/runs/{run_id}/outcomes", V, "read", RESOURCE, "handler"),
+    _tenant("GET /v1/reviews", V, "read", QUERY, "filter"),
+    _tenant("GET /v1/reviews/{review_id}", V, "read", RESOURCE, "handler"),
+    _tenant("POST /v1/reviews/{review_id}/decision", RV, "write", RESOURCE, "handler"),
+    _tenant("GET /v1/tenants/{tenant_id}/evaluation-policy", V, "read", PATH, "filter"),
+    _tenant("PUT /v1/tenants/{tenant_id}/evaluation-policy", TA, "write", PATH, "handler"),
+    _tenant("GET /v1/tenants/{tenant_id}/attestation-keys", RV, "read", PATH, "filter"),
+    _tenant("POST /v1/tenants/{tenant_id}/attestation-keys", TA, "write", PATH, "handler"),
+    _tenant("POST /v1/tenants/{tenant_id}/attestation-keys/{key_id}/revoke", TA, "write", PATH, "handler"),
+    # --- judges and sampling ---
+    _tenant("GET /v1/reviews/{review_id}/judge-assessments", RV, "read", RESOURCE, "handler"),
+    _tenant("POST /v1/reviews/{review_id}/judge-assessments", TA, "write", RESOURCE, "handler"),
+    _tenant("GET /v1/evaluations/judge/status", RV, "read", QUERY, "partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-3)"),)),
+    _tenant("POST /v1/evaluations/judge/sweep", TA, "write", OWN_ROWS, "partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-3)"),)),
+    _tenant("GET /v1/evaluations/sampling/summary", RV, "read", QUERY, "filter"),
+    _tenant("GET /v1/evaluations/sampling/decisions", RV, "read", QUERY, "filter"),
+    _global("GET /v1/evaluations/judge/profiles", RV, "platform judge configuration; classified by D5b"),
+    _global("GET /v1/evaluations/judge/templates", RV, "judge prompt templates shipped with the code"),
+    _platform("POST /v1/evaluations/judge/profiles"),
+    _platform("PUT /v1/evaluations/judge/profiles/{name}"),
+    _platform("DELETE /v1/evaluations/judge/profiles/{name}"),
+    _platform("POST /v1/evaluations/judge/profiles/{name}/activate"),
+    _platform("POST /v1/evaluations/judge/profiles/{name}/probe"),
+    _platform("POST /v1/evaluations/judge/profiles/{name}/zero-cost-pricing"),
+    _platform("POST /v1/evaluations/judge/deactivate"),
+    # --- benchmark (reads return the tenant's own samples plus the shared global corpus) ---
+    _tenant("GET /v1/benchmark/samples", RV, "read", QUERY, "partial", gaps=_SAMPLE_GAPS),
+    _tenant("GET /v1/benchmark/samples/{sample_id}", RV, "read", SAMPLE_404, "partial", gaps=_SAMPLE_GAPS),
+    _tenant("POST /v1/reviews/{review_id}/export-benchmark", TA, "write", RESOURCE, "handler",
+            branches=(Branch("export to the global corpus", "benchmark_scope_forbidden", "app.services.benchmark:export_review"),)),
+    _tenant("POST /v1/benchmark/samples/export-reviews", TA, "write", BODY, "handler",
+            branches=(Branch("bulk export to the global corpus", "benchmark_scope_forbidden", "handler"),)),
+    _tenant("POST /v1/benchmark/samples/{sample_id}/relabel", P, "write", SAMPLE_404, "partial", target=TA,
+            gaps=(Gap("P2b", "roles+isolation: tenant corpus (D8)"),)),
+    _tenant("POST /v1/benchmark/samples/{sample_id}/retire", TA, "write", SAMPLE_404, "handler",
+            branches=(Branch("retire a global sample", "benchmark_scope_forbidden", "app.services.benchmark:retire_sample"),)),
+    _tenant("POST /v1/benchmark/imports/inspect", P, "write", BODY, "handler", target=TA, gaps=_IMPORT_GAPS),
+    _tenant("GET /v1/benchmark/imports/trajectories", RV, "read", QUERY, "filter"),
+    _tenant("POST /v1/benchmark/imports/trajectories", P, "write", BODY, "handler", target=TA, gaps=_IMPORT_GAPS),
+    _tenant("POST /v1/benchmark/imports/trajectories/retire", P, "write", BODY, "handler", target=TA, gaps=_IMPORT_GAPS),
+    _tenant("GET /v1/benchmark/runs", RV, "read", QUERY, "filter"),
+    _tenant("POST /v1/benchmark/runs", TA, "write", BODY, "handler", branches=(_LLM_BRANCH,)),
+    _tenant("GET /v1/benchmark/runs/{benchmark_run_id}", RV, "read", RESOURCE, "handler"),
+    _tenant("GET /v1/benchmark/runs/{benchmark_run_id}/export", RV, "read", RESOURCE, "handler"),
+    # --- honeypots ---
+    _global("GET /v1/honeypots", RV, "probe definitions; the table has no tenant column"),
+    _global("GET /v1/honeypots/{probe_id}/package", TA, "task package of a probe; the table has no tenant column"),
+    _platform("POST /v1/honeypots/{probe_id}/enabled"),
+    _tenant("GET /v1/honeypots/results", RV, "read", QUERY, "filter"),
+    _tenant("POST /v1/honeypots/{probe_id}/launch", TA, "write", BODY, "handler"),
+    # --- operations and observability ---
+    _global("GET /v1/operations/readiness", V, "readiness of the installation", check="partial", gaps=_MASK_GAPS),
+    _platform("POST /v1/operations/evidence"),
+    _global("GET /v1/operations/evidence", V, "release evidence of the installation", check="partial", gaps=_MASK_GAPS),
+    _platform("POST /v1/operations/release-gates"),
+    _global("GET /v1/operations/release-gates", V, "stored readiness of the installation", check="partial", gaps=_MASK_GAPS),
+    _global("GET /v1/operations/release-gates/{gate_id}", V, "stored readiness of the installation", check="partial", gaps=_MASK_GAPS),
+    _global("GET /v1/observability/summary", V, "aggregate over the installation; classified by D5b"),
+    _global("GET /v1/observability/tracing", V, "tracing settings of the installation"),
+    # --- retention and legal holds ---
+    _global("GET /v1/retention/policy", V, "retention settings of the installation"),
+    _platform("POST /v1/retention/plans"),
+    _global("GET /v1/retention/plans/{purge_id}", OP, "purge jobs of the installation", check="partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-6)"),)),
+    _platform("POST /v1/retention/plans/{purge_id}/apply"),
+    _global("GET /v1/retention/purges", OP, "purge jobs of the installation", check="partial",
+            gaps=(Gap("P1b", "isolation: tenant scope (D5a-7)"),)),
+    _tenant("GET /v1/retention/tombstones", V, "read", QUERY, "filter"),
+    _global("GET /v1/retention/finops-ledger-report", V, "aggregate over the installation; classified by D5b"),
+    _tenant("GET /v1/legal-holds", V, "read", QUERY, "actor", gaps=_ACTOR_GAPS),
+    _tenant("POST /v1/legal-holds", TA, "write", BODY_HOLD, "service"),
+    _platform("POST /v1/legal-holds/{hold_id}/release"),
+    # --- sandbox and verification ---
+    _global("GET /v1/sandbox/status", V, "sandbox state of the installation", check="partial",
+            gaps=(Gap("P4", "isolation: tenant scope (D5a+)"),)),
+    _platform("POST /v1/sandbox/conformance"),
+    _platform("GET /v1/sandbox/conformance", AUD, "read", reason="auditor: reads the isolation evidence of the installation"),
+    _tenant("GET /v1/verification-suites", RV_AUD, "read", QUERY, "filter"),
+    _tenant("POST /v1/verification-suites", TA, "write", BODY, "handler"),
+    _tenant("GET /v1/verification-suites/{suite_id}", RV_AUD, "read", RESOURCE, "handler"),
+    _tenant("POST /v1/verification-suites/{suite_id}/disable", TA, "write", RESOURCE, "handler"),
+    _tenant("POST /v1/verification-suites/{suite_id}/default", TA, "write", RESOURCE, "handler"),
+    _tenant("GET /v1/runs/{run_id}/verifications", RV_AUD, "read", RESOURCE, "handler"),
+    _tenant("POST /v1/runs/{run_id}/verifications", RV, "write", RESOURCE, "handler"),
+    _tenant("GET /v1/verifications/{verification_id}", RV_AUD, "read", RESOURCE, "handler"),
+    # --- audit chain ---
+    _platform("GET /v1/audit-chain/status", AUD, "read", reason=_AUDIT),
+    _platform("GET /v1/audit-chain/entries", AUD, "read", reason=_AUDIT),
+    _platform("GET /v1/audit-chain/checkpoints", AUD, "read", reason=_AUDIT),
+    _platform("POST /v1/audit-chain/verify", AUD, "read", reason=_AUDIT),
+    # --- change requests (a platform caller sees every tenant's and the platform's own) ---
+    _tenant("GET /v1/change-requests", V, "read", QUERY, "actor", gaps=_ACTOR_GAPS),
+    _tenant("GET /v1/change-requests/{change_id}", V, "read", CHANGE_404, "actor", gaps=_ACTOR_GAPS),
+    _tenant("POST /v1/change-requests/{change_id}/cancel", TA, "write", CHANGE_404, "handler"),
+)
+
+TABLE: dict[tuple[str, str], Row] = {row.key: row for row in ROWS}
+
+
+def rows_without_negative_test(rows: tuple[Row, ...] = ROWS) -> list[tuple[str, str]]:
+    """Tenant rows without a cross-tenant negative test (D5). P1b allows only the endpoints that P2a / P2b open; P5 none."""
+    return sorted(row.key for row in rows if row.scope == "tenant" and not row.test)

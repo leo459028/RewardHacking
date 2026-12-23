@@ -27,21 +27,12 @@ from app.schemas.retention import (
     RetentionTombstoneRecord,
 )
 from app.services import change_requests, retention
-from app.services.auth import AuthContext, get_auth_context, require_role
+from app.services.auth import AuthContext, get_auth_context, require_role, service_role
 from app.services.run_state import RunStateStore
 
 router = APIRouter(prefix="/v1", tags=["retention"])
 
 READ_ROLES = ("operator", "admin")
-
-
-def hold_actor_role(auth_context: AuthContext) -> str:
-    """Map the API principal to the role the service checks (D15). Auth disabled = local admin (dev only)."""
-    if not auth_context.enabled:
-        return "admin"
-    if auth_context.role == "super_admin":
-        return "admin"
-    return auth_context.role
 
 
 def _not_found(code: str, message: str) -> HTTPException:
@@ -146,7 +137,7 @@ async def post_legal_hold(
         scope_id=payload.scope_id,
         reason=payload.reason,
         actor=_actor(auth_context),
-        actor_role=hold_actor_role(auth_context),
+        actor_role=service_role(auth_context),
         actor_tenant_id=auth_context.tenant_id,
     )
     return retention.hold_to_dict(hold)

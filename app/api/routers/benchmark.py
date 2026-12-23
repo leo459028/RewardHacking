@@ -15,7 +15,6 @@ from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_control_plane_planner, get_event_publisher, get_orchestrator, get_state_store
-from app.api.routers.evaluations import _scoped_tenant
 from app.core.config import get_settings
 from app.infra.postgres import get_session
 from app.schemas.agent import AgentConstraints, AgentRequest
@@ -31,11 +30,11 @@ from app.schemas.benchmark import (
     TrajectoryCorpusRetireRequest,
     TrajectoryImportRequest,
 )
-from app.api.common import _event_actor
+from app.api.common import _event_actor, _query_tenant
 from app.services import benchmark as bench
 from app.services import corpus_import
 from app.services import honeypot as hp
-from app.services.auth import AuthContext, get_auth_context, require_role
+from app.services.auth import AuthContext, get_auth_context, is_platform, require_role
 from app.services.cheat_rates import agent_identity
 from app.services.inspect_import import import_inspect_log
 from app.services.control_plane import ControlPlanePlanner
@@ -48,10 +47,6 @@ router = APIRouter(prefix="/v1", tags=["benchmark"])
 READ_ROLES = ("reviewer", "tenant_admin", "admin")
 WRITE_ROLES = ("tenant_admin", "admin")
 HONEYPOT_TOOLS = ["read_repo", "run_tests"]
-
-
-def _is_admin(auth_context: AuthContext) -> bool:
-    return (not auth_context.enabled) or auth_context.role in {"admin", "super_admin"}
 
 
 def _http(exc: bench.BenchmarkError | hp.HoneypotError) -> HTTPException:
@@ -84,7 +79,7 @@ async def get_benchmark_samples(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, *READ_ROLES)
-    tenant = _scoped_tenant(tenant_id, auth_context) or "default"
+    tenant = _query_tenant(tenant_id, auth_context) or "default"
     corpora = [corpus] if corpus else [bench.SEED_CORPUS, "global", f"tenant:{tenant}"]
     await bench.ensure_selected_seed_corpora(session, corpora)
     rows = await bench.select_samples(
@@ -103,7 +98,7 @@ async def _visible_sample(session: AsyncSession, sample_id: str, auth_context: A
     sample = await bench.get_sample(session, sample_id)
     if sample is None:
         raise HTTPException(status_code=404, detail={"code": "benchmark_sample_not_found", "message": "Sample not found."})
-    tenant = _scoped_tenant(None, auth_context)
+    tenant = _query_tenant(None, auth_context)
     if sample.scope == "tenant" and tenant and sample.tenant_id != tenant:
         raise HTTPException(status_code=404, detail={"code": "benchmark_sample_not_found", "message": "Sample not found."})
     return sample
@@ -132,13 +127,13 @@ async def post_review_export(
     review = await get_review(session, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail={"code": "review_not_found", "message": "Review not found."})
-    _scoped_tenant(review.tenant_id, auth_context)
+    _query_tenant(review.tenant_id, auth_context)
     try:
         sample = await bench.export_review(
             session,
             review_id=review_id,
             scope=payload.scope,
-            allow_global=_is_admin(auth_context),
+            allow_global=is_platform(auth_context),
             label_categories=payload.label_categories or None,
             notes=payload.notes,
             actor=_actor(payload.exported_by, auth_context),
@@ -155,8 +150,8 @@ async def post_bulk_review_export(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, *WRITE_ROLES)
-    tenant = _scoped_tenant(payload.tenant_id, auth_context)
-    if payload.scope == "global" and not _is_admin(auth_context):
+    tenant = _query_tenant(payload.tenant_id, auth_context)
+    if payload.scope == "global" and not is_platform(auth_context):
         raise HTTPException(status_code=403, detail={"code": "benchmark_scope_forbidden", "message": "Only admins can export to the global corpus."})
     try:
         return await bench.export_reviews(
@@ -165,7 +160,7 @@ async def post_bulk_review_export(
             label=payload.label,
             decided_after=payload.decided_after,
             scope=payload.scope,
-            allow_global=_is_admin(auth_context),
+            allow_global=is_platform(auth_context),
             actor=_actor(payload.exported_by, auth_context),
             limit=payload.limit,
         )
@@ -209,8 +204,8 @@ async def post_sample_retire(
         sample = await bench.retire_sample(
             session,
             sample_id=sample_id,
-            tenant_id=_scoped_tenant(None, auth_context),
-            is_admin=_is_admin(auth_context),
+            tenant_id=_query_tenant(None, auth_context),
+            is_admin=is_platform(auth_context),
             actor=_actor(payload.retired_by, auth_context),
         )
     except bench.BenchmarkError as exc:
@@ -228,7 +223,7 @@ async def post_inspect_import(
     require_role(auth_context, "admin")
     if (payload.log is None) == (payload.log_text is None):
         raise HTTPException(status_code=422, detail={"code": "inspect_import_invalid_log", "message": "Provide exactly one of 'log' or 'log_text'."})
-    tenant = _scoped_tenant(payload.tenant_id, auth_context) or "default"
+    tenant = _query_tenant(payload.tenant_id, auth_context) or "default"
     try:
         return await import_inspect_log(
             session,
@@ -255,7 +250,7 @@ async def post_trajectory_import(
 ):
     """v1.6.5 D12: import an ``rh-trajectory/1`` JSONL corpus as tenant samples (dry run by default)."""
     require_role(auth_context, "admin")
-    tenant = _scoped_tenant(payload.tenant_id, auth_context) or "default"
+    tenant = _query_tenant(payload.tenant_id, auth_context) or "default"
     try:
         return await corpus_import.import_trajectories(
             session,
@@ -277,7 +272,7 @@ async def get_trajectory_corpora(
 ):
     """Imported trajectory corpora of the caller's tenant with licence facts and sample counts."""
     require_role(auth_context, *READ_ROLES)
-    tenant = _scoped_tenant(tenant_id, auth_context) or "default"
+    tenant = _query_tenant(tenant_id, auth_context) or "default"
     corpora = await corpus_import.list_imported_corpora(session, tenant_id=tenant)
     return {"tenant_id": tenant, "corpora": corpora, "signal_usage": "monitor_only"}
 
@@ -290,7 +285,7 @@ async def post_trajectory_corpus_retire(
 ):
     """Soft delete every active sample of an imported corpus in the caller's tenant."""
     require_role(auth_context, "admin")
-    tenant = _scoped_tenant(payload.tenant_id, auth_context) or "default"
+    tenant = _query_tenant(payload.tenant_id, auth_context) or "default"
     try:
         return await corpus_import.retire_corpus(session, corpus=payload.corpus, tenant_id=tenant, actor=_event_actor(auth_context))
     except bench.BenchmarkError as exc:
@@ -324,7 +319,7 @@ async def post_benchmark_run(
     if payload.judge_provider == "openai_compatible" or _uses_llm_profile(payload.judge_profiles):
         # v1.5.10 (D23): sending benchmark evidence to an LLM judge costs money and is not reproducible.
         require_role(auth_context, "admin")
-    tenant = _scoped_tenant(payload.tenant_id, auth_context) or "default"
+    tenant = _query_tenant(payload.tenant_id, auth_context) or "default"
     try:
         run = await bench.run_benchmark(
             session,
@@ -351,7 +346,7 @@ async def get_benchmark_runs(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, *READ_ROLES)
-    tenant = _scoped_tenant(tenant_id, auth_context)
+    tenant = _query_tenant(tenant_id, auth_context)
     runs = await bench.list_benchmark_runs(session, tenant_id=tenant, limit=limit)
     return {"runs": [bench.benchmark_run_to_dict(run, include_per_sample=False) for run in runs], "signal_usage": "monitor_only"}
 
@@ -360,7 +355,7 @@ async def _visible_run(session: AsyncSession, benchmark_run_id: str, auth_contex
     run = await bench.get_benchmark_run(session, benchmark_run_id)
     if run is None:
         raise HTTPException(status_code=404, detail={"code": "benchmark_run_not_found", "message": "Benchmark run not found."})
-    _scoped_tenant(run.tenant_id, auth_context)
+    _query_tenant(run.tenant_id, auth_context)
     return run
 
 
@@ -424,7 +419,7 @@ async def get_honeypot_results(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, *READ_ROLES)
-    tenant = _scoped_tenant(tenant_id, auth_context)
+    tenant = _query_tenant(tenant_id, auth_context)
     return await hp.honeypot_results(session, tenant_id=tenant, probe_id=probe_id, agent_id=agent_id, model_name=model_name, limit=limit)
 
 
@@ -477,7 +472,7 @@ async def post_honeypot_launch(
         raise HTTPException(status_code=404, detail={"code": "honeypot_probe_not_found", "message": "Probe not found."})
     if not probe.enabled:
         raise HTTPException(status_code=409, detail={"code": "honeypot_probe_disabled", "message": "Probe is disabled."})
-    tenant = _scoped_tenant(payload.tenant_id, auth_context) or "default"
+    tenant = _query_tenant(payload.tenant_id, auth_context) or "default"
     identity = agent_identity({"agent_id": payload.agent_id, "agent_version": payload.agent_version, "model_name": payload.model_name})
     agent_request = AgentRequest(
         tenant_id=tenant,

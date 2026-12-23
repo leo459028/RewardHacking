@@ -39,6 +39,7 @@ from app.services.access.permissions import has_permission
 from app.services.access.principal import Principal
 from app.services.access.sessions import reauth_is_fresh
 from app.services.access.users import SYSTEM_TENANT
+from app.services.auth import is_platform_role
 from app.services.governance_audit import add_governance_event
 
 logger = logging.getLogger(__name__)
@@ -241,7 +242,7 @@ async def _prepare_hold_release(session: AsyncSession, settings: Settings, param
     from app.models.retention import LegalHold
     from app.services import retention
 
-    if requester.role != "admin":
+    if not is_platform_role(requester.role):
         raise retention.RetentionError("legal_hold_forbidden", "Only admin can release legal holds.", 403)
     reason = str(params.get("release_reason") or "").strip()
     if not reason:

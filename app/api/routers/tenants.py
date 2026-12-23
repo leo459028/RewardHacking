@@ -39,6 +39,7 @@ from app.services.auth import (
     generate_api_key,
     get_auth_context,
     hash_api_key,
+    is_platform,
     require_role,
 )
 
@@ -51,7 +52,7 @@ async def get_tenants(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "viewer", "operator", "admin")
-    if auth_context.enabled and auth_context.role != "admin":
+    if not is_platform(auth_context):  # v1.6.6 D2: super_admin sees every tenant, like admin
         tenant = await get_tenant(session, auth_context.tenant_id or "default")
         return [tenant] if tenant is not None else []
     return await list_tenants(session)

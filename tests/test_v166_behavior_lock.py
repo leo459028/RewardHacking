@@ -710,9 +710,10 @@ def test_tenant_list_scope(world: World):  # noqa: F811
 
 
 def test_super_admin_tenant_list_changes_in_a3(world: World):  # noqa: F811
-    """Today ``super_admin`` sees only its own tenant (Gap 3). A3 must flip this one test: with D2 the expected set becomes
-    ``{world.a.tenant_id, world.b.tenant_id}``. Nothing else in this file may change in P1a."""
-    exact(pick("tenant_id")(expect(world.call("super_admin", "GET", "/v1/tenants"), 200)), {world.a.tenant_id})
+    """v1.6.6 D2, the only behaviour P1a changes: ``super_admin`` sees every tenant, like ``admin`` (it saw only its own
+    tenant before, Gap 3)."""
+    seen = pick("tenant_id")(expect(world.call("super_admin", "GET", "/v1/tenants"), 200))
+    exact(seen, {world.a.tenant_id, world.b.tenant_id})
 
 
 @pytest.mark.parametrize("role", PLATFORM)

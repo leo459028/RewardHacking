@@ -23,7 +23,7 @@ from app.core.config import get_settings
 from app.infra.postgres import get_session
 from app.schemas.change_requests import ChangeRequestCancelRequest
 from app.services import change_requests
-from app.services.auth import AuthContext, auth_error, get_auth_context, require_role
+from app.services.auth import AuthContext, get_auth_context, is_platform, require_role, require_tenant_scope, service_role
 
 router = APIRouter(prefix="/v1", tags=["change-requests"])
 
@@ -32,16 +32,13 @@ READ_ROLES = ("viewer", "operator", "admin")
 
 def api_requester(auth_context: AuthContext) -> change_requests.Requester:
     """The requester of a change created through the API (``key:<key_id>``; auth disabled = local admin)."""
-    role = "admin" if (not auth_context.enabled or auth_context.role == "super_admin") else auth_context.role
-    return change_requests.Requester.from_api(actor=_actor(auth_context), role=role, tenant_id=auth_context.tenant_id)
-
-
-def _platform(auth_context: AuthContext) -> bool:
-    return not auth_context.enabled or auth_context.role in {"admin", "super_admin"}
+    return change_requests.Requester.from_api(
+        actor=_actor(auth_context), role=service_role(auth_context), tenant_id=auth_context.tenant_id
+    )
 
 
 def _ensure_visible(cr: Any, auth_context: AuthContext) -> None:
-    if _platform(auth_context):
+    if is_platform(auth_context):
         return
     if (cr.tenant_id or "") != (auth_context.tenant_id or "default"):
         raise change_requests.ChangeRequestError("change_request_not_found", "Change request not found.", 404)
@@ -57,11 +54,8 @@ async def list_change_requests(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     require_role(auth_context, *READ_ROLES)
-    if not _platform(auth_context):
-        own = auth_context.tenant_id or "default"
-        if tenant_id and tenant_id != own:
-            raise auth_error(403, "tenant_mismatch", "Query tenant_id does not match API key tenant.")
-        tenant_id = own
+    # v1.6.6 D3: for a platform caller no tenant_id means every request, platform-wide ones (NULL tenant) included.
+    tenant_id = require_tenant_scope(auth_context, tenant_id, platform_may_cross=True, code="tenant_mismatch")
     await change_requests.expire_stale(session, get_settings())
     rows = await change_requests.list_change_requests(session, tenant_id=tenant_id, status=status, action=action, limit=limit)
     return {"change_requests": [change_requests.to_dict(row) for row in rows], "count": len(rows)}
