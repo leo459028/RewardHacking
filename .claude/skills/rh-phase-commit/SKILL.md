@@ -15,7 +15,7 @@ Authority: `AGENTS.md` §3 (Stage 1) and §5 (phase commits); phase acceptance i
    ```
 
    A phase is accepted only when the full suite passes as well: `--full` instead of test files (about 12 minutes; run it in the background and keep the log). A sub-commit point inside a phase (`P<n>.<k>`) needs its targeted tests only.
-3. Commit only the listed files after the checks pass:
+3. Commit only this batch after the checks pass. `git diff --cached --name-only` must hold nothing outside the `--paths` list (an applied three-way merge stages files; the script refuses forbidden files but not other staged ones), and `git diff --cached --check` must pass. Keep an entry you cannot attribute and stop that batch.
 
    ```bash
    python scripts/phase_check.py tests/test_v16x_<feature>.py \

@@ -374,7 +374,7 @@ def test_resume_command_and_state_file_agree():
 
 def test_recovery_never_relies_on_memory_or_discards_work():
     section = _workflow_section(9)
-    for rule in ("Progress lives in files, never in a conversation.", "git wins and the state file is corrected",
+    for rule in ("Progress lives in files, never in a conversation.", "git and GitHub win and the state file is corrected",
                  "uncommitted work is never discarded", "never applied twice", "nothing already accepted is redone",
                  "Stage 1 is run again unless the tree is clean and its pass at `HEAD` is logged",
                  "**One main agent at a time**", "Creating it needs the user's consent"):
@@ -387,6 +387,109 @@ def test_recovery_never_relies_on_memory_or_discards_work():
     assert "redo nothing that is `accepted`" in run_skill and "instead of discarding them" in run_skill
     resume = _template_section("### 10.7 進度檔與中斷恢復")
     assert "不靠對話記憶" in resume and "已通過的工作包不重做" in resume and "不丟棄" in resume
+
+
+def _recovery_procedure() -> str:
+    return _workflow_section(9).split("- **Recovery procedure**", 1)[1].split("- **Optional scheduled resume**", 1)[0]
+
+
+def _recovery_table() -> dict[str, str]:
+    lines = [line.strip() for line in _recovery_procedure().splitlines() if line.strip().startswith("| ")]
+    rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in lines]
+    assert rows[0] == ["Found", "Continue with"] and all(len(row) == 2 for row in rows), rows
+    return {found: action for found, action in rows[2:]}
+
+
+# The points where a run can be interrupted, in order: what is found -> what the answer must say.
+RECOVERY_POINTS = [
+    ("A `dispatched` package", "treat it as `returned`"),
+    ("A package that is `returned`, `applied`, `verified`, `reviewed` or in a fix round", "Its next step in §4"),
+    ("Packages `accepted` but not committed", "They are not implemented or reviewed again"),
+    ("A sub-commit `P<n>.<k>` is the last commit", "of the **same** phase in the plan's schedule, not the next phase"),
+    ("All packages of a phase accepted and committed, no phase commit", "then the phase commit"),
+    ("A phase commit exists, records not updated", "then the next phase's first slot"),
+    ("Every phase committed, no release commit", "A gate result counts only for the commit and tree it ran on"),
+    ("Release commit exists, remote branch missing or behind `HEAD`", "is reported, never overwritten"),
+    ("Pushed, no pull request", "never opened twice"),
+    ("Pull request open, checks running", "nothing is pushed or re-run"),
+    ("A required check failed", "a fix that is committed but not pushed is verified and pushed, not made again"),
+    ("Required checks passed on the head commit", "The final delivery report (§11), once"),
+]
+
+
+def test_recovery_table_covers_every_interruption_point_in_order():
+    table = _recovery_table()
+    assert list(table) == [found for found, _ in RECOVERY_POINTS]
+    for found, answer in RECOVERY_POINTS:
+        assert answer in table[found], found
+    named = set(re.findall(r"`([a-z]+)`", " ".join(list(table)[:3])))
+    in_progress = {status for status in STATUSES if not status.startswith("fix-")} - {"pending", "briefed", "parked"}
+    assert named == in_progress, "a package status has no recovery row"
+    assert "The fix rounds already in `STATE.md` count" in table["A required check failed"]
+
+
+def test_recovery_checks_ownership_authorization_and_the_real_state_first():
+    procedure = _recovery_procedure()
+    order = ["1. **Read**", "2. **Take over ownership**", "3. **Check the authorization**", "4. **Read the real state**",
+             "5. **Account for uncommitted and staged changes**", "6. **Continue at the first unfinished action**"]
+    positions = [procedure.index(step) for step in order]
+    assert positions == sorted(positions)
+    assert "an operation whose result already exists is recorded, never repeated" in procedure
+    for rule in ("it names this version and this plan", "has not withdrawn or changed it", "that action waits for the user"):
+        assert rule in procedure, rule
+    for command in ("`git status`", "`git diff --cached --name-only`", "`git log --oneline main..HEAD`", "`git worktree list`",
+                    "`git ls-remote origin refs/heads/vX.Y.Z`", "`gh pr list --head vX.Y.Z --state all`", "required checks"):
+        assert command in procedure, command
+    assert 'is unknown, not "not done": no push and no pull request until it is known' in procedure
+    run_skill = _read(RUN_SKILL).split(f"## Resume: `{RESUME}`", 1)[1].split("\n## ", 1)[0]
+    for rule in ("Take over ownership first", "this version, this plan, not withdrawn", "Unknown is not", "first unfinished action",
+                 "accepted but uncommitted packages, sub-commits, phase commits, the release commit, push, pull request, waiting for CI, CI fixes",
+                 "Never repeat a commit, push or pull request that already exists"):
+        assert rule in run_skill, rule
+
+
+def test_two_main_agents_never_write_at_the_same_time():
+    owner = next(line for line in _workflow_section(9).splitlines() if line.startswith("- **One main agent at a time**"))
+    for rule in ("the takeover number", "A stale heartbeat does not prove that the other session has ended",
+                 "asks the user when it may still be running", "reads the file back",
+                 "before it applies a diff, commits, pushes or opens a pull request", "it stops without writing"):
+        assert rule in owner, rule
+    schedule = next(line for line in _workflow_section(9).splitlines() if line.startswith("- **Optional scheduled resume**"))
+    assert "first a tested lock" in schedule
+    state = _read(STATE_TEMPLATE)
+    assert "- 接手序號：0" in state and "過期不代表原 session 已停止" in state
+
+
+def test_state_template_records_every_publication_step():
+    state = _read(STATE_TEMPLATE)
+    assert "- 授權狀態：" in state and "- 下一個動作：" in state
+    publication = state.split("## 發布與交付", 1)[1].split("\n## ", 1)[0]
+    rows = [line.strip("|").split("|")[0].strip() for line in publication.splitlines() if line.startswith("| ")][2:]
+    expected = ["`/code-review high`（中途）", "`/code-review high`（PR 前）", "Stage 2", "發布 commit", "全新 venv 全量", "push", "PR（",
+                "CI 必要檢查", "CI 修正（回合數", "最終交付報告"]
+    assert len(rows) == len(expected)
+    for row, start in zip(rows, expected, strict=True):
+        assert row.startswith(start), (row, start)
+    assert "HEAD 變了，結果就要重新確認" in publication
+    assert "written down as started before it runs and as done after it" in _workflow_section(9) and "先記「開始」" in state
+
+
+def test_only_the_current_batch_is_committed():
+    """``git apply --3way`` stages what it applies and ``phase_check.py`` refuses only forbidden files."""
+    acceptance = _workflow_section(5)
+    for rule in ("`git diff --cached --name-only` equals the batch's file list", "`git diff --cached --check` passes",
+                 "An entry nobody can attribute is kept and that batch stops", "Sub-commits follow the same rule"):
+        assert rule in acceptance, rule
+    skill = _read(PHASE_SKILL)
+    assert "must hold nothing outside the `--paths` list" in skill and "stop that batch" in skill
+
+
+def test_step_0_rehearses_one_delivery():
+    step = next(line for line in _workflow_section(3).splitlines() if line.startswith("- **Step 0, capability check**"))
+    for rule in ("rehearses one delivery with test files only", "one new and one changed file", "hash-checked",
+                 "the main tree and index are clean again", "A failure means a single writer (§10)"):
+        assert rule in step, rule
+    assert "交付演練" in _read(STATE_TEMPLATE)
 
 
 def test_final_delivery_is_one_report_then_the_users_command():

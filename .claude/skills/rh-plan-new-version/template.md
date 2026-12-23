@@ -170,7 +170,7 @@ README、`docs/OVERVIEW.md`、`docs/roadmap.md`、`docs/manual_test.md`、`docs/
 
 ### 10.7 進度檔與中斷恢復
 - 進度檔：`docs/plan/vX_Y_Z_run/STATE.md`（由 `state_template.md` 建立）；同資料夾放 `briefs/`、`reports/`、`patches/`、`logs/`。git 忽略、不上傳。
-- 續跑指令（任何 session 輸入即可）：`續跑 vX.Y.Z`。恢復程序依 `docs/dev_workflow.md` §9：以檔案與 git 為準、不靠對話記憶；已通過的工作包不重做；未提交的變更先存成差異檔，不丟棄。
+- 續跑指令（任何 session 輸入即可）：`續跑 vX.Y.Z`。恢復程序依 `docs/dev_workflow.md` §9：以檔案與 git（發布後再加遠端分支、PR、CI）為準、不靠對話記憶；先接手並確認開工授權有效，再從第一個未完成的動作繼續；已通過的工作包不重做，已存在的 commit、push、PR 不重複；無法歸屬的未提交變更先存成差異檔，不丟棄。
 
 ### 10.8 需要使用者介入的事項
 只有 `docs/dev_workflow.md` §6 的五類：要改已定的重大決策／需求／不變量或放寬檢查、超出授權、同一問題兩輪修正未解、只有使用者能做的環境／權限／外部操作、最終驗收與合併發布。遇到時該項暫停，不受影響的工作照常進行。本版已知會遇到的：

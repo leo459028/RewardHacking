@@ -19,7 +19,13 @@ Authority: `docs/dev_workflow.md` holds the whole procedure, under `AGENTS.md` �
 
 ## Resume: `續跑 vX.Y.Z`
 
-Follow the recovery procedure of §9: read `AGENTS.md`, `docs/handoff.md`, the plan's §9 and §10 and `STATE.md`; compare with `git status`, `git log --oneline -5`, `git branch --show-current` and `git worktree list` (git wins, correct the state file); save unexplained uncommitted changes as a patch instead of discarding them; redo nothing that is `accepted`; then continue at step 4 or 5 above. The authorization recorded in `STATE.md` still applies; a new one is not needed.
+Follow the recovery procedure of §9, in its order:
+
+1. Read `AGENTS.md`, `docs/handoff.md`, the plan's §9 and §10 and `STATE.md`. Take over ownership first; another owner that may still be running means stop and report.
+2. Check the authorization recorded in `STATE.md`: this version, this plan, not withdrawn. It then still applies; a new one is not needed.
+3. Read the real state of git (tree, index, commits, worktrees) and, once the release commit exists, of the remote branch, the pull request and its checks. Git and GitHub win; correct the state file. Unknown is not "not done".
+4. Save unexplained uncommitted changes as a patch instead of discarding them, and redo nothing that is `accepted`.
+5. Continue at the first unfinished action of the §9 table. It covers every point from a dispatched package to the final delivery (steps 4–7 above): accepted but uncommitted packages, sub-commits, phase commits, the release commit, push, pull request, waiting for CI, CI fixes. Never repeat a commit, push or pull request that already exists.
 
 ## Always
 

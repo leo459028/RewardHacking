@@ -47,7 +47,7 @@ The plan's execution section (section 10 of the plan template) lists every work 
 - **Mechanical check of every delivery**: the workspace `HEAD` equals the base commit; no new commit exists; the changed files are a subset of the write scope; nothing under `docs/plan/`, `.env*`, `.claude/`, `scripts/git-hooks/` or `.github/` changed unless the write scope names it. A delivery that fails this check is returned whole.
 - **Interface contracts first**: signatures, error codes and payload keys shared by parallel packages are fixed in the plan before those packages start. A package that needs a contract changed stops and reports; the main agent updates the contract and the affected briefs, and decides which accepted packages must be verified again.
 - **Singletons**: the Docker stack, the browser E2E, `scripts/release_gate.py` and `scripts/phase_check.py --commit` run in the main working tree only, by the main agent, one at a time. Test runs, ruff and `lint-imports` are safe in parallel workspaces.
-- **Step 0, capability check**: at kick-off, before any package, a throwaway subagent reports its workspace path, branch and `HEAD`, whether it could check out a named commit, whether `core.hooksPath` and the edit hook apply, whether it can write outside its workspace, and whether one named test file passes. The result goes into the state file. Anything that differs from this document changes the briefs or triggers §10.
+- **Step 0, capability check**: at kick-off, before any package, a throwaway subagent reports its workspace path, branch and `HEAD`, whether it could check out a named commit, whether `core.hooksPath` and the edit hook apply, whether it can write outside its workspace, and whether one named test file passes. It also rehearses one delivery with test files only: one new and one changed file are exported, hash-checked, applied to the main working tree, checked and reversed, and the main tree and index are clean again. The result goes into the state file. A failure means a single writer (§10); read-only reviews may stay parallel. Anything that differs from this document changes the briefs or triggers §10.
 
 ## 4. Work Package Gate
 
@@ -71,8 +71,9 @@ A phase is accepted when all of the following hold, and only then committed:
 3. The main agent has read the diffs of high-risk files (`AGENTS.md` §5, review table) itself and noted the conclusion in the progress log.
 4. `python scripts/phase_check.py <the phase's test files>` passes and the **full suite** passes (in the background, log kept). Phases that touch Postgres-only behaviour also run the Postgres tests with `RH_REQUIRE_POSTGRES_TESTS=1`.
 5. The plan's progress log, `docs/handoff.md` and the state file are updated.
-6. Phase commit on the release branch: `python scripts/phase_check.py <tests> --commit "wip(vX.Y.Z): P<n> <summary>" --paths <files> --trailer "<attribution>"`.
-7. **The next phase starts at once.** The main agent leaves a one-line progress note and does not wait for a reply. Routine progress (a phase accepted, a commit, test numbers) is recorded and reported; it is never an approval point.
+6. The staged files are exactly this batch: before integrating, every entry already in the index is explained (a three-way merge stages what it applies); before the commit, `git diff --cached --name-only` equals the batch's file list and `git diff --cached --check` passes. An entry nobody can attribute is kept and that batch stops. Sub-commits follow the same rule.
+7. Phase commit on the release branch: `python scripts/phase_check.py <tests> --commit "wip(vX.Y.Z): P<n> <summary>" --paths <files> --trailer "<attribution>"`.
+8. **The next phase starts at once.** The main agent leaves a one-line progress note and does not wait for a reply. Routine progress (a phase accepted, a commit, test numbers) is recorded and reported; it is never an approval point.
 
 **Independent reviews are kept**: every release that is not documentation-only gets `/code-review high` before the pull request is opened, and a release with more than five phases gets one mid-way as well, on the local branch, together with the fresh-environment suite of [`testing_guide.md`](testing_guide.md) § CI / CD Verification Gate. Findings and how each was handled go into the pull request description.
 
@@ -130,7 +131,7 @@ It never authorizes: merging, creating a release or tag, anything in the "never"
 Progress lives in files, never in a conversation.
 
 - **Run folder** `docs/plan/vX_Y_Z_run/` (git-ignored like the plan, kept in the project folder): `STATE.md`, `briefs/`, `reports/`, `patches/`, `logs/`.
-- **`STATE.md`** is created from `.claude/skills/rh-plan-new-version/state_template.md` and updated after every dispatch, report, applied diff, accepted package and commit. It holds: the kick-off authorization as given; the current phase and slot; each package's status (`pending`, `briefed`, `dispatched`, `returned`, `applied`, `verified`, `reviewed`, `accepted`, `fix-1`, `fix-2`, `parked`), base commit, subagent ID, workspace, diff file and hash, and the main agent's own test result; file locks; phase acceptance records; the last commit; what is waiting for the user; the capability check; the owner (which session is the main agent) and a heartbeat.
+- **`STATE.md`** is created from `.claude/skills/rh-plan-new-version/state_template.md` and updated after every dispatch, report, applied diff, accepted package, commit, push and pull request step. A step with an outside effect (commit, push, pull request) is written down as started before it runs and as done after it. It holds: the kick-off authorization as given; the current phase and slot; each package's status (`pending`, `briefed`, `dispatched`, `returned`, `applied`, `verified`, `reviewed`, `accepted`, `fix-1`, `fix-2`, `parked`), base commit, subagent ID, workspace, diff file and hash, and the main agent's own test result; file locks; phase acceptance records; the last commit; the publication steps (each with the commit it ran on, the pull request and the CI fix rounds); what is waiting for the user; the capability check; the owner (which session is the main agent), a heartbeat and the takeover number.
 - **One main session may run phase after phase.** Implementation detail stays in the subagents' contexts. At the start of each phase the main agent reads that phase's decisions and acceptance criteria and the state file again, as a new session would. When the conversation is summarized, the state file and git are the truth.
 - **One command resumes**: in any session the user types
 
@@ -139,14 +140,32 @@ Progress lives in files, never in a conversation.
   ```
 
   and the main agent follows the recovery procedure. Nothing is explained or dispatched again by the user, and nothing already accepted is redone.
-- **Recovery procedure**:
-  1. Read `AGENTS.md`, `docs/handoff.md`, the plan's sections 9 and 10 and `STATE.md`; run `git status`, `git log --oneline -5`, `git branch --show-current` and `git worktree list`. Where git and the state file disagree, git wins and the state file is corrected.
-  2. Clean tree and the state file says a phase is committed: start the next phase's first slot. Stage 1 is run again unless the tree is clean and its pass at `HEAD` is logged. An incomplete phase is finished before the next one starts.
-  3. Uncommitted changes: compare them with the write scopes of the packages marked `applied` or `verified`. A subset is kept and those packages' tests are re-run. Anything else is first saved as `patches/recovery-<time>.patch`, then reported; uncommitted work is never discarded.
-  4. Each `dispatched` package: a report exists, so treat it as `returned`; no report but the workspace has changes, so a new subagent takes over that workspace with the brief; an empty or missing workspace is dispatched again. Stored diffs are recognised by hash and never applied twice.
-  5. A background suite or gate without a complete log is run again.
-- **One main agent at a time**: a resuming session writes itself as the owner. A session that finds another owner with a fresh heartbeat stops and reports.
-- **Optional scheduled resume**: a scheduled task that runs the resume command when the heartbeat is stale. Creating it needs the user's consent, and it is deleted when the release is published or on request.
+- **Recovery procedure**. Every step reads the real state first and acts second; an operation whose result already exists is recorded, never repeated.
+  1. **Read** `AGENTS.md`, `docs/handoff.md`, the plan's sections 9 and 10 and `STATE.md`.
+  2. **Take over ownership** (below) before changing anything.
+  3. **Check the authorization**: `STATE.md` holds the user's kick-off message as given, it names this version and this plan, and the user has not withdrawn or changed it since. It then still applies and is not asked for again. Missing, for another version, or narrower than the next action: that action waits for the user, and local work it does cover continues.
+  4. **Read the real state**: `git status`, `git diff --cached --name-only`, `git log --oneline main..HEAD`, `git branch --show-current`, `git worktree list`; once the release commit exists also `git ls-remote origin refs/heads/vX.Y.Z` and `gh pr list --head vX.Y.Z --state all`, and for an open pull request its head commit and required checks. Where they disagree with the state file, git and GitHub win and the state file is corrected. A state that cannot be read (no network, not signed in) is unknown, not "not done": no push and no pull request until it is known.
+  5. **Account for uncommitted and staged changes**: compare them with the stored diffs and write scopes of the packages that are `applied`, `verified`, `reviewed` or `accepted` and not yet committed. What matches is kept. Anything else is first saved as `patches/recovery-<time>.patch`, then reported, and that batch is not committed; uncommitted work is never discarded.
+  6. **Continue at the first unfinished action** of this table, from the top:
+
+  | Found | Continue with |
+  | :--- | :--- |
+  | A `dispatched` package | A report exists: treat it as `returned`. No report but the workspace has changes: a new subagent takes over that workspace with the brief. An empty or missing workspace: dispatch again |
+  | A package that is `returned`, `applied`, `verified`, `reviewed` or in a fix round | Its next step in §4. Stored diffs are recognised by hash and never applied twice; tests are re-run when the tree changed since the logged result |
+  | Packages `accepted` but not committed | Check that their stored diffs are in the tree, then Stage 1 and the sub-commit or phase commit they belong to. They are not implemented or reviewed again |
+  | A sub-commit `P<n>.<k>` is the last commit | The next package or batch of the **same** phase in the plan's schedule, not the next phase |
+  | All packages of a phase accepted and committed, no phase commit | The open items of §5, then the phase commit |
+  | A phase commit exists, records not updated | Correct the plan's log, the handoff file and `STATE.md` from the commit; then the next phase's first slot |
+  | Every phase committed, no release commit | The open steps before it: `/code-review high`, the version anchors, Stage 2, `docs/test_report.md`. A gate result counts only for the commit and tree it ran on |
+  | Release commit exists, remote branch missing or behind `HEAD` | The checks of §7 before a push that are not logged for `HEAD`, then the push. A remote commit that is not an ancestor of `HEAD` is reported, never overwritten |
+  | Pushed, no pull request | Open it. An existing one is bound and updated, never opened twice; one that was closed or merged is reported |
+  | Pull request open, checks running | Record it and read the result when it arrives; nothing is pushed or re-run |
+  | A required check failed | The CI fix of §7 for the head commit. The fix rounds already in `STATE.md` count; a fix that is committed but not pushed is verified and pushed, not made again |
+  | Required checks passed on the head commit | The final delivery report (§11), once. Already delivered: wait for the user's command |
+
+  Stage 1 is run again unless the tree is clean and its pass at `HEAD` is logged. An incomplete phase is finished before the next one starts. A background suite, gate or fresh-environment run without a complete log is run again.
+- **One main agent at a time**: `STATE.md` names the owner (session and time), the heartbeat and the takeover number. A resuming session stops and reports when another owner's heartbeat is still valid. A stale heartbeat does not prove that the other session has ended: the new session first looks for it (the session list, running background tasks, files that changed since the heartbeat) and asks the user when it may still be running. It then writes itself in as owner, raises the takeover number, and reads the file back. Every main agent reads the owner and the number again before it applies a diff, commits, pushes or opens a pull request; if they are not its own, it stops without writing.
+- **Optional scheduled resume**: a scheduled task that runs the resume command when the heartbeat is stale. Creating it needs the user's consent and first a tested lock, because an unattended session cannot ask whether the old one has ended. It is deleted when the release is published or on request.
 
 ## 10. Degrading to Serial Development
 
