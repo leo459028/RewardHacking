@@ -26,6 +26,7 @@ MANAGED_BY_PLATFORM = (*PLATFORM, *DOMAIN)
 NO_KEY_ADMIN = ("viewer", "operator", "reviewer", "end_user", *DOMAIN)
 
 ONE_KEY_AND_ITS_EVENT = {"tenant_api_keys": "+", "governance_events": "+", "audit_chain_entries": "+"}
+ONE_REQUEST_AND_ITS_EVENT = {"change_requests": "+", "governance_events": "+", "audit_chain_entries": "+"}
 REVOKED_AND_ITS_EVENT = {**ONE_KEY_AND_ITS_EVENT, "tenant_api_keys": "~"}
 RECORD_FIELDS = {"key_id", "tenant_id", "name", "key_prefix", "role", "status", "revoked", "created_at", "revoked_at",
                  "expires_at", "issued_by_key_id"}
@@ -194,10 +195,17 @@ def test_an_unknown_role_is_invalid(world: World, caller):  # noqa: F811
 
 
 @pytest.mark.parametrize("caller", PLATFORM)
-def test_platform_keys_issue_every_role_in_any_tenant_directly(world: World, caller):  # noqa: F811
+def test_platform_keys_issue_every_role_in_any_tenant(world: World, caller):  # noqa: F811
+    """Directly, except a platform role: that is a request for a second person (D12)."""
     for target in (world.a, world.b):
         for role in API_KEY_ROLES:
             before = world.snapshot()
+            if role in PLATFORM:
+                requested = _expect(_issue(world, caller, target, role), 202)["api_key"]
+                assert _kinds(world.diff(before)) == ONE_REQUEST_AND_ITS_EVENT, role
+                assert (requested["tenant_id"], requested["role"], requested["active"]) == (target.tenant_id, role, False)
+                assert world.rows(TenantApiKey, key_id=requested["key_id"]) == []
+                continue
             created = _expect(_issue(world, caller, target, role), 200)
             assert _kinds(world.diff(before)) == ONE_KEY_AND_ITS_EVENT, role
             stored = world.row(TenantApiKey, key_id=created["key_id"])

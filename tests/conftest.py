@@ -113,6 +113,14 @@ def _record_blank_actor(mapper, connection, target):  # noqa: ARG001 - SQLAlchem
 
 
 @pytest.fixture(autouse=True)
+def _settings_of_one_test():
+    """Set up before ``monkeypatch``, so this runs after the environment is restored: settings a test read with its own
+    environment must not reach the next test, whichever file that is."""
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def _governance_actor_check():
     _blank_actor_events.clear()
     yield

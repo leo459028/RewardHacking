@@ -1,0 +1,15 @@
+{% if newly_created_key and key_request %}
+<section class="panel" style="border: 1px solid #b54708;" data-testid="requested-key">
+  <h2>Platform API Key Requested <span class="heading-note">已申請平台金鑰</span></h2>
+  <p><span class="status escalated">Not active until approved | 核准後才生效</span></p>
+  <p>Change request <a href="/dashboard/change-requests?status=pending"><code data-testid="requested-key-change-id">{{ key_request.change_id }}</code></a> was created: another administrator must approve it before {{ key_request.expires_at }}. | 已建立變更申請，須由另一位管理者在期限前核准。</p>
+  <p><strong>Key Name:</strong> {{ newly_created_key_name }} | <strong>Raw Secret Key:</strong> <code>{{ newly_created_key }}</code></p>
+  <p>Copy the key now; it is not shown again. | 請立即複製妥善保存，金鑰不會再次顯示。</p>
+  <p><strong>Key expires | 金鑰到期:</strong> <span data-testid="requested-key-expires">{{ key_request.payload.expires_at }}</span></p>
+</section>
+{% elif newly_created_key %}
+<section class="panel" style="border: 1px solid #2b6cb0;">
+  <h2>One-Time API Key Issued <span class="heading-note">請立即複製妥善保存</span></h2>
+  <p><strong>Key Name:</strong> {{ newly_created_key_name }} | <strong>Raw Secret Key:</strong> <code>{{ newly_created_key }}</code></p>
+</section>
+{% endif %}

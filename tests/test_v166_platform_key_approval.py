@@ -19,7 +19,7 @@ import pytest
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy.pool import AsyncAdaptedQueuePool, NullPool
 
 from app.core.config import Settings, get_settings
 from app.infra import postgres
@@ -471,6 +471,25 @@ def test_nobody_decides_a_request_made_with_a_key_they_issued(db, decide, genera
     assert work(db, lambda s: decide(s, DEFAULT, change_id, principal())).status == ("executed" if decide is crs.approve else "rejected")
 
 
+def created_by(key_id: str, user_id: str = "", actor_key_id: str = "") -> GovernanceEvent:
+    """The creation event as v1.6.5 wrote it."""
+    return GovernanceEvent(event_type="api_key.created", tenant_id=HOME, user_id=user_id, decision="created", reason=f"API key {key_id} created.",
+                           details={"key_id": key_id, "actor_key_id": actor_key_id})
+
+
+@pytest.mark.parametrize("through_a_key", [False, True])
+def test_the_creator_of_a_key_without_an_issuer_is_read_from_its_event(db, through_a_key):
+    """Keys from before v1.6.6: the column is empty, the creation event names the account or the key."""
+    add(db, key_row("key_old"), created_by("key_old", user_id="user:alice"))
+    if through_a_key:
+        add(db, key_row("key_older"), created_by("key_older", actor_key_id="key_old"))
+    change_id = ask(db, by_key("key_older" if through_a_key else "key_old")).change_request.change_id
+    with pytest.raises(crs.ChangeRequestError) as refused:
+        approve(db, change_id, principal("alice"))
+    assert refused.value.code == "change_request_self_approval_forbidden" and new_keys(db) == []
+    assert approve(db, change_id).status == "executed"
+
+
 @pytest.mark.parametrize("issuer", [None, "cli", "dashboard:usr_alicette", "key_gone", "key_loop"])
 def test_a_key_of_somebody_else_can_be_decided(db, issuer):
     add(db, key_row("key_loop", issued_by_key_id="key_asking"), key_row("key_asking", issued_by_key_id=issuer))
@@ -828,6 +847,45 @@ def test_a_damaged_request_does_not_keep_the_others_open(db, payload, caplog):
     assert approve(db, ask(db).change_request.change_id).status == "executed"  # new requests sweep as well
     views = [crs.to_dict(row) for row in work(db, lambda s: crs.list_change_requests(s))]
     assert len(views) == 4 and all(set(view["payload"]) <= PUBLIC for view in views)
+
+
+def test_the_sweep_needs_no_second_connection(db):
+    """With one connection in the pool: the caller gives its own back before each request gets a session."""
+    rows = [interrupted(db), interrupted(db)]
+
+    async def scenario():
+        engine = create_async_engine(db.kw["bind"].url, poolclass=AsyncAdaptedQueuePool, pool_size=1, max_overflow=0, pool_timeout=1)
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            await crs.expire_stale(session, DEFAULT, now=datetime.now(timezone.utc) + timedelta(minutes=11))
+        await engine.dispose()
+
+    asyncio.run(scenario())
+    assert [stored(db, row.change_id).status for row in rows] == ["failed", "failed"]
+
+
+DAMAGED_RESULTS = [["requester"], "text", {"requester": ["user"]}, {"requester": "alice", "error": "text", "execution": [1]}]
+
+
+@pytest.mark.parametrize("result", DAMAGED_RESULTS, ids=str)
+@pytest.mark.parametrize("status", ["pending", "approved"])
+def test_a_damaged_result_blocks_nobody(site, status, result):
+    db = site.db
+    row = ask(db).change_request
+    change(db, ChangeRequest, ChangeRequest.change_id, row.change_id, result=result, status=status, decided_at=datetime.now(timezone.utc))
+    view = crs.to_dict(stored(db, row.change_id))
+    assert (view["execution"], view["error"]) == ({}, {}) and crs.requester_user_id(stored(db, row.change_id)) == ""
+    assert approve(db, ask(db).change_request.change_id).status == "executed"
+    site.sign_in(role="admin", username="bob")
+    for page in (PAGE, "/dashboard/governance"):
+        assert site.client.get(page).status_code == 200
+
+
+@pytest.mark.parametrize("payload", [{}, ["key_id"], "text"], ids=str)
+def test_approving_a_damaged_request_ends_it_without_a_key(db, payload):
+    change_id = ask(db).change_request.change_id
+    change(db, ChangeRequest, ChangeRequest.change_id, change_id, payload=payload)
+    assert approve(db, change_id).status == "failed"
+    assert stored(db, change_id).status == "failed" and new_keys(db) == []
 
 
 @pytest.mark.parametrize("column", ["key_id", "key_hash"])

@@ -1,27 +1,32 @@
 """Tenants and tenant API keys (moved from ``app/api/routes.py`` in v1.6.5 D5, router split rule).
 
 Paths and response models are unchanged. v1.6.6 D6: the three key endpoints also admit ``tenant_admin`` for its own
-tenant; ``app/services/api_key_admin.py`` decides which roles it may issue and revoke.
+tenant; ``app/services/api_key_admin.py`` decides which roles it may issue and revoke. v1.6.6 D12: a platform role is
+never issued here at once, but answered with ``202`` and a change request that a second person approves.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.common import _event_actor
+from app.api.routers.change_requests import api_requester
 from app.core.config import get_settings
 from app.infra.postgres import get_session
 from app.models.tenant import TenantApiKey
 from app.schemas.audit import (
     ApiKeyCreateRequest,
     ApiKeyCreateResponse,
+    ApiKeyPendingResponse,
     ApiKeyRecord,
     TenantCreateRequest,
     TenantRecord,
     TenantUpdateRequest,
 )
+from app.services import change_requests
 from app.services.api_key_admin import (
     ApiKeyActor,
     ApiKeyAdminError,
@@ -44,11 +49,14 @@ from app.services.auth import (
     auth_error,
     get_auth_context,
     is_platform,
+    is_platform_role,
     require_role,
     require_tenant_scope,
 )
 
 router = APIRouter(prefix="/v1", tags=["agent"])
+
+NO_STORE = {"Cache-Control": "no-store"}  # v1.6.6 D13: an answer that holds a new key is never cached
 
 
 class ApiKeyRevokeRequest(BaseModel):
@@ -165,10 +173,32 @@ async def get_tenant_api_keys(
     return await _key_records(session, auth_context, await list_tenant_api_keys(session, tenant_id=tenant_id))
 
 
-@router.post("/tenants/{tenant_id}/api-keys", response_model=ApiKeyCreateResponse)
+async def _request_platform_key(
+    session: AsyncSession, auth_context: AuthContext, tenant_id: str, payload: ApiKeyCreateRequest
+) -> JSONResponse:
+    """v1.6.6 D12 / D13: store the request and answer ``202`` with the key, which does not work before the approval."""
+    outcome = await change_requests.execute_or_request(
+        session,
+        get_settings(),
+        change_requests.API_KEY_ISSUE_PLATFORM,
+        {**payload.model_dump(), "actor": ApiKeyActor.from_auth(auth_context), "tenant_id": tenant_id},
+        api_requester(auth_context),
+    )
+    view = change_requests.pending_response(outcome)
+    key = {**view["change_request"]["payload"], "plaintext_key": outcome.one_time_secret, "active": False}
+    body = ApiKeyPendingResponse.model_validate({**view, "api_key": key})
+    return JSONResponse(status_code=202, content=body.model_dump(mode="json"), headers=NO_STORE)
+
+
+@router.post(
+    "/tenants/{tenant_id}/api-keys",
+    response_model=ApiKeyCreateResponse,
+    responses={202: {"model": ApiKeyPendingResponse, "description": "Platform role: a second person must approve it."}},
+)
 async def post_tenant_api_key(
     tenant_id: str,
     payload: ApiKeyCreateRequest,
+    response: Response,
     auth_context: AuthContext = Depends(get_auth_context),
     session: AsyncSession = Depends(get_session),
 ):
@@ -178,9 +208,19 @@ async def post_tenant_api_key(
     issuer = issuer_of(actor)
     shown = await project_issuers(session, actor, [issuer])  # first: once the key is committed no query may fail
     try:
-        issued = await issue_api_key(session, actor=actor, tenant_id=tenant_id, name=payload.name, role=payload.role)
+        if is_platform_role(payload.role):
+            return await _request_platform_key(session, auth_context, tenant_id, payload)
+        issued = await issue_api_key(
+            session,
+            actor=actor,
+            tenant_id=tenant_id,
+            name=payload.name,
+            role=payload.role,
+            expires_in_days=payload.expires_in_days,
+        )
     except ApiKeyAdminError as exc:
         raise _key_admin_error(exc) from exc
+    response.headers.update(NO_STORE)
     record = ApiKeyRecord.model_validate(issued.record).model_copy(update={"issued_by_key_id": shown[issuer]})
     return ApiKeyCreateResponse(**record.model_dump(), plaintext_key=issued.plaintext)
 

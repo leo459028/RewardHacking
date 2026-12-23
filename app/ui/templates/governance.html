@@ -10,12 +10,7 @@
   {% if can("runs.submit", "playground") %}<a class="button" href="/dashboard/playground">New Test Run</a>{% endif %}
 </div>
 
-{% if newly_created_key %}
-<section class="panel" style="border: 1px solid #2b6cb0;">
-  <h2>One-Time API Key Issued <span class="heading-note">請立即複製妥善保存</span></h2>
-  <p><strong>Key Name:</strong> {{ newly_created_key_name }} | <strong>Raw Secret Key:</strong> <code>{{ newly_created_key }}</code></p>
-</section>
-{% endif %}
+{% include "_new_api_key.html" %}
 
 <section class="panel">
   <form class="filters" method="get">
@@ -71,14 +66,14 @@
   </div>
   <div class="panel">
     <h2>Issue Tenant API Key <span class="heading-note">簽發租戶 API 金鑰</span></h2>
-    {% if governance_error %}<div class="error" role="alert" data-testid="api-key-role-error">{{ governance_error }}: choose one of the listed roles; no key was created. | 角色無效，未建立金鑰。</div>{% endif %}
+    {% if governance_error %}<div class="error" role="alert" data-testid="{{ 'api-key-role-error' if governance_error == 'invalid_role' else 'api-key-error' }}">{{ governance_error }}: {{ governance_error_text }}</div>{% endif %}
     {% if can("api_keys.manage", "governance") %}<form method="post" action="/dashboard/governance/api-keys" class="form-grid">
       {{ csrf_input() }}
       <label>Tenant ID
         <input name="tenant_id" value="{{ tenant_id or summary.tenant_id }}" required>
       </label>
       <label>Key Name
-        <input name="name" value="v156-portal-key" required>
+        <input name="name" value="v156-portal-key" maxlength="{{ key_name_max_length }}" required>
       </label>
       <label>Role
         <select name="role" data-testid="api-key-role">{% for role in api_key_roles %}<option value="{{ role }}"{% if role == 'operator' %} selected{% endif %}>{{ role }}</option>{% endfor %}</select>
@@ -86,7 +81,8 @@
       <label>&nbsp;
         <button class="button" type="submit">Create API Key</button>
       </label>
-    </form>{% endif %}
+    </form>
+    {% if can("api_keys.manage", "platform") %}<p class="muted" data-testid="api-key-approval-note">A key with the role <code>admin</code> acts on every tenant: a second administrator must approve it, and its tenant must exist. | <code>admin</code> 金鑰可操作所有租戶，須由第二位管理者核准，且租戶必須已存在。</p>{% endif %}{% endif %}
   </div>
 </section>
 
@@ -110,6 +106,33 @@
     </tbody>
   </table>
 </section>
+
+{% if shows_key_requests %}
+<section class="panel" id="pending-platform-keys" data-testid="pending-platform-keys">
+  <h2>Pending Platform Keys <span class="heading-note">待核准的平台金鑰（所有租戶）</span></h2>
+  {% if sign_in_off %}<div class="notice" role="status" data-testid="pending-platform-keys-sign-in-off">Dashboard sign-in is off, so nobody can approve a request here. Use <code>python -m app.jobs.api_keys create</code> in the container. | Dashboard 未啟用登入，無人能核准申請；請在容器內使用 CLI 建立平台金鑰。</div>{% endif %}
+  <table>
+    <thead><tr><th>Change request | 變更申請</th><th>Key</th><th>Name</th><th>Role</th><th>Tenant</th><th>Status</th><th>Key expires | 金鑰到期</th><th>Requested by | 申請者</th><th>Approve before | 核准期限</th></tr></thead>
+    <tbody>
+    {% for item in pending_key_requests %}
+      <tr data-testid="pending-platform-key-row" data-change-id="{{ item.change_id }}">
+        <td><a href="/dashboard/change-requests?status=pending"><code>{{ item.change_id }}</code></a></td>
+        <td>{{ item.payload.key_prefix }}...</td>
+        <td>{{ item.payload.name }}</td>
+        <td>{{ item.payload.role }}</td>
+        <td>{{ item.payload.tenant_id }}</td>
+        <td><span class="status {{ item.status }}">{{ item.status }}</span></td>
+        <td>{{ item.payload.expires_at }}</td>
+        <td>{{ item.requested_by }}</td>
+        <td>{{ item.expires_at }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="9" class="muted">No platform key is waiting for approval. | 沒有待核准的平台金鑰。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
 
 <section class="panel">
   <h2>API Keys <span class="heading-note">API 金鑰</span></h2>

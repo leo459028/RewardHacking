@@ -1452,7 +1452,7 @@
    "header:X-API-Key",
    "path:tenant_id"
   ],
-  "request": "57838cbceaebf98e",
+  "request": "c85315d78e27c3ea",
   "response_200": "d3ab1cded152775e"
  },
  "POST /v1/tenants/{tenant_id}/api-keys/{key_id}/revoke": {

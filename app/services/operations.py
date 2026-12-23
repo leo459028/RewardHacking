@@ -766,8 +766,8 @@ def _dual_control_configured_check(settings: Settings) -> OperationsCheck:
 
     Missing actions warn in production (every APP_ENV other than dev / test, v1.6.3 D19); in dev / test the warning is
     advisory (it does not change the overall gate, like ``dashboard_auth_mode`` and ``audit_chain_integrity``). Unknown
-    names in ``DUAL_CONTROL_ACTIONS`` also warn."""
-    from app.services.change_requests import configured_actions
+    names in ``DUAL_CONTROL_ACTIONS`` also warn. v1.6.6 D12: actions that no setting turns off are named in every case."""
+    from app.services.change_requests import ALWAYS_DUAL_CONTROL, configured_actions
 
     prod = settings.is_production_like
     enabled, unknown = configured_actions(settings)
@@ -781,12 +781,21 @@ def _dual_control_configured_check(settings: Settings) -> OperationsCheck:
     else:
         status, advisory = "pass", False
         detail = f"Dual control is on for {', '.join(sorted(enabled))}."
+    always_on = sorted(ALWAYS_DUAL_CONTROL)
+    detail += f" Always on, whatever the setting: {', '.join(always_on)}."
     return OperationsCheck(
         check_key="dual_control_configured",
         status=status,
         title="Dual control configured",
         detail=detail,
-        metadata={"enabled": sorted(enabled), "missing": missing, "unknown": unknown, "advisory": advisory, "app_env": settings.app_env},
+        metadata={
+            "enabled": sorted(enabled),
+            "always_on": always_on,
+            "missing": missing,
+            "unknown": unknown,
+            "advisory": advisory,
+            "app_env": settings.app_env,
+        },
     )
 
 

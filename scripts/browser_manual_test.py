@@ -30,6 +30,16 @@ def e2e_credentials() -> dict[str, tuple[str, str]]:
     return creds
 
 
+def _dashboard_request(owner, method: str, url: str, **options):
+    """Send one request with the browser's session. Playwright lists the request headers, session cookie included, in the text
+    of a connection error or timeout, and that text ends up in the gate's log: only the kind of error is passed on."""
+    try:
+        return owner.request.fetch(url, method=method, **options)
+    except Exception as exc:
+        kind = type(exc).__name__
+    raise AssertionError(f"{method} {url.split('?')[0]} failed ({kind})")
+
+
 def sign_in(page, base_url: str, username: str, secret: str) -> None:
     page.goto(f"{base_url}/dashboard/login")
     page.fill('input[name="username"]', username)
@@ -1341,7 +1351,7 @@ def run_manual_test_suite(
             aux.close()
             print(f"[Scenario 12.1] Wrong password shows the generic sign-in error; {auditor_user} (auditor) reads every view without write controls; /dashboard/admin/users -> 403 users.manage")
 
-            no_token = second.request.post(f"{base_url}/dashboard/approvals/expire-stale", max_redirects=0)
+            no_token = _dashboard_request(second, "POST", f"{base_url}/dashboard/approvals/expire-stale", max_redirects=0)
             assert no_token.status == 403 and no_token.json()["error"]["code"] == "csrf_token_invalid", no_token.text()
             print(f"[Scenario 12.2] POST /dashboard/approvals/expire-stale without a CSRF token as {admin2_user} -> 403 csrf_token_invalid")
 
@@ -1444,7 +1454,7 @@ def run_manual_test_suite(
             response = auditor_page.goto(f"{base_url}/dashboard/sandbox")
             assert response is not None and response.status == 200
             assert auditor_page.locator("#sandbox-conformance-button").count() == 0
-            refused = auditor_page.request.post(f"{base_url}/dashboard/sandbox/conformance", max_redirects=0)
+            refused = _dashboard_request(auditor_page, "POST", f"{base_url}/dashboard/sandbox/conformance", max_redirects=0)
             assert refused.status == 403, refused.status
             auditor_context.close()
             print("[Scenario 16.1] Auditor reads /dashboard/sandbox without the Run conformance button; POST -> 403")
@@ -1611,7 +1621,8 @@ def run_manual_test_suite(
             response = auditor_page.goto(f"{base_url}/dashboard/verification")
             assert response is not None and response.status == 200
             assert auditor_page.locator('[data-testid="verification-upload-form"]').count() == 0
-            refused = auditor_page.request.post(f"{base_url}/dashboard/verification/request", form={"run_id": "run_x"}, max_redirects=0)
+            refused = _dashboard_request(
+                auditor_page, "POST", f"{base_url}/dashboard/verification/request", form={"run_id": "run_x"}, max_redirects=0)
             assert refused.status == 403, refused.status
             if platform_run_id:
                 auditor_page.goto(f"{base_url}/dashboard/runs/{platform_run_id}")
@@ -1699,8 +1710,11 @@ def run_manual_test_suite(
 
         # Scenario 23.1 (v1.6.6 D7): a temporary tenant_admin account of the same tenant sees only its tenant, is offered
         # the delegable roles, issues and revokes its own key, and cannot revoke a key the platform manages.
+        users_page = "/dashboard/admin/users"
+
         def _key_row(view, name: str):
-            return view.locator(f'tr:has(td:text-is("{name}"))')
+            """The row of the key table only: an open platform key request lists the same name (v1.6.6 D17)."""
+            return view.locator(f'tr:has([data-testid="api-key-creator"]):has(td:text-is("{name}"))')
 
         def _issue_key(view, name: str, role: str, check_issued_page=None) -> str:
             """Issue a key on the open Governance page and return its key_id (read from the revoke form)."""
@@ -1737,49 +1751,68 @@ def run_manual_test_suite(
                 page.wait_for_load_state("networkidle")
                 assert f"status_disabled:{username}" in page.inner_text('[data-testid="users-notice"]'), f"{username} is still active"
 
+        def _create_account(username: str, role: str, tenant_id: str, initial_secret: str) -> None:
+            step_up(users_page)
+            page.goto(f"{base_url}{users_page}")
+            create_form = f'form[action="{users_page}"]'
+            page.fill(f'{create_form} input[name="username"]', username)
+            page.select_option(f'{create_form} select[name="role"]', role)
+            page.fill(f'{create_form} input[name="tenant_id"]', tenant_id)
+            page.fill(f'{create_form} input[name="password"]', initial_secret)
+            page.click(f'{create_form} button[type="submit"]')
+            page.wait_for_load_state("networkidle")
+            assert f"created:{username}" in page.inner_text('[data-testid="users-notice"]'), f"{username} was not created"
+
+        def _first_sign_in(context, username: str, initial_secret: str, new_secret: str):
+            """A page of ``context`` signed in as a new account, which has to change its password, so sign_in() does not fit."""
+            view = context.new_page()
+            view.on("console", lambda msg: console_errors.append(f"{msg.type}: {msg.text} @ {view.url}") if msg.type in ("error", "warning") else None)
+            view.on("pageerror", lambda err: page_errors.append(str(err)))
+            view.on("response", lambda resp: failed_requests.append(f"{resp.status} {resp.url}") if resp.status >= 400 else None)
+            view.goto(f"{base_url}/dashboard/login")
+            view.fill('input[name="username"]', username)
+            view.fill('input[name="password"]', initial_secret)
+            view.click('button:has-text("Sign in")')
+            view.wait_for_load_state("networkidle")
+            assert "/dashboard/account" in view.url, "a new account was not sent to change its password"
+            view.fill('input[name="current_password"]', initial_secret)
+            view.fill('input[name="new_password"]', new_secret)
+            view.fill('input[name="confirm_password"]', new_secret)
+            view.click('button:has-text("Change password")')
+            view.wait_for_load_state("networkidle")
+            assert "/dashboard/account" not in view.url, "the password was not changed"
+            return view
+
+        def _clean_up(scenario: str, steps, passed: bool) -> None:
+            """Every step runs whatever happened before it. A failed step never replaces the error of the scenario."""
+            left_behind = []
+            for what, step in steps:
+                try:
+                    step()
+                except Exception as exc:  # noqa: BLE001 - reported below, after the other steps
+                    left_behind.append(f"{what} ({type(exc).__name__})")
+            if left_behind:
+                message = f"[{scenario}] Clean-up failed, check by hand: {'; '.join(left_behind)}"
+                print(message)
+                assert not passed, message
+
         if not session_mode:
             skipped.append("Scenario 23.1 (tenant administrator's key page)")
             print("[Scenario 23.1] Dashboard sign-in is off: the tenant-bound pass needs session mode and is skipped")
         else:
-            users_page = "/dashboard/admin/users"
             tenant_user = f"e2e-tadmin-{uuid.uuid4().hex[:8]}"
             initial_secret, tenant_secret = uuid.uuid4().hex, uuid.uuid4().hex  # exist for this run only
             platform_key_name, own_key_name = f"{role_tag}-platform-managed", f"{role_tag}-own"
             tenant_context = None
             passed = False
             try:
-                step_up(users_page)
-                page.goto(f"{base_url}{users_page}")
-                create_form = f'form[action="{users_page}"]'
-                page.fill(f'{create_form} input[name="username"]', tenant_user)
-                page.select_option(f'{create_form} select[name="role"]', "tenant_admin")
-                page.fill(f'{create_form} input[name="tenant_id"]', role_tenant)
-                page.fill(f'{create_form} input[name="password"]', initial_secret)
-                page.click(f'{create_form} button[type="submit"]')
-                page.wait_for_load_state("networkidle")
-                assert f"created:{tenant_user}" in page.inner_text('[data-testid="users-notice"]')
+                _create_account(tenant_user, "tenant_admin", role_tenant, initial_secret)
                 step_up(role_url)
                 page.goto(f"{base_url}{role_url}")
                 platform_key_id = _issue_key(page, platform_key_name, "auditor")
 
                 tenant_context = browser.new_context(viewport={"width": 1440, "height": 900})
-                tenant_page = tenant_context.new_page()
-                tenant_page.on("console", lambda msg: console_errors.append(f"{msg.type}: {msg.text} @ {tenant_page.url}") if msg.type in ("error", "warning") else None)
-                tenant_page.on("pageerror", lambda err: page_errors.append(str(err)))
-                tenant_page.on("response", lambda resp: failed_requests.append(f"{resp.status} {resp.url}") if resp.status >= 400 else None)
-                # A new account has to change its password at the first sign-in, so sign_in() does not fit here.
-                tenant_page.goto(f"{base_url}/dashboard/login")
-                tenant_page.fill('input[name="username"]', tenant_user)
-                tenant_page.fill('input[name="password"]', initial_secret)
-                tenant_page.click('button:has-text("Sign in")')
-                tenant_page.wait_for_load_state("networkidle")
-                assert "/dashboard/account" in tenant_page.url, "a new account was not sent to change its password"
-                tenant_page.fill('input[name="current_password"]', initial_secret)
-                tenant_page.fill('input[name="new_password"]', tenant_secret)
-                tenant_page.fill('input[name="confirm_password"]', tenant_secret)
-                tenant_page.click('button:has-text("Change password")')
-                tenant_page.wait_for_load_state("networkidle")
-                assert "/dashboard/account" not in tenant_page.url, "the password was not changed"
+                tenant_page = _first_sign_in(tenant_context, tenant_user, initial_secret, tenant_secret)
 
                 def _check_own_page() -> None:
                     roles = tenant_page.eval_on_selector_all('[data-testid="api-key-role"] option', "options => options.map(o => o.value)")
@@ -1803,7 +1836,7 @@ def run_manual_test_suite(
                 tenant_page.goto(f"{base_url}{role_url}")
                 assert "Revoked" in _key_row(tenant_page, own_key_name).inner_text()
                 # An expected refusal, asked outside the page so that it does not count as a failed request.
-                other = tenant_context.request.get(f"{base_url}/dashboard/governance?tenant_id=e2e-other-tenant")
+                other = _dashboard_request(tenant_context, "GET", f"{base_url}/dashboard/governance?tenant_id=e2e-other-tenant")
                 assert other.status == 403, f"another tenant's page answered {other.status}"
                 print(
                     f"[Scenario 23.1] {tenant_user} (tenant_admin of {role_tenant}) is offered {len(TENANT_DELEGABLE_ROLES)} roles; "
@@ -1811,22 +1844,12 @@ def run_manual_test_suite(
                 )
                 passed = True
             finally:
-                # Every step runs whatever happened before it. A failed step never replaces the error of the scenario.
-                left_behind = []
-                for what, step in (
+                _clean_up("Scenario 23.1", (
                     ("the tenant user's browser session", lambda: tenant_context.close() if tenant_context else None),
                     (f"key {own_key_name}", lambda: _revoke_if_active(own_key_name)),
                     (f"key {platform_key_name}", lambda: _revoke_if_active(platform_key_name)),
                     (f"account {tenant_user}", lambda: _disable_account(tenant_user)),
-                ):
-                    try:
-                        step()
-                    except Exception as exc:  # noqa: BLE001 - reported below, after the other steps
-                        left_behind.append(f"{what} ({type(exc).__name__})")
-                if left_behind:
-                    message = f"[Scenario 23.1] Clean-up failed, check by hand: {'; '.join(left_behind)}"
-                    print(message)
-                    assert not passed, message
+                ), passed)
 
         # Scenario 24 (v1.6.5 D10-D20): import two self-written rh-trajectory/1 lines (never TRACE data), dry run first,
         # then a benchmark run over the imported corpus shows the shadow trajectory detector, the evasion table, the
@@ -1900,10 +1923,12 @@ def run_manual_test_suite(
         print(f"[Scenario 24] {traj_corpus}: dry run stored nothing, import stored 2; {traj_run_id} shows trajectory (shadow) with TR-002, evasion table, caveats, contrastive not enabled; retired")
 
         # Scenario 25 (v1.6.5 D8): an admin API key outside the default tenant makes platform_api_keys warn with its key
-        # id; after revoking it the key is no longer listed. Nothing else on the stack is changed.
-        platform_tenant = "manual-qa-tenant"
-        platform_url = f"/dashboard/governance?tenant_id={platform_tenant}"
+        # id; after revoking it the key is no longer listed. v1.6.6 D12: such a key is only requested here and works after
+        # a second platform administrator (a temporary account) approved it. The key itself is never read or printed.
+        platform_tenant = "manual-qa-tenant"  # the same tenant as role_tenant, so the 23.1 helpers apply
+        platform_url = role_url
         platform_name = f"e2e-platform-{uuid.uuid4().hex[:8]}"
+        pending_url = "/dashboard/change-requests?status=pending"
 
         def _platform_row() -> str:
             page.goto(f"{base_url}/dashboard/operations")
@@ -1911,29 +1936,112 @@ def run_manual_test_suite(
             assert row.count() == 1, "the platform_api_keys check is missing from /dashboard/operations"
             return row.inner_text()
 
-        platform_before = _platform_row()
-        step_up(platform_url)
-        page.goto(f"{base_url}{platform_url}")
-        page.fill(f'{key_form} input[name="tenant_id"]', platform_tenant)
-        page.fill(f'{key_form} input[name="name"]', platform_name)
-        page.select_option(f'{key_form} select[name="role"]', "admin")
-        page.click(f'{key_form} button[type="submit"]')
-        page.wait_for_load_state("networkidle")
-        page.goto(f"{base_url}{platform_url}")
-        platform_key_row = page.locator(f'tr:has(td:text-is("{platform_name}"))')
-        assert platform_key_row.count() == 1, "the admin key is not listed"
-        platform_key_id = (platform_key_row.locator('form[action$="/revoke"]').get_attribute("action") or "").rstrip("/").split("/")[-2]
-        warned = _platform_row()
-        assert "warn" in warned and platform_key_id in warned, warned
-        step_up(platform_url)
-        page.goto(f"{base_url}{platform_url}")
-        page.locator(f'form[action="/dashboard/governance/tenants/{platform_tenant}/api-keys/{platform_key_id}/revoke"] button').click()
-        page.wait_for_load_state("networkidle")
-        platform_after = _platform_row()
-        assert platform_key_id not in platform_after, platform_after
-        if "pass" in platform_before.split()[:1]:
-            assert platform_after.split()[:1] == ["pass"], platform_after
-        print(f"[Scenario 25] {platform_key_id} (admin, {platform_tenant}) made platform_api_keys warn; revoked, no longer listed ({platform_after.split()[0]})")
+        def _request_row(view, name: str):
+            return view.locator(f'tr[data-testid="change-request-row"]:has([data-testid="platform-key-name"]:text-is("{name}"))')
+
+        def _cancel_if_pending(name: str) -> None:
+            """As the requester; does nothing for a request that was never made or is already decided."""
+            step_up(pending_url)
+            page.goto(f"{base_url}{pending_url}")
+            button = _request_row(page, name).locator('[data-testid="change-request-cancel"]')
+            if button.count():
+                button.click()
+                page.wait_for_load_state("networkidle")
+                page.goto(f"{base_url}{pending_url}")
+                assert _request_row(page, name).count() == 0, f"the request for {name} is still pending"
+
+        if not session_mode:
+            # Nobody can approve, and the request could not be cancelled here either, so none is made.
+            skipped.append("Scenario 25 (platform key request, approval and platform_api_keys warn)")
+            _platform_row()
+            page.goto(f"{base_url}{platform_url}")
+            assert page.locator('[data-testid="pending-platform-keys-sign-in-off"]').count() == 1, "the page does not say that nobody can approve"
+            print("[Scenario 25] Dashboard sign-in is off: nobody can approve a platform key; request and approval are skipped")
+        else:
+            platform_before = _platform_row()
+            approver_user = f"e2e-padmin-{uuid.uuid4().hex[:8]}"
+            approver_initial, approver_secret = uuid.uuid4().hex, uuid.uuid4().hex  # exist for this run only
+            approver_context = None
+            passed = False
+            try:
+                _create_account(approver_user, "admin", "", approver_initial)
+
+                step_up(platform_url)
+                page.goto(f"{base_url}{platform_url}")
+                page.fill(f'{key_form} input[name="tenant_id"]', platform_tenant)
+                page.fill(f'{key_form} input[name="name"]', platform_name)
+                page.select_option(f'{key_form} select[name="role"]', "admin")
+                page.click(f'{key_form} button[type="submit"]')
+                page.wait_for_load_state("networkidle")
+                shown = page.locator('[data-testid="api-key-error"]').all_inner_texts()  # a fixed message, never the key
+                assert page.locator('[data-testid="requested-key"]').count() == 1, f"no platform key was requested: {shown}"
+                requested_page = page.content()  # holds the new key: only fixed messages in these asserts
+                assert "Platform API Key Requested" in requested_page, "the heading of a requested key is missing"
+                assert "Not active until approved | 核准後才生效" in requested_page, "the page does not say that the key is inactive"
+                change_id = page.inner_text('[data-testid="requested-key-change-id"]').strip()
+                key_expires = page.inner_text('[data-testid="requested-key-expires"]').strip()
+                assert change_id.startswith("chg_") and key_expires, (change_id, key_expires)
+
+                page.goto(f"{base_url}{platform_url}")
+                assert page.locator(f'[data-testid="pending-platform-key-row"][data-change-id="{change_id}"]').count() == 1
+                assert _key_row(page, platform_name).count() == 0, "the key is listed before it was approved"
+                page.goto(f"{base_url}{pending_url}")
+                own_row = page.locator(f'tr[data-testid="change-request-row"][data-change-id="{change_id}"]')
+                requested_key = own_row.locator('[data-testid="platform-key-request"]').inner_text()
+                platform_key_id = re.search(r"key_[0-9a-f]{12}", requested_key).group()
+                assert own_row.locator('[data-testid="platform-key-expires"]').inner_text().strip() == key_expires
+                assert own_row.locator('[data-testid="change-request-approve"]').count() == 0, "the requester is offered Approve"
+                assert platform_key_id not in _platform_row(), "a key that was not approved is listed"
+
+                # An expected refusal, sent outside the page so that it does not count as a failed request.
+                step_up(pending_url)
+                page.goto(f"{base_url}{pending_url}")
+                token = own_row.locator('input[type="hidden"]').get_attribute("value")
+                csrf_field = own_row.locator('input[type="hidden"]').get_attribute("name")
+                refusal = _dashboard_request(
+                    page, "POST", f"{base_url}/dashboard/change-requests/{change_id}/approve", form={csrf_field: token})
+                assert refusal.status == 403, f"approving the own request answered {refusal.status}"
+                assert refusal.json()["error"]["code"] == "change_request_self_approval_forbidden", refusal.json()
+
+                approver_context = browser.new_context(viewport={"width": 1440, "height": 900})
+                approver_page = _first_sign_in(approver_context, approver_user, approver_initial, approver_secret)
+                reauth(approver_page, base_url, approver_secret, pending_url)
+                approver_page.goto(f"{base_url}{pending_url}")
+                approve = approver_page.locator(f'tr[data-change-id="{change_id}"] [data-testid="change-request-approve"]')
+                approve.click()
+                approver_page.wait_for_load_state("networkidle")
+                failed = approver_page.locator('[data-testid="change-request-error"]').all_inner_texts()
+                assert not failed, f"the approval was refused: {failed}"
+                decided = approver_page.inner_text('[data-testid="change-request-message"]')
+                assert f"{change_id} approved and executed" in decided, decided
+
+                page.goto(f"{base_url}{platform_url}")
+                platform_key_row = _key_row(page, platform_name)
+                assert platform_key_row.count() == 1, "the admin key is not listed"
+                action = platform_key_row.locator('form[action$="/revoke"]').get_attribute("action") or ""
+                assert action.rstrip("/").split("/")[-2] == platform_key_id, "the listed key is not the requested one"
+                warned = _platform_row()
+                assert "warn" in warned and platform_key_id in warned, warned
+                step_up(platform_url)
+                page.goto(f"{base_url}{platform_url}")
+                page.locator(f'form[action="/dashboard/governance/tenants/{platform_tenant}/api-keys/{platform_key_id}/revoke"] button').click()
+                page.wait_for_load_state("networkidle")
+                platform_after = _platform_row()
+                assert platform_key_id not in platform_after, platform_after
+                if "pass" in platform_before.split()[:1]:
+                    assert platform_after.split()[:1] == ["pass"], platform_after
+                print(
+                    f"[Scenario 25] {change_id}: own approval refused, {approver_user} approved; {platform_key_id} (admin, "
+                    f"{platform_tenant}) made platform_api_keys warn; revoked, no longer listed ({platform_after.split()[0]})"
+                )
+                passed = True
+            finally:
+                _clean_up("Scenario 25", (
+                    (f"change request for {platform_name}", lambda: _cancel_if_pending(platform_name)),
+                    (f"key {platform_name}", lambda: _revoke_if_active(platform_name)),
+                    ("the approver's browser session", lambda: approver_context.close() if approver_context else None),
+                    (f"account {approver_user}", lambda: _disable_account(approver_user)),
+                ), passed)
 
         page.goto(f"{base_url}/dashboard/observability")
         obs_html = page.content()

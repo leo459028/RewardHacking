@@ -711,6 +711,8 @@ def test_change_requests_never_touch_runs_kafka_or_leases(client, session_factor
 def test_operations_check_dual_control_configured(env, actions, status, advisory):
     check = operations._dual_control_configured_check(Settings(_env_file=None, app_env=env, dual_control_actions=actions))
     assert check.check_key == "dual_control_configured" and check.status == status and check.metadata["advisory"] is advisory
+    # v1.6.6 D12: no setting turns this one off, so it is named whatever the setting is
+    assert check.metadata["always_on"] == ["api_key.issue_platform"] and check.detail.endswith("whatever the setting: api_key.issue_platform.")
 
 
 def test_dual_control_check_is_in_the_operations_readiness(client):

@@ -691,7 +691,13 @@ def test_v163_key_created_through_the_api_with_auth_off_warns_until_revoked(monk
     _env(monkeypatch, APP_ENV="dev", AUTH_ENABLED="false", DASHBOARD_AUTH_MODE="off")
     _seed(session_factory)
     with _client(session_factory) as client:
-        created = client.post("/v1/tenants/default/api-keys", json={"name": "made-without-auth", "role": "admin"})
+        # v1.6.6 D12: a platform role is only requested, also with authentication off, so no key exists to warn about.
+        requested = client.post("/v1/tenants/default/api-keys", json={"name": "asked-without-auth", "role": "admin"})
+        assert (requested.status_code, requested.json()["api_key"]["active"]) == (202, False)
+        assert client.get("/v1/tenants/default/api-keys").json() == []
+        checks = {item["check_key"]: item for item in client.get("/v1/operations/readiness").json()["checks"]}
+        assert checks["unattributed_api_keys"]["status"] == "pass"
+        created = client.post("/v1/tenants/default/api-keys", json={"name": "made-without-auth", "role": "operator"})
         assert created.status_code == 200, created.text
         key_id = created.json()["key_id"]
         checks = {item["check_key"]: item for item in client.get("/v1/operations/readiness").json()["checks"]}

@@ -10,8 +10,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import tomllib
-from collections.abc import Iterator
-from contextlib import contextmanager
 from logging.config import fileConfig
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -564,25 +562,10 @@ def test_change_requests_may_import_the_key_service():
 # --- Postgres -------------------------------------------------------------------------------------------------------
 
 
-@contextmanager
-def _logging_unchanged() -> Iterator[None]:
-    """Alembic's ``env.py`` configures logging for its own process and disables every existing logger; undo that here,
-    or later tests that read the log find nothing."""
-    known = [logging.getLogger(), *(item for item in logging.Logger.manager.loggerDict.values() if isinstance(item, logging.Logger))]
-    before = [(logger, logger.disabled, logger.level, logger.propagate, logger.handlers[:]) for logger in known]
-    try:
-        yield
-    finally:
-        for logger, disabled, level, propagate, handlers in before:
-            logger.disabled, logger.propagate, logger.handlers[:] = disabled, propagate, handlers
-            logger.setLevel(level)
-
-
 @pytest.fixture(scope="module")
 def migrated_dsn():
     with pg.scratch_database("rh_v166_key_issuer") as dsn:
-        with _logging_unchanged():
-            pg.alembic(dsn, "upgrade", "head")
+        pg.alembic(dsn, "upgrade", "head")
         yield dsn
 
 
@@ -590,7 +573,7 @@ def test_the_migration_leaves_the_log_of_other_tests_alone(caplog):
     """The same call as in ``migrations/env.py``, so the check needs no database."""
     logger, root = logging.getLogger("tests.v166.log_probe"), logging.getLogger()
     before = (root.level, root.handlers[:])
-    with _logging_unchanged():
+    with pg.logging_unchanged():
         fileConfig(ROOT / "alembic.ini")
         assert logger.disabled is True
     assert (logger.disabled, root.level, root.handlers) == (False, *before)

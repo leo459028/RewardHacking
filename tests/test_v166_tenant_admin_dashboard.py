@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
-from app.models.access import DashboardSession, DashboardUser
+from app.models.access import ChangeRequest, DashboardSession, DashboardUser
 from app.models.agent_run import AgentRun
 from app.models.evaluation_review import TenantEvaluationPolicy
 from app.models.governance_event import GovernanceEvent
@@ -272,10 +272,28 @@ def test_a_tenant_admin_issues_exactly_the_delegable_roles(client, signed_in, se
     assert event.details == {"key_id": key.key_id, "role": role, "key_prefix": plaintext[:8]}
 
 
+def _issue_platform_key(client, signed_in, session_factory, name: str, approver: str) -> None:
+    """v1.6.6 D12: the request writes no key; the approval of a second administrator does."""
+    signed_in(role="admin", username="asker")
+    assert client.post(FORM, data={"tenant_id": OWN, "name": name, "role": "admin"}).status_code == 202
+    assert _new_keys(session_factory) == [] and _events(session_factory, "api_key.created") == []
+    [change_id] = _db(session_factory, _change_ids)
+    signed_in(role="admin", username=approver)
+    done = client.post(f"/dashboard/change-requests/{change_id}/approve", follow_redirects=False)
+    assert done.status_code == 303 and "approved%20and%20executed" in done.headers["location"]
+
+
+async def _change_ids(session) -> list[str]:
+    return list((await session.scalars(select(ChangeRequest.change_id).where(ChangeRequest.status == "pending"))).all())
+
+
 @pytest.mark.parametrize("role", DOMAIN_ROLES + ("admin",))
 def test_a_platform_admin_still_issues_the_other_roles(client, signed_in, seeded, role):
-    signed_in(role="admin")
-    assert client.post(FORM, data={"tenant_id": OWN, "name": "by platform", "role": role}).status_code == 200
+    if role == "admin":
+        _issue_platform_key(client, signed_in, seeded, "by platform", "approver")
+    else:
+        signed_in(role="admin")
+        assert client.post(FORM, data={"tenant_id": OWN, "name": "by platform", "role": role}).status_code == 200
     assert [(key.tenant_id, key.role) for key in _new_keys(seeded)] == [(OWN, role)]
 
 
@@ -593,8 +611,11 @@ def _reasons(client, signed_in) -> list[tuple[str, str, str]]:
 
 @pytest.mark.parametrize("name", ["admin", "operator"])
 def test_a_username_that_is_a_role_does_not_rewrite_the_role(client, signed_in, seeded, name):
-    signed_in(role="admin", username=name)
-    assert client.post(FORM, data={"tenant_id": OWN, "name": "k1", "role": name}).status_code == 200
+    if name == "admin":  # the actor of the event is the approver
+        _issue_platform_key(client, signed_in, seeded, "k1", name)
+    else:
+        signed_in(role="admin", username=name)
+        assert client.post(FORM, data={"tenant_id": OWN, "name": "k1", "role": name}).status_code == 200
     assert ("platform", "api_key.created", f"API key k1 ({name}) issued for tenant {OWN}.") in _reasons(client, signed_in)
 
 

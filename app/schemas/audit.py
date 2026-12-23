@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
+
+from app.models.tenant import TenantApiKey
+
+API_KEY_NAME_MAX_LENGTH: int = TenantApiKey.__table__.c.name.type.length  # the column decides, for every entry point
 
 
 class RunRecord(BaseModel):
@@ -151,8 +155,10 @@ class TenantRecord(BaseModel):
 
 
 class ApiKeyCreateRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=128)
+    name: str = Field(min_length=1, max_length=API_KEY_NAME_MAX_LENGTH)
     role: str
+    # v1.6.6 D10: whole days; the limits depend on the role and are the service's (``resolve_api_key_expiry``).
+    expires_in_days: StrictInt | None = None
 
 
 class ApiKeyRecord(BaseModel):
@@ -173,6 +179,68 @@ class ApiKeyRecord(BaseModel):
 
 class ApiKeyCreateResponse(ApiKeyRecord):
     plaintext_key: str
+
+
+class ApiKeyPendingPayload(BaseModel):
+    """v1.6.6 D13: the requested key as every reader of the change request sees it; its hash is not shown."""
+
+    key_id: str
+    key_prefix: str
+    name: str
+    role: str
+    tenant_id: str
+    expires_at: str
+    issued_by: str
+
+
+class ApiKeyPendingChangeRequest(BaseModel):
+    """The stored request, with the fields and texts of ``GET /v1/change-requests/{change_id}``."""
+
+    change_id: str
+    action: str
+    action_label: str
+    required_permission: str
+    target_ref: str
+    tenant_id: str | None
+    payload: ApiKeyPendingPayload
+    payload_digest: str
+    status: str
+    requested_by: str
+    requested_reason: str
+    requested_at: str
+    decided_by: str
+    decision_reason: str
+    decided_at: str | None
+    expires_at: str
+    executed_at: str | None
+    execution: dict[str, Any]
+    error: dict[str, Any]
+    error_code: str
+
+
+class ApiKeyPendingKey(BaseModel):
+    """The key that works once the request is approved. The plaintext is shown here only and is not stored."""
+
+    key_id: str
+    key_prefix: str
+    name: str
+    role: str
+    tenant_id: str
+    expires_at: datetime
+    plaintext_key: str = Field(repr=False)
+    active: Literal[False]
+
+
+class ApiKeyPendingResponse(BaseModel):
+    """v1.6.6 D13: the ``202`` answer for a platform role. It is sent as a ``JSONResponse``, which no ``response_model``
+    filters, so the body must be this model's own output."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)  # an error text ends in the log; the input holds the plaintext
+
+    status: str
+    created: bool
+    change_request: ApiKeyPendingChangeRequest
+    api_key: ApiKeyPendingKey
 
 
 class OperationsEvidenceCreateRequest(BaseModel):

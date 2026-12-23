@@ -111,11 +111,18 @@ def _create_active_tenant_key(client: TestClient) -> None:
         },
     )
     assert tenant.status_code == 200
-    key = client.post(
+    # v1.6.6 D12: a platform role waits for a second person; the active key of this helper has another role.
+    requested = client.post(
         "/v1/tenants/default/api-keys",
         json={"name": "v1 admin", "role": "admin"},
     )
+    assert (requested.status_code, requested.json()["api_key"]["active"]) == (202, False)
+    key = client.post(
+        "/v1/tenants/default/api-keys",
+        json={"name": "v1 operator", "role": "operator"},
+    )
     assert key.status_code == 200
+    assert key.json()["status"] == "active"
 
 
 def _post_evidence(client: TestClient, evidence_type: str, status: str = "pass") -> None:

@@ -57,7 +57,13 @@ from app.services.api_key_admin import (
     issuer_of,
     lock_issuer,
 )
-from app.services.api_key_provenance import ISSUER_AUTH_DISABLED, ISSUER_DASHBOARD_PREFIX, ISSUER_ENV
+from app.services.api_key_provenance import (
+    CREATOR_KEY,
+    ISSUER_AUTH_DISABLED,
+    ISSUER_DASHBOARD_PREFIX,
+    ISSUER_ENV,
+    creators_for_keys,
+)
 from app.services.auth import (
     ApiKeyExpiryError,
     generate_api_key,
@@ -691,6 +697,15 @@ def _identity(requester: dict[str, Any]) -> str:
     return str(requester.get("user_id") or requester.get("actor") or "")
 
 
+def _object(value: Any) -> dict[str, Any]:
+    """A stored JSON value read as an object; one damaged row must not break the pages and requests of everyone."""
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _requester_of(result: Any) -> dict[str, Any]:
+    return _object(_object(result).get("requester"))
+
+
 async def _lock_requester(session: AsyncSession, action: str, requester: dict[str, Any]) -> None:
     """D14: the first lock of a transaction that needs one, before ``lock_issuer`` and before any row is written."""
     await _lock_target(session, action, f"requester:{_identity(requester)}")
@@ -700,7 +715,7 @@ async def _check_pending_key_requests(session: AsyncSession, requester: dict[str
     """D13: one requester has a limited number of open key requests. Counted inside the requester's lock."""
     await _lock_requester(session, API_KEY_ISSUE_PLATFORM, requester)
     stmt = select(ChangeRequest.result).where(ChangeRequest.action == API_KEY_ISSUE_PLATFORM, ChangeRequest.status == PENDING)
-    pending = [(result or {}).get("requester") or {} for result in (await session.scalars(stmt)).all()]
+    pending = [_requester_of(result) for result in (await session.scalars(stmt)).all()]
     if sum(_identity(other) == _identity(requester) for other in pending) >= MAX_PENDING_KEY_REQUESTS:
         raise ChangeRequestError(
             "too_many_pending_key_requests",
@@ -815,7 +830,7 @@ async def _load_pending(session: AsyncSession, settings: Settings, change_id: st
 
 
 def requester_user_id(cr: ChangeRequest) -> str:
-    return str(((cr.result or {}).get("requester") or {}).get("user_id") or "")
+    return str(_requester_of(cr.result).get("user_id") or "")
 
 
 def _check_decider(cr: ChangeRequest, approver: Principal | None, settings: Settings) -> Principal:
@@ -842,19 +857,32 @@ def _check_decider(cr: ChangeRequest, approver: Principal | None, settings: Sett
     return approver
 
 
-async def _check_not_own_key(session: AsyncSession, cr: ChangeRequest, approver: Principal) -> None:
-    """v1.6.6 D12: whoever decides did not issue the requesting key, directly or through other keys.
+async def made_with_own_key(session: AsyncSession, cr: ChangeRequest, account: Principal) -> bool:
+    """v1.6.6 D12: ``account`` issued the key that made this request, directly or through other keys.
 
-    Only for actions that always need a second person: such a key would otherwise let one account take both steps. Keys
-    without a recorded issuer (from before v1.6.6) end the search."""
+    Only for actions that always need a second person: such a key would otherwise let one account take both steps. A key
+    from before v1.6.6 has no recorded issuer; its creation event names the creator."""
     if cr.action not in ALWAYS_DUAL_CONTROL or not isinstance(cr.payload, dict):
-        return
-    own, visited = f"{ISSUER_DASHBOARD_PREFIX}{approver.user_id}", set()
+        return False
+    visited: set[str] = set()
     issued_by = str(cr.payload.get("issued_by") or "")
     while (key_id := issuer_key_id(issued_by)) and key_id not in visited:
         visited.add(key_id)
-        issued_by = await session.scalar(select(TenantApiKey.issued_by_key_id).where(TenantApiKey.key_id == key_id)) or ""
-    if issued_by == own:
+        columns = select(TenantApiKey.key_id, TenantApiKey.tenant_id, TenantApiKey.issued_by_key_id)  # loads no object
+        key = (await session.execute(columns.where(TenantApiKey.key_id == key_id))).one_or_none()
+        if key is None:
+            return False
+        issued_by = key.issued_by_key_id or ""
+        if not issued_by:
+            creator = (await creators_for_keys(session, [key]))[key_id]
+            if creator.actor == account.actor:
+                return True
+            issued_by = creator.actor.removeprefix("key:") if creator.kind == CREATOR_KEY else ""
+    return issued_by == f"{ISSUER_DASHBOARD_PREFIX}{account.user_id}"
+
+
+async def _check_not_own_key(session: AsyncSession, cr: ChangeRequest, approver: Principal) -> None:
+    if await made_with_own_key(session, cr, approver):
         raise ChangeRequestError(
             "change_request_self_approval_forbidden",
             "This request was made with an API key that you issued; another administrator has to decide it.",
@@ -884,7 +912,7 @@ async def _finish(
     """Move an ``approved`` request to its last status with its event; ``False`` when another session closed it first.
 
     Does not commit. The conditional UPDATE also waits for a transaction that is still closing the same request."""
-    requester = dict((cr.result or {}).get("requester") or {})
+    requester = _requester_of(cr.result)
     closed = await session.execute(
         update(ChangeRequest)
         .where(ChangeRequest.change_id == cr.change_id, ChangeRequest.status == APPROVED)
@@ -919,7 +947,7 @@ async def _close_approved(
     )
     if cr is None:
         return False
-    spec, payload = SPECS[cr.action], dict(cr.payload or {})
+    spec, payload = SPECS[cr.action], _object(cr.payload)
     if look_first and await spec.applied(session, payload):
         reason = f"{ACTION_LABELS[cr.action]} had been executed; the request was still open."
         closed = await _finish(session, cr, EXECUTED, actor=actor, reason=reason, outcome={"execution": spec.summary(payload)})
@@ -947,13 +975,13 @@ async def _execute_atomic(
     Locks: requester, then issuer (in ``check``), then the rows. A failure is recorded in a new session. When the last
     commit fails, its result is unknown (it may have arrived), so the database is asked before anything is recorded.
     When not even that works, nothing is concluded: the request stays ``approved`` for ``expire_stale()``."""
-    spec, change_id, payload = SPECS[cr.action], cr.change_id, dict(cr.payload or {})
+    spec, change_id, payload = SPECS[cr.action], cr.change_id, _object(cr.payload)
     ctx = ExecContext(
         actor=approver.actor, role=approver.role, state_store=state_store, change_id=change_id, requested_by=cr.requested_by
     )
     committing = False
     try:
-        await _lock_requester(session, cr.action, (cr.result or {}).get("requester") or {})
+        await _lock_requester(session, cr.action, _requester_of(cr.result))
         await spec.check(session, settings, payload)
         execution = spec.summary(await spec.execute(session, settings, payload, ctx))
         reason = f"{ACTION_LABELS[cr.action]} executed."
@@ -1013,8 +1041,8 @@ async def approve(
     spec = SPECS[cr.action]
     if spec.atomic:
         return await _execute_atomic(session, settings, cr, approver, state_store)
-    payload = dict(cr.payload or {})
-    requester = dict((cr.result or {}).get("requester") or {})
+    payload = _object(cr.payload)
+    requester = _requester_of(cr.result)
     try:
         await spec.check(session, settings, payload)
         result = await spec.execute(session, settings, payload, ExecContext(actor=approver.actor, role=approver.role, state_store=state_store, change_id=cr.change_id))
@@ -1095,12 +1123,16 @@ async def _close_interrupted(session: AsyncSession, now: datetime) -> None:
     """D13: end the atomic requests that were approved but never finished (the process stopped, or the database did).
 
     A request that is being closed right now is locked and skipped. Each one has a session of its own: a row that cannot
-    be concluded (damaged payload, failing lookup) stays ``approved``, is logged and does not keep the others open."""
+    be concluded (damaged payload, failing lookup) stays ``approved``, is logged and does not keep the others open. The
+    caller's connection goes back to the pool first: waiting for a second one while holding it could block everybody."""
     atomic = [action for action, spec in SPECS.items() if spec.atomic]
     stmt = select(ChangeRequest.change_id).where(
         ChangeRequest.action.in_(atomic), ChangeRequest.status == APPROVED, ChangeRequest.decided_at < now - INTERRUPTED_AFTER
     )
-    for change_id in (await session.scalars(stmt)).all():
+    change_ids = list((await session.scalars(stmt)).all())
+    if change_ids:
+        await session.commit()
+    for change_id in change_ids:
         message = "The execution was interrupted and nothing was changed; submit a new request."
         try:
             async with AsyncSession(session.bind, expire_on_commit=False) as fresh:
@@ -1142,7 +1174,7 @@ async def list_change_requests(
 
 
 def to_dict(cr: ChangeRequest) -> dict[str, Any]:
-    result = dict(cr.result or {})
+    result = _object(cr.result)
     spec = SPECS.get(cr.action)
     return {
         "change_id": cr.change_id,
@@ -1151,7 +1183,7 @@ def to_dict(cr: ChangeRequest) -> dict[str, Any]:
         "required_permission": ACTION_PERMISSIONS.get(cr.action, ""),
         "target_ref": cr.target_ref,
         "tenant_id": cr.tenant_id,
-        "payload": spec.public_payload(cr.payload or {}) if spec is not None else {},
+        "payload": spec.public_payload(_object(cr.payload)) if spec is not None else {},
         "payload_digest": cr.payload_digest,
         "status": cr.status,
         "requested_by": cr.requested_by,
@@ -1162,8 +1194,8 @@ def to_dict(cr: ChangeRequest) -> dict[str, Any]:
         "decided_at": iso_utc(cr.decided_at),
         "expires_at": iso_utc(cr.expires_at),
         "executed_at": iso_utc(cr.executed_at),
-        "execution": result.get("execution") or {},
-        "error": result.get("error") or {},
+        "execution": _object(result.get("execution")),
+        "error": _object(result.get("error")),
         "error_code": cr.error_code or "",
     }
 
@@ -1192,6 +1224,7 @@ __all__ = [
     "expire_stale",
     "get_change_request",
     "is_enabled",
+    "made_with_own_key",
     "is_requester",
     "list_change_requests",
     "pending_response",
