@@ -62,6 +62,7 @@ PERMISSIONS: dict[str, frozenset[str]] = {
     "tenants.manage": _ADMIN,
     "tenants.disable": _ADMIN,
     "api_keys.manage": _ADMIN_TENANT_ADMIN,  # v1.6.6 D7: own tenant, delegable roles only (api_key_admin decides)
+    "api_keys.issue_platform": _ADMIN,  # v1.6.6 D12: approve a requested platform key; never open to a tenant role
     # evaluation policy and judges
     "evaluation_policy.write": _ADMIN_TENANT_ADMIN,  # add protected paths
     "evaluation_policy.relax": _ADMIN_TENANT_ADMIN,  # remove protected paths (step-up; dual control from P6)
@@ -111,6 +112,7 @@ STEP_UP_PERMISSIONS = frozenset(
         "evaluation_policy.relax",
         "users.manage",
         "api_keys.manage",
+        "api_keys.issue_platform",
         "tenants.disable",
         "pricing.import_apply",
         "change_requests.decide",

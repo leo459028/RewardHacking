@@ -129,6 +129,11 @@ def creator_from_issuer(issuer: str, event: GovernanceEvent | None) -> KeyCreato
     if issuer.startswith(ISSUER_DASHBOARD_PREFIX):
         recorded = creator_from_event(event) if event is not None else None
         name = recorded.actor if recorded is not None and recorded.kind == CREATOR_USER else issuer
+        details = event.details if event is not None and isinstance(event.details, dict) else {}
+        requested_by = details.get("requested_by")
+        if requested_by not in (None, ""):  # v1.6.6 D13: the actor of this event is the approver, not the creator
+            is_user = isinstance(requested_by, str) and re.fullmatch(r"user:[a-z0-9][a-z0-9._@-]{1,63}", requested_by)
+            name = requested_by if is_user else issuer
         return KeyCreator(kind=CREATOR_USER, label=name, actor=name, event_id=event_id)
     return KeyCreator(kind=CREATOR_KEY, label=f"key:{issuer}", actor=f"key:{issuer}", event_id=event_id)
 

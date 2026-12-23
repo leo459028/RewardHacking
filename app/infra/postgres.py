@@ -8,7 +8,9 @@ SessionLocal: async_sessionmaker[AsyncSession] | None = None
 
 def init_engine(settings: Settings):
     global engine, SessionLocal
-    engine = create_async_engine(settings.postgres_dsn, echo=False, pool_pre_ping=True)
+    # hide_parameters (v1.6.6 D13): SQLAlchemy leaves the statement's values out of its error texts. The server's own
+    # DETAIL line can still quote a row, so the text of a database error does not belong in an answer or a log.
+    engine = create_async_engine(settings.postgres_dsn, echo=False, pool_pre_ping=True, hide_parameters=True)
     SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
     return engine
 
