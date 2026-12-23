@@ -71,7 +71,7 @@ These protect the project's purpose (reward-hacking detection). A change that wo
 
 **Stage 1 (during development)**: `python scripts/phase_check.py <test files>` runs ruff, `lint-imports`, `git diff --check`, the secret scan and the targeted tests with `-W error::DeprecationWarning`.
 
-**Phases**: one phase is one session and one topic, testable on its own, about 1,000–1,800 lines including tests. A release is one reviewable theme of about 4–8 phases with one highest-risk change at most (`docs/testing_guide.md` § Release Sizing). A phase too large for one topic splits into a / b (`P2a`, `P2b`). Each phase ends in a consistent state with Stage 1 passing, and updates the plan's progress log. When resuming, read the progress log, run `git status` and `git diff`, and re-run Stage 1 before editing. Finish an incomplete phase before starting the next.
+**Phases**: one phase is one session and one topic, testable on its own, about 1,000–1,800 lines including tests. A release is one reviewable theme of about 4–8 phases with one highest-risk change at most (`docs/testing_guide.md` § Release Sizing). A phase too large for one topic splits into a / b (`P2a`, `P2b`). Each phase ends in a consistent state with Stage 1 passing, and updates the plan's progress log. To resume, read that log, `git status` and `git diff`; re-run Stage 1 unless the tree is clean and its pass at HEAD is logged. Finish an incomplete phase before the next.
 
 **Stage 2 (release gate, once Stage 1 passes)**: `python scripts/release_gate.py --out <summary.md>` runs steps 1–3 and writes a summary to review.
 1. Secret scan, ruff, `git diff --check` and full pytest.

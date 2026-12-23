@@ -204,6 +204,21 @@ def test_release_gate_summary_marks_failures():
     assert "FAILED" in text and "E501 boom" in text and "browser_e2e | skipped" in text
 
 
+@pytest.mark.parametrize("exit_code", [0, 3])
+def test_release_gate_keeps_the_full_browser_output_next_to_the_summary(tmp_path, monkeypatch, exit_code):
+    """The live IDs for docs/test_report.md come from this log, so the E2E does not have to run a second time."""
+    lines = release_gate.TAIL_LINES + 5
+    script = f"import sys; [print(f'[Scenario {{n}}] run_{{n:03d}}') for n in range({lines})]; sys.exit({exit_code})"
+    monkeypatch.setattr(release_gate, "STEPS", (release_gate.Step("browser_e2e", "e2e", (sys.executable, "-c", script), 60),))
+    out = tmp_path / "gate.md"
+
+    assert release_gate.main(["--out", str(out)]) == (1 if exit_code else 0)
+
+    log = (tmp_path / "gate.browser_e2e.log").read_text(encoding="utf-8").splitlines()
+    assert log == [f"[Scenario {n}] run_{n:03d}" for n in range(lines)]
+    assert "gate.browser_e2e.log" in out.read_text(encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # D29 project skills and D33 AGENTS.md slimming
 # ---------------------------------------------------------------------------

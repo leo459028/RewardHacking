@@ -8,6 +8,7 @@ Usage:
 Runs every step in order, records command, exit code, duration and the tail of the output, and extracts the pytest
 pass / fail counts and the Alembic head. ``--out`` writes a Markdown summary to paste (after review) at the top of
 ``docs/test_report.md``; the script never edits the test report itself, so only actual results get recorded.
+With ``--out``, the full browser E2E output (live IDs) is kept next to the summary as ``<summary>.browser_e2e.log``.
 Docker must already be running for the Docker / E2E steps. Exit code is non-zero when any step failed.
 """
 
@@ -41,6 +42,8 @@ class Result:
     seconds: float
     tail: list[str] = field(default_factory=list)
     facts: dict[str, str] = field(default_factory=dict)
+    output: str = ""
+    log: str = ""
 
 
 PY = sys.executable
@@ -129,7 +132,7 @@ def run_step(step: Step, cwd: Path = ROOT) -> Result:
     except FileNotFoundError as exc:
         output, code = f"command not found: {exc}", 127
     seconds = time.perf_counter() - started
-    result = Result(step, code, seconds, output.splitlines()[-TAIL_LINES:], extract_facts(step, output))
+    result = Result(step, code, seconds, output.splitlines()[-TAIL_LINES:], extract_facts(step, output), output)
     print(f"    {'ok' if code == 0 else 'FAILED'} (exit {code}, {seconds:.1f}s) {result.facts or ''}", flush=True)
     return result
 
@@ -152,6 +155,7 @@ def render(results: list[Result], skipped: list[Step]) -> str:
         lines.append(f"| {r.step.key} | `{' '.join(r.step.cmd[1:] if r.step.cmd[0] == PY else r.step.cmd)}` | {r.code} | {r.seconds:.1f} | {facts} |")
     for step in skipped:
         lines.append(f"| {step.key} | skipped | - | - | - |")
+    lines += [line for r in results if r.log for line in ("", f"Full {r.step.key} output: `{r.log}`")]
     failed = [r for r in results if r.code != 0]
     for r in failed:
         lines += ["", f"### {r.step.key} output (last {TAIL_LINES} lines)", "", "```text", *r.tail, "```"]
@@ -177,6 +181,10 @@ def main(argv: list[str] | None = None) -> int:
     for step in steps:
         result = run_step(step)
         results.append(result)
+        if args.out and step.key == "browser_e2e":
+            log = Path(args.out).with_suffix(".browser_e2e.log")
+            log.write_text(result.output, encoding="utf-8", newline="\n")
+            result.log = log.name
         if result.code != 0 and not args.keep_going:
             skipped += [s for s in steps if s not in [r.step for r in results]]
             break
