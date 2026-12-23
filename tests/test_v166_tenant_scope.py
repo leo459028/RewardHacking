@@ -287,6 +287,7 @@ SCOPE_FILES = (
 OUT_OF_SCOPE: dict[str, str] = {
     "app/services/auth.py": "the one place that defines the platform roles and decides on them",
     "app/services/access/users.py": "counts and protects Dashboard admins (DashboardUser.role), which are not API key roles",
+    "app/services/api_key_admin.py": "compares the role of the requested key, not the role of a caller",
     "app/services/operations.py": "counts Dashboard accounts (DashboardUser.role), which are not API key roles",
 }
 
