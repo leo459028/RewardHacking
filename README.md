@@ -68,6 +68,7 @@ Modern AI agents do not merely generate text—they read repositories, mutate co
     - `cache_savings` and `batch_savings` are measured against the shared prices and those of the tenant that has the cost, so displayed savings can change; recorded costs do not. An explicit `pricing_id` on a usage event applies only to a shared price or one of the event's tenant; otherwise the normal price lookup runs.
     - Cost adjustments: `idempotency_key` is unique per tenant, and new `cost_adj_` IDs are longer. After going back to an older release, repeating a key stores a second adjustment.
     - `evaluation_benchmark_gate` uses the newest run that measured the current seed samples with the current evidence settings, so runs of other corpora, splits or settings no longer change it. `evaluation_judge_health` shows only judged runs of tenant `default` over seed and global samples.
+- Dependency removed: `orjson`. The application never called it, and every current release has published security advisories without a fixed version.
 - New settings: `PLATFORM_API_KEY_DEFAULT_TTL_DAYS` (`30`), `PLATFORM_API_KEY_MAX_TTL_DAYS` (`90`) and `API_KEY_MAX_TTL_DAYS` (`365`). Alembic head `202612230001`. Details: [`docs/security.md`](docs/security.md#api-roles-tenant-scope--api-keys-v166), [`docs/api.md`](docs/api.md#api-key-administration-v166), [`docs/dashboard.md`](docs/dashboard.md#4-api-keys-and-platform-key-approval-v166), [`docs/evaluation.md`](docs/evaluation.md) §7.3 and [`docs/configuration.md`](docs/configuration.md).
 
 ### Release History & Evolutionary Context
