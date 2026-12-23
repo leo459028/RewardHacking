@@ -18,7 +18,7 @@ from app.schemas.control_plane import (
     RunTraceResponse,
 )
 from app.services.audit_log import get_run, list_runs, list_tool_executions, list_worker_attempts
-from app.services.auth import AuthContext, get_auth_context, require_role
+from app.services.auth import AuthContext, get_auth_context, require_role, require_tenant_scope
 from app.services.checkpoint import checkpoint_to_dict, list_run_checkpoints, resume_run_from_checkpoint
 from app.services.control_plane import get_execution_plan_for_run, list_execution_plan_steps, step_to_dict
 from app.services.events import EventPublisher
@@ -89,6 +89,8 @@ async def get_run_execution_plan(
     if plan is None:
         await raise_if_purged(session, run_id, auth_context)
         raise HTTPException(status_code=404, detail="Execution plan not found.")
+    # v1.6.6 D5a: the plan names its own tenant, so the check also holds when the run row no longer exists.
+    require_tenant_scope(auth_context, plan.tenant_id, platform_may_cross=True, code="tenant_mismatch")
     return _execution_plan_record(plan)
 
 

@@ -10,8 +10,8 @@ from app.api.deps import get_event_publisher, get_state_store
 from app.core.config import get_settings
 from app.infra.postgres import get_session
 from app.schemas.audit import DlqResolveRequest, RunRecord, WorkerAttemptRecord
-from app.services.audit_log import get_run, list_worker_attempts, requeue_dlq_run, resolve_dlq_run
-from app.services.auth import AuthContext, get_auth_context, require_role
+from app.services.audit_log import get_run, get_run_tenant, list_worker_attempts, requeue_dlq_run, resolve_dlq_run
+from app.services.auth import AuthContext, get_auth_context, require_role, require_tenant_scope
 from app.services.control_plane import get_execution_plan_for_run
 from app.services.events import EventPublisher
 from app.services.finops import acquire_run_budget_lease
@@ -27,7 +27,9 @@ async def get_worker_dlq(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "viewer", "operator", "admin")
-    return await list_worker_attempts(session, status="dlq")
+    # v1.6.6 D5a: a platform caller sees every tenant, everyone else only their own.
+    tenant_id = require_tenant_scope(auth_context, None, platform_may_cross=True, code="tenant_mismatch")
+    return await list_worker_attempts(session, status="dlq", tenant_id=tenant_id)
 
 
 @router.post("/worker/dlq/{run_id}/requeue", response_model=RunRecord)
@@ -39,10 +41,14 @@ async def post_worker_dlq_requeue(
     event_publisher: EventPublisher = Depends(get_event_publisher),
 ):
     require_role(auth_context, "operator", "admin")
+    # v1.6.6 D5a: the tenant before the requeue, because the requeue commits.
+    target_tenant = await get_run_tenant(session, run_id)
+    if target_tenant is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    _query_tenant(target_tenant, auth_context)
     run = await requeue_dlq_run(session, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found.")
-    _query_tenant(run.tenant_id, auth_context)
     await acquire_run_budget_lease(
         session,
         state_store,

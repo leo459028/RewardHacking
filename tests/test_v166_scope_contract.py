@@ -147,7 +147,7 @@ INITIAL_GAPS_BY_PHASE: dict[str, frozenset[Key]] = {
 # What is still open; an endpoint may be open in two phases. A phase that is done becomes ``frozenset()``, and its rows then
 # need a ``test``. Nothing is ever added here without a decision in the plan.
 OPEN_GAPS_BY_PHASE: dict[str, frozenset[Key]] = {
-    "P1b": INITIAL_GAPS_BY_PHASE["P1b"],
+    "P1b": _keys("GET /v1/pricing", "GET /v1/admin/finops/pricing", "GET /v1/admin/finops/pricing/{pricing_id}"),
     "P2a": INITIAL_GAPS_BY_PHASE["P2a"],
     "P2b": INITIAL_GAPS_BY_PHASE["P2b"],
     "P4": INITIAL_GAPS_BY_PHASE["P4"],

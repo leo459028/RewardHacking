@@ -216,13 +216,17 @@ async def list_worker_attempts(
     *,
     run_id: str | None = None,
     status: str | None = None,
+    tenant_id: str | None = None,
     limit: int = 100,
 ) -> list[WorkerAttempt]:
+    """Newest attempts first; ``tenant_id`` limits them to runs of one tenant (v1.6.6 D5a), None = every tenant."""
     stmt = select(WorkerAttempt).order_by(WorkerAttempt.created_at.desc()).limit(limit)
     if run_id:
         stmt = stmt.where(WorkerAttempt.run_id == run_id)
     if status:
         stmt = stmt.where(WorkerAttempt.status == status)
+    if tenant_id is not None:
+        stmt = stmt.join(AgentRun, AgentRun.run_id == WorkerAttempt.run_id).where(AgentRun.tenant_id == tenant_id)
     return list((await session.scalars(stmt)).all())
 
 
@@ -643,6 +647,12 @@ async def get_run(session: AsyncSession, run_id: str) -> AgentRun | None:
     return await session.scalar(select(AgentRun).where(AgentRun.run_id == run_id))
 
 
+async def get_run_tenant(session: AsyncSession, run_id: str) -> str | None:
+    """The tenant of a run, None = no such run. Reads the column only: a loaded run would stay in the session, and the
+    write that follows the check would work on that copy instead of the current row (v1.6.6 D5a)."""
+    return await session.scalar(select(AgentRun.tenant_id).where(AgentRun.run_id == run_id))
+
+
 async def list_incidents(
     session: AsyncSession,
     *,
@@ -829,12 +839,15 @@ async def apply_approval_decision(
     return run
 
 
-async def expire_stale_approvals(session: AsyncSession) -> list[str]:
+async def expire_stale_approvals(session: AsyncSession, *, tenant_id: str | None = None) -> list[str]:
+    """Expire overdue approvals and deny their runs; ``tenant_id`` limits it to one tenant (v1.6.6 D5a), None = all."""
     now = datetime.now(timezone.utc)
     stmt = select(ApprovalEvent).where(
         ApprovalEvent.status == "pending",
         (ApprovalEvent.expired.is_(True)) | (ApprovalEvent.expires_at <= now),
     )
+    if tenant_id is not None:
+        stmt = stmt.join(AgentRun, AgentRun.run_id == ApprovalEvent.run_id).where(AgentRun.tenant_id == tenant_id)
     stale_events = list((await session.scalars(stmt)).all())
     expired_run_ids: list[str] = []
 

@@ -44,6 +44,7 @@ from app.services.auth import (
     auth_error,
     get_auth_context,
     require_role,
+    require_tenant_scope,
 )
 from app.services.audit_log import (
     get_run,
@@ -89,10 +90,14 @@ from app.api.common import _actor, _query_tenant
 router = APIRouter(prefix="/v1", tags=["agent"])
 
 
+_FINOPS_ADMIN_ROLES = frozenset({"super_admin", "finops_admin", "admin"})
+_DEFAULT_PRICING_FILE = PricingImportRequest.model_fields["file_path"].default
+
+
 def _require_finops_admin(auth_context: AuthContext) -> None:
     if not auth_context.enabled:
         return
-    if auth_context.role not in {"super_admin", "finops_admin", "admin"}:
+    if auth_context.role not in _FINOPS_ADMIN_ROLES:
         raise auth_error(403, "insufficient_role", "FinOps admin role is required for this operation.")
 
 
@@ -101,6 +106,18 @@ def _require_finops_reviewer(auth_context: AuthContext) -> None:
         return
     if auth_context.role not in {"super_admin", "finops_admin", "tenant_admin", "reviewer", "admin"}:
         raise auth_error(403, "insufficient_role", "FinOps reviewer role is required for this operation.")
+
+
+def _require_default_pricing_file(auth_context: AuthContext, file_path: str) -> None:
+    """v1.6.6 D5a: only who may apply an import may name a server file; every other spelling of the default is refused."""
+    if not auth_context.enabled or auth_context.role in _FINOPS_ADMIN_ROLES or file_path == _DEFAULT_PRICING_FILE:
+        return
+    raise auth_error(403, "pricing_file_path_forbidden", "This role may only preview the default pricing file.")
+
+
+def _own_tenant(auth_context: AuthContext) -> str | None:
+    """v1.6.6 D5a: the tenant condition for ledger rows looked up by run ID; ``None`` (no condition) for platform callers."""
+    return require_tenant_scope(auth_context, None, platform_may_cross=True, code="tenant_mismatch")
 
 
 def _pricing_record(item) -> PricingCatalogRecord:
@@ -331,6 +348,7 @@ async def admin_dry_run_pricing_import(
     session: AsyncSession = Depends(get_session),
 ):
     _require_finops_reviewer(auth_context)
+    _require_default_pricing_file(auth_context, payload.file_path)
     seed = load_pricing_seed(payload.file_path)
     report = await dry_run_pricing_seed(
         session,
@@ -466,7 +484,7 @@ async def get_run_usage_events(
     run = await get_run(session, run_id)
     if run is not None:
         _query_tenant(run.tenant_id, auth_context)
-    events = await list_usage_events(session, run_id=run_id)
+    events = await list_usage_events(session, run_id=run_id, tenant_id=_own_tenant(auth_context))
     if run is None and events:
         _query_tenant(events[0].tenant_id, auth_context)
     return [_usage_record(item) for item in events]
@@ -493,7 +511,7 @@ async def get_run_cost(
     run = await get_run(session, run_id)
     if run is not None:
         _query_tenant(run.tenant_id, auth_context)
-    summary = await run_cost_summary(session, run_id=run_id)
+    summary = await run_cost_summary(session, run_id=run_id, tenant_id=_own_tenant(auth_context))
     if run is None and not summary.cost_events:
         raise HTTPException(status_code=404, detail="Run cost not found.")
     if run is None and summary.tenant_id:
@@ -578,7 +596,10 @@ async def post_release_cost_lease(
                 },
             )
     reason = payload.reason if payload is not None else "Manual lease release by operator"
-    actor = (payload.released_by if (payload and payload.released_by) else "") or _actor(auth_context)
+    own_tenant = _own_tenant(auth_context)
+    # v1.6.6 D5a: only a platform caller may name someone else as the actor of the release.
+    released_by = payload.released_by if payload is not None and own_tenant is None else ""
+    actor = released_by or _actor(auth_context)
     released = await release_run_budget_lease(
         session,
         state_store,
@@ -587,6 +608,7 @@ async def post_release_cost_lease(
         reason=reason,
         actor=actor,
         record_governance_event=True,
+        only_tenant_id=own_tenant,
     )
     if released is None:
         raise HTTPException(status_code=404, detail="Lease or run not found.")

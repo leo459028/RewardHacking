@@ -7,6 +7,8 @@ re-check at apply, and legal hold roles. This router only maps the principal (``
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +18,7 @@ from app.api.routers.change_requests import api_requester
 from app.api.deps import get_state_store
 from app.core.config import get_settings
 from app.infra.postgres import get_session
+from app.models.retention import RetentionPurge
 from app.schemas.retention import (
     LedgerReportResponse,
     LegalHoldCreateRequest,
@@ -27,7 +30,7 @@ from app.schemas.retention import (
     RetentionTombstoneRecord,
 )
 from app.services import change_requests, retention
-from app.services.auth import AuthContext, get_auth_context, require_role, service_role
+from app.services.auth import AuthContext, get_auth_context, is_platform, require_role, service_role
 from app.services.run_state import RunStateStore
 
 router = APIRouter(prefix="/v1", tags=["retention"])
@@ -37,6 +40,28 @@ READ_ROLES = ("operator", "admin")
 
 def _not_found(code: str, message: str) -> HTTPException:
     return HTTPException(status_code=404, detail={"code": code, "message": message})
+
+
+def _purge_record(purge: RetentionPurge, auth_context: AuthContext) -> dict[str, Any]:
+    """v1.6.6 D5a: a purge belongs to the installation, so non-platform callers get its counts without run IDs and actors.
+
+    Builds new values only: the nested entries of ``purge_to_dict`` are those of the ORM row.
+    """
+    record = retention.purge_to_dict(purge)
+    if is_platform(auth_context):
+        return record
+    return {
+        **record,
+        "candidate_run_ids": [],
+        "skipped_at_apply": [],
+        "failures": [],
+        "excluded_summary": {
+            reason: {"count": entry.get("count", 0) if isinstance(entry, dict) else 0, "examples": []}
+            for reason, entry in record["excluded_summary"].items()
+        },
+        "created_by": record["created_by"] and "platform",
+        "applied_by": record["applied_by"] and "platform",
+    }
 
 
 @router.get("/retention/policy", response_model=RetentionPolicyResponse)
@@ -65,7 +90,7 @@ async def get_retention_plan(
     purge = await retention.get_purge(session, purge_id)
     if purge is None:
         raise _not_found("retention_plan_not_found", "Retention plan not found.")
-    return retention.purge_to_dict(purge)
+    return _purge_record(purge, auth_context)
 
 
 @router.post("/retention/plans/{purge_id}/apply", response_model=RetentionPurgeRecord)
@@ -99,7 +124,7 @@ async def get_retention_purges(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, *READ_ROLES)
-    return [retention.purge_to_dict(item) for item in await retention.list_purges(session, status=status, limit=limit)]
+    return [_purge_record(item, auth_context) for item in await retention.list_purges(session, status=status, limit=limit)]
 
 
 @router.get("/retention/tombstones", response_model=list[RetentionTombstoneRecord])

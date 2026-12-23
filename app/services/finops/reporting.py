@@ -93,11 +93,12 @@ async def _compute_savings_for_costs(
     return _money(cache_savings), _money(batch_savings)
 
 
-async def run_cost_summary(session: AsyncSession, *, run_id: str) -> RunCostSummary:
+async def run_cost_summary(session: AsyncSession, *, run_id: str, tenant_id: str | None = None) -> RunCostSummary:
+    """v1.6.6 D5a: ``tenant_id`` limits usage, cost and violations to one tenant; ``None`` = every row of the run ID."""
     settings = get_settings()
     base_currency = settings.finops_base_currency
-    usage = await list_usage_events(session, run_id=run_id)
-    costs = await _list_cost_events(session, run_id=run_id)
+    usage = await list_usage_events(session, run_id=run_id, tenant_id=tenant_id)
+    costs = await _list_cost_events(session, run_id=run_id, tenant_id=tenant_id)
     estimated = _money(sum(_decimal(item.estimated_cost) for item in costs))
     actual = _money(sum(_decimal(item.actual_cost) for item in costs))
     operational_costs = [c for c in costs if c.cost_type != "adjustment"]
@@ -115,7 +116,7 @@ async def run_cost_summary(session: AsyncSession, *, run_id: str) -> RunCostSumm
         curr = (item.currency or base_currency).upper()
         currency_breakdown[curr] = _money(currency_breakdown.get(curr, Decimal("0")) + _total_cost(item))
 
-    tenant_id = usage[0].tenant_id if usage else (costs[0].tenant_id if costs else "")
+    found_tenant_id = usage[0].tenant_id if usage else (costs[0].tenant_id if costs else "")
     provider_breakdown = _breakdown(settled_costs, "provider")
     model_breakdown = _breakdown(settled_costs, "model_name")
     tool_breakdown = _tool_cost_distribution(settled_costs)
@@ -123,7 +124,7 @@ async def run_cost_summary(session: AsyncSession, *, run_id: str) -> RunCostSumm
     step_breakdown = _breakdown(settled_costs, "step_id")
     cost_type_breakdown = _breakdown(settled_costs, "cost_type")
     resource_breakdown = _breakdown(settled_costs, "resource_type")
-    violations = await list_budget_violations(session, run_id=run_id)
+    violations = await list_budget_violations(session, run_id=run_id, tenant_id=tenant_id)
     if any(item.decision in {"fail_closed", "require_approval"} for item in violations):
         budget_status = "exceeded"
     elif violations:
@@ -148,7 +149,7 @@ async def run_cost_summary(session: AsyncSession, *, run_id: str) -> RunCostSumm
         token_lease_status = "none (policy denied)" if (run_row and run_row.status == "denied") else "none"
     return RunCostSummary(
         run_id=run_id,
-        tenant_id=tenant_id,
+        tenant_id=found_tenant_id,
         base_currency=costs[0].base_currency if costs else base_currency,
         estimated_cost=estimated,
         actual_cost=actual,

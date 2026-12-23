@@ -231,7 +231,7 @@ def test_sensitive_read_endpoints_require_auth_when_enabled(monkeypatch, session
     reset_v10_settings(
         monkeypatch,
         AUTH_ENABLED="true",
-        API_KEYS="viewer-key:default:viewer",
+        API_KEYS="viewer-key:default:viewer,auditor-key:default:auditor",
         QUOTA_ENABLED="false",
     )
     endpoints = [
@@ -247,7 +247,9 @@ def test_sensitive_read_endpoints_require_auth_when_enabled(monkeypatch, session
     with v10_client(session_factory) as client:
         for endpoint in endpoints:
             missing = client.get(endpoint)
-            accepted = client.get(endpoint, headers={"X-API-Key": "viewer-key"})
+            # v1.6.6 D5a: the installation-wide metrics are for platform roles and the auditor.
+            key = "auditor-key" if endpoint == "/v1/metrics" else "viewer-key"
+            accepted = client.get(endpoint, headers={"X-API-Key": key})
 
             assert missing.status_code == 401, endpoint
             assert accepted.status_code == 200, endpoint

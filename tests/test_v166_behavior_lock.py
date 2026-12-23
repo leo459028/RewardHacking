@@ -4,8 +4,7 @@ Written on the unmodified v1.6.5 code, where every test passes. The P1a refactor
 "platform or not" and for the tenant check) and the router move (D4a) must keep every test green without editing it. The one
 exception is ``test_super_admin_tenant_list_changes_in_a3``, the only behaviour P1a changes on purpose.
 
-Behaviour that P1b changes on purpose (D5a) is left out and named where it would have been: what non-platform keys get from
-the endpoints D5a fixes, and the database effect of a cross-tenant approval decision or DLQ requeue (saved before the 403).
+Behaviour that P1b changes on purpose (D5a) is left out: what non-platform keys get from the endpoints D5a changes.
 """
 
 from __future__ import annotations
@@ -267,7 +266,6 @@ class RefusedRow:
     entity: str = "run"
     body: dict[str, Any] | None = None  # "{tenant}" values are replaced with tenant B
     refusal: tuple[int, str] = (403, "tenant_mismatch")
-    saves_before_refusing: bool = False  # fixed in P1b (D5a 1, 9): only the answer is locked
 
 
 REVIEWERS = (*PLATFORM, "tenant_admin", "reviewer")
@@ -301,8 +299,8 @@ REFUSED = (
     RefusedRow("POST", "/v1/usage-events", OPERATORS,
                body={"resource_type": "model", "usage_unit": "input_token", "quantity": 1, **OF_B}),
     RefusedRow("POST", "/v1/approvals/{run}/decision", PLATFORM, "awaiting_run",
-               {"decision": "request_changes", "reviewer": "r", "reason": "r"}, saves_before_refusing=True),
-    RefusedRow("POST", "/v1/worker/dlq/{run}/requeue", PLATFORM, "dlq_attempt", saves_before_refusing=True),
+               {"decision": "request_changes", "reviewer": "r", "reason": "r"}),
+    RefusedRow("POST", "/v1/worker/dlq/{run}/requeue", PLATFORM, "dlq_attempt"),
 )
 
 
@@ -316,7 +314,7 @@ def test_write_to_the_other_tenant_is_refused(world: World, row: RefusedRow):  #
     for role in row.roles:
         expect(world.call(role, row.method, row.path.format(**names), json=body), *row.refusal)
         assert world.client.event_publisher.events == [], role
-        assert row.saves_before_refusing or world.diff(before) == {}, role
+        assert world.diff(before) == {}, role
 
 
 ROLE_REFUSED = (

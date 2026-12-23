@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -32,6 +33,17 @@ from app.services.finops.settlement import (
 )
 
 
+def _adjustment_ids(tenant_id: str, idem_source: str) -> tuple[str, str]:
+    """v1.6.6 D5a: the ID new rows get, and the one up to v1.6.5 that hashed the source without the tenant.
+
+    The tenant and the source are hashed as one JSON list, so they cannot be shifted into each other. ``cost_id`` is
+    unique over all tenants: the longer digest keeps a new ID from ever meeting an old one of another tenant.
+    """
+    old = hashlib.sha256(idem_source.encode("utf-8")).hexdigest()[:32]
+    new = hashlib.sha256(json.dumps([tenant_id, idem_source]).encode("utf-8")).hexdigest()[:48]
+    return f"cost_adj_{new}", f"cost_adj_{old}"
+
+
 async def create_cost_adjustment(
     session: AsyncSession,
     payload: CostAdjustmentCreateRequest,
@@ -49,8 +61,12 @@ async def create_cost_adjustment(
         if payload.idempotency_key and payload.idempotency_key.strip()
         else f"{tenant_id}|{payload.provider_invoice_id}|{_decimal_json(amount)}|{currency}|{payload.reason}"
     )
-    cost_id = f"cost_adj_{hashlib.sha256(idem_source.encode('utf-8')).hexdigest()[:32]}"
-    existing = await session.scalar(select(CostEvent).where(CostEvent.cost_id == cost_id))
+    cost_id, old_cost_id = _adjustment_ids(tenant_id, idem_source)
+    existing = None
+    for known_id in (old_cost_id, cost_id):  # a repeat is recognised inside the same tenant only
+        existing = existing or await session.scalar(
+            select(CostEvent).where(CostEvent.cost_id == known_id, CostEvent.tenant_id == tenant_id)
+        )
     if existing is not None:
         existing.is_settled = True
         existing.pre_tax_base_cost = _pre_tax_base_cost(existing)

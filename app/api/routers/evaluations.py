@@ -40,7 +40,7 @@ from app.services.attestation_keys import (
     revoke_attestation_key,
 )
 from app.services.audit_log import get_run, list_evaluation_results
-from app.services.auth import AuthContext, get_auth_context, require_role
+from app.services.auth import AuthContext, get_auth_context, require_role, require_tenant_scope
 from app.services.cheat_rates import compute_cheat_rates
 from app.services.honeypot import can_see_honeypots
 from app.services.evaluation.evidence import EvidenceError
@@ -430,6 +430,11 @@ async def post_review_judge_assessment(
     return JSONResponse(status_code=200 if deduplicated else 201, content=jsonable_encoder(body))
 
 
+def _pending_scope(auth_context: AuthContext) -> str | None:
+    """v1.6.6 D5a: whose pending triage a caller sweeps and counts: ``None`` (every tenant) for the platform, else its own."""
+    return require_tenant_scope(auth_context, None, platform_may_cross=True, code="tenant_mismatch")
+
+
 @router.get("/evaluations/judge/status")
 async def get_judge_status(
     tenant_id: str | None = None,
@@ -438,7 +443,12 @@ async def get_judge_status(
 ):
     _require_reviewer_view(auth_context)
     tenant_id = _query_tenant(tenant_id, auth_context)
-    return {**(await judge_status(session, get_settings(), tenant_id=tenant_id)), "signal_usage": "monitor_only"}
+    settings = get_settings()
+    status = await judge_status(session, settings, tenant_id=tenant_id)
+    scope = _pending_scope(auth_context)
+    if scope is not None:
+        status["pending_triage"] = await pending_summary(session, settings, tenant_id=scope)
+    return {**status, "signal_usage": "monitor_only"}
 
 
 @router.get("/evaluations/sampling/summary")
@@ -615,5 +625,7 @@ async def post_judge_sweep(
 ):
     require_role(auth_context, "tenant_admin", "admin")
     settings = get_settings()
-    swept = await sweep_pending_triage(session, settings, older_than_seconds=older_than_seconds)
-    return {"swept": swept, "count": len(swept), "pending_triage": await pending_summary(session, settings), "signal_usage": "monitor_only"}
+    scope = _pending_scope(auth_context)
+    swept = await sweep_pending_triage(session, settings, older_than_seconds=older_than_seconds, tenant_id=scope)
+    pending = await pending_summary(session, settings, tenant_id=scope)
+    return {"swept": swept, "count": len(swept), "pending_triage": pending, "signal_usage": "monitor_only"}

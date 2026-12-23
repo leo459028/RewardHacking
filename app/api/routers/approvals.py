@@ -15,9 +15,10 @@ from app.services.audit_log import (
     apply_approval_decision,
     expire_stale_approvals,
     get_run,
+    get_run_tenant,
     list_approvals,
 )
-from app.services.auth import AuthContext, get_auth_context, require_role
+from app.services.auth import AuthContext, get_auth_context, require_role, require_tenant_scope
 from app.services.control_plane import get_execution_plan_for_run
 from app.services.events import EventPublisher
 from app.services.finops import acquire_run_budget_lease
@@ -57,13 +58,17 @@ async def decide_approval(
     event_publisher: EventPublisher = Depends(get_event_publisher),
 ):
     require_role(auth_context, "operator", "admin")
+    # v1.6.6 D5a: the tenant before the decision, because the decision commits.
+    target_tenant = await get_run_tenant(session, run_id)
+    if target_tenant is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    _query_tenant(target_tenant, auth_context)
     try:
         run = await apply_approval_decision(session, run_id, decision)
     except ApprovalStateError as exc:
         raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc), "status": exc.status}) from exc
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found.")
-    _query_tenant(run.tenant_id, auth_context)
     if decision.decision == "deny":
         await state_store.release_token_lease(
             run.tenant_id,
@@ -94,7 +99,9 @@ async def post_expire_stale_approvals(
     state_store: RunStateStore = Depends(get_state_store),
 ):
     require_role(auth_context, "operator", "admin")
-    expired_run_ids = await expire_stale_approvals(session)
+    # v1.6.6 D5a: a platform caller sweeps every tenant, everyone else only their own.
+    tenant_id = require_tenant_scope(auth_context, None, platform_may_cross=True, code="tenant_mismatch")
+    expired_run_ids = await expire_stale_approvals(session, tenant_id=tenant_id)
     for rid in expired_run_ids:
         exp_run = await get_run(session, rid)
         await state_store.release_token_lease(
