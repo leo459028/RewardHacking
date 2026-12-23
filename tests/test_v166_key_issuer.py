@@ -180,6 +180,7 @@ def _allow_events(factory) -> None:
 
 @issuers
 def test_every_new_key_records_its_issuer(db, actor, issuer, kind, label):
+    _add(db, _key("key_caller", role="admin"))  # a key that issues must be stored and valid (D14)
     key_id = _issue(db, actor).record.key_id
     assert _stored(db, key_id).issued_by_key_id == issuer == admin.issuer_of(actor)
     creator = _creator(db, key_id)
@@ -190,6 +191,7 @@ def test_every_new_key_records_its_issuer(db, actor, issuer, kind, label):
 @issuers
 def test_the_column_and_the_event_name_the_same_creator(db, actor, issuer, kind, label):
     """Keys issued from now on look the same in every list as keys that only have their event."""
+    _add(db, _key("key_caller", role="admin"))  # a key that issues must be stored and valid (D14)
     key_id = _issue(db, actor).record.key_id
     from_column = _creator(db, key_id)
 
@@ -277,6 +279,7 @@ def _refused(factory, actor=AUTH_OFF, **options) -> tuple[str, int]:
 
 @pytest.mark.parametrize("role", PLATFORM)
 def test_a_platform_key_always_expires(db, role):
+    _add(db, _key("key_caller", role="admin"))  # a key that issues must be stored and valid (D14)
     for actor in (AUTH_OFF, CLI, KEY, _user()):
         assert _lifetime(db, actor, role=role) == 30 * DAY
         assert _lifetime(db, actor, role=role, expires_in_days=90) == 90 * DAY
@@ -400,7 +403,7 @@ def test_the_api_reports_the_failure_and_stores_no_key(client, db):
 
 @pytest.mark.parametrize("finish", ["commit", "rollback"])
 def test_the_caller_decides_when_commit_is_false(db, finish):
-    _add(db, _key("key_active"))
+    _add(db, _key("key_active"), _key("key_caller", role="admin"))
     before = _snapshot(db)
 
     async def work(session):

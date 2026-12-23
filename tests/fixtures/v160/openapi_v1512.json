@@ -1461,7 +1461,7 @@
    "path:key_id",
    "path:tenant_id"
   ],
-  "request": "",
+  "request": "67633c1c48587ba3",
   "response_200": "988a5aad492b3fd9"
  },
  "POST /v1/tenants/{tenant_id}/attestation-keys": {

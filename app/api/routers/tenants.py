@@ -7,6 +7,7 @@ tenant; ``app/services/api_key_admin.py`` decides which roles it may issue and r
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.common import _event_actor
@@ -25,6 +26,7 @@ from app.services.api_key_admin import (
     ApiKeyActor,
     ApiKeyAdminError,
     issue_api_key,
+    issuer_of,
     project_issuers,
     revoke_api_key,
 )
@@ -47,6 +49,14 @@ from app.services.auth import (
 )
 
 router = APIRouter(prefix="/v1", tags=["agent"])
+
+
+class ApiKeyRevokeRequest(BaseModel):
+    """Optional body of the revoke endpoint (v1.6.6 D14). Strict: a misspelt request must not revoke only one key."""
+
+    cascade: StrictBool = False  # also revoke every key that this key issued, directly or through other keys
+
+    model_config = ConfigDict(extra="forbid")
 
 
 def _key_admin_error(exc: ApiKeyAdminError) -> HTTPException:
@@ -164,13 +174,14 @@ async def post_tenant_api_key(
 ):
     require_role(auth_context, "tenant_admin", "admin")
     require_tenant_scope(auth_context, tenant_id, platform_may_cross=True, code="cross_tenant_denied")
+    actor = ApiKeyActor.from_auth(auth_context)
+    issuer = issuer_of(actor)
+    shown = await project_issuers(session, actor, [issuer])  # first: once the key is committed no query may fail
     try:
-        issued = await issue_api_key(
-            session, actor=ApiKeyActor.from_auth(auth_context), tenant_id=tenant_id, name=payload.name, role=payload.role
-        )
+        issued = await issue_api_key(session, actor=actor, tenant_id=tenant_id, name=payload.name, role=payload.role)
     except ApiKeyAdminError as exc:
         raise _key_admin_error(exc) from exc
-    [record] = await _key_records(session, auth_context, [issued.record])
+    record = ApiKeyRecord.model_validate(issued.record).model_copy(update={"issued_by_key_id": shown[issuer]})
     return ApiKeyCreateResponse(**record.model_dump(), plaintext_key=issued.plaintext)
 
 
@@ -178,6 +189,7 @@ async def post_tenant_api_key(
 async def post_revoke_tenant_api_key(
     tenant_id: str,
     key_id: str,
+    payload: ApiKeyRevokeRequest | None = None,
     auth_context: AuthContext = Depends(get_auth_context),
     session: AsyncSession = Depends(get_session),
 ):
@@ -187,7 +199,12 @@ async def post_revoke_tenant_api_key(
     if api_key is None:
         raise HTTPException(status_code=404, detail="API key not found.")
     try:  # the path may hold the row ID; the service knows key_id only
-        await revoke_api_key(session, actor=ApiKeyActor.from_auth(auth_context), key_id=api_key.key_id)
+        await revoke_api_key(
+            session,
+            actor=ApiKeyActor.from_auth(auth_context),
+            key_id=api_key.key_id,
+            cascade=payload is not None and payload.cascade,
+        )
     except ApiKeyAdminError as exc:
         raise _key_admin_error(exc) from exc
     [record] = await _key_records(session, auth_context, [api_key])  # the same row object, refreshed by the service

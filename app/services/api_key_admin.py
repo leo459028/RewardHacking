@@ -11,9 +11,10 @@ A platform actor (platform role, or authentication off) issues and revokes keys 
 ``tenant_admin`` manages only keys of its own tenant whose role is in ``TENANT_DELEGABLE_ROLES``. Nobody else manages
 keys. A refusal raises ``ApiKeyAdminError`` before anything is written.
 
-A new key records its issuer (``issuer_of``, D11) and its expiry (D10). A key and its governance event are always in the
-same transaction; with ``commit=False`` that is the caller's. This module must not import ``audit_log``:
-``change_requests`` uses it, and may not reach the FinOps lease code (import contract in ``pyproject.toml``).
+A new key records its issuer (``issuer_of``, D11) and its expiry (D10). Issuing with a key and revoking that key exclude
+each other (``lock_issuer``, D14). A key and its governance event are always in the same transaction; with
+``commit=False`` that is the caller's. This module must not import ``audit_log``: ``change_requests`` uses it, and may
+not reach the FinOps lease code (import contract in ``pyproject.toml``).
 
 ``project_actor`` hides who acts for the platform from a tenant reader, and ``project_issuers`` applies it to
 ``issued_by_key_id``. Neither changes a stored row.
@@ -21,13 +22,14 @@ same transaction; with ``commit=False`` that is the caller's. This module must n
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -45,9 +47,11 @@ from app.services.api_key_provenance import (
 )
 from app.services.auth import (
     API_KEY_ROLES,
+    INVALID_API_KEY,
     TENANT_DELEGABLE_ROLES,
     ApiKeyExpiryError,
     AuthContext,
+    api_key_problem,
     generate_api_key,
     hash_api_key,
     is_platform,
@@ -59,6 +63,10 @@ from app.services.auth import (
 from app.services.governance_audit import add_governance_event
 
 API_KEY_REVOKED = "api_key.revoked"
+
+# v1.6.6 D14: the largest cascade. The key named in the request is level 0 and is not counted.
+CASCADE_MAX_DEPTH = 10
+CASCADE_MAX_KEYS = 500
 
 KIND_KEY = "key"
 KIND_DASHBOARD = "dashboard"
@@ -137,8 +145,24 @@ class IssuedKey:
 
 
 @dataclass(frozen=True)
+class PreparedKey:
+    """v1.6.6 D13: the values fixed when a platform key was requested, for the write after its approval.
+
+    The actor of that write is the approver. ``issued_by`` (``issuer_of`` the requester) and ``requested_by`` (the
+    requester's label) say who asked for the key. The caller has checked the requester again inside ``lock_issuer``."""
+
+    key_id: str
+    key_prefix: str
+    key_hash: str = field(repr=False)
+    expires_at: datetime
+    issued_by: str
+    requested_by: str
+
+
+@dataclass(frozen=True)
 class RevokeResult:
-    revoked_key_ids: tuple[str, ...]  # the keys this call changed; empty when the key was already revoked
+    # The keys this call changed, the named key first; empty when everything was already revoked.
+    revoked_key_ids: tuple[str, ...]
 
 
 def issuer_of(actor: ApiKeyActor) -> str:
@@ -147,6 +171,33 @@ def issuer_of(actor: ApiKeyActor) -> str:
         return f"{ISSUER_DASHBOARD_PREFIX}{actor.user_id or actor.label}"
     labels = {KIND_ENV: ISSUER_ENV, KIND_CLI: ISSUER_CLI, KIND_AUTH_DISABLED: ISSUER_AUTH_DISABLED}
     return labels.get(actor.kind) or actor.key_id or actor.label
+
+
+def issuer_key_id(issued_by: str | None) -> str:
+    """The ``key_id`` in an ``issued_by_key_id`` value, or blank for a label (``env``, ``cli``, ``dashboard:*``, …)."""
+    if not issued_by or issued_by in {ISSUER_ENV, ISSUER_CLI, ISSUER_AUTH_DISABLED}:
+        return ""
+    return "" if issued_by.startswith(ISSUER_DASHBOARD_PREFIX) else issued_by
+
+
+async def lock_issuer(session: AsyncSession, issued_by: str | None) -> None:
+    """v1.6.6 D14: one writer per issuing key until the transaction ends, so no key is added while its issuer is revoked.
+
+    Every entry point takes its locks in this order: requester (change requests), issuer, then the rows it writes. Read
+    the issuer again after this call. The same transaction may call it twice. A label is no key and takes no lock;
+    SQLite has a single writer and needs none.
+
+    Issuing takes one of these locks. A cascade takes many, a key always before the keys it issued. Two cascades meet
+    only when one starts at a key inside the tree of the other; that key is the first lock of the inner cascade, and the
+    outer one needs it before anything below it. So one of them waits there while the other waits for nothing it holds,
+    and no cycle can form. This holds while a transaction issues with one key or revokes one tree, not several; a caller
+    with ``commit=False`` has to keep to that."""
+    key_id = issuer_key_id(issued_by)
+    if not key_id or session.get_bind().dialect.name != "postgresql":
+        return
+    digest = hashlib.sha256(f"api_key_issuer:{key_id}".encode("utf-8")).digest()
+    key = int.from_bytes(digest[:8], "big", signed=True)
+    await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
 
 
 def _acts_for_platform(actor: ApiKeyActor) -> bool:
@@ -174,13 +225,6 @@ def _require_scope(actor: ApiKeyActor, tenant_id: str) -> None:
         raise ApiKeyAdminError("cross_tenant_denied", 403, message)
 
 
-def _refuse_unsupported(**options: bool) -> None:
-    """An option of a later phase is refused, never ignored."""
-    used = sorted(name for name, given in options.items() if given)
-    if used:
-        raise ApiKeyAdminError("not_implemented", 501, f"Not supported yet: {', '.join(used)}.")
-
-
 def _created_event(actor: ApiKeyActor, key: TenantApiKey) -> tuple[str, dict[str, Any]]:
     """Reason and details as each entry point has always written them (``api_key_provenance`` parses them)."""
     details: dict[str, Any] = {"key_id": key.key_id, "role": key.role}
@@ -202,11 +246,24 @@ def _revoked_event(actor: ApiKeyActor, key: TenantApiKey) -> tuple[str, dict[str
     return f"API key {key.key_id} revoked.", {"actor_key_id": actor.key_id}
 
 
-async def _expiry(session: AsyncSession, actor: ApiKeyActor, role: str, expires_in_days: int | None) -> datetime | None:
-    issuer_expires_at = None
-    if actor.kind == KIND_KEY and is_platform_role(role):  # only platform keys are bound to the issuer's expiry (D10)
-        stmt = select(TenantApiKey.expires_at).where(TenantApiKey.key_id == actor.key_id)
-        issuer_expires_at = await session.scalar(stmt)
+async def _locked_issuer(session: AsyncSession, issued_by: str) -> TenantApiKey | None:
+    """v1.6.6 D14: the issuing key as it is inside its lock, or None for a label. A key that is not valid (D10) issues
+    nothing: 401 with the code authentication gives, because the key may have been valid when the request began."""
+    key_id = issuer_key_id(issued_by)
+    if not key_id:
+        return None
+    await lock_issuer(session, issued_by)
+    issuer = await session.scalar(
+        select(TenantApiKey).where(TenantApiKey.key_id == key_id).execution_options(populate_existing=True)
+    )
+    problem = INVALID_API_KEY if issuer is None else api_key_problem(issuer)
+    if problem is not None:
+        raise ApiKeyAdminError(problem, 401, "The issuing API key is no longer valid.")
+    return issuer
+
+
+def _expiry(role: str, expires_in_days: int | None, issuer: TenantApiKey | None) -> datetime | None:
+    issuer_expires_at = issuer.expires_at if issuer is not None else None
     try:
         return resolve_api_key_expiry(
             role, expires_in_days, settings=get_settings(), issuer_expires_at=issuer_expires_at
@@ -215,13 +272,59 @@ async def _expiry(session: AsyncSession, actor: ApiKeyActor, role: str, expires_
         raise ApiKeyAdminError(exc.code, exc.status, exc.message) from exc
 
 
+async def _locked_descendants(session: AsyncSession, root: TenantApiKey) -> list[TenantApiKey]:
+    """v1.6.6 D14: every key issued by ``root`` or by a key below it, whether or not it is still valid.
+
+    Level by level: once a level is locked nobody can add a key below it, so its keys are complete when they are read.
+    Only the IDs are read until the size is known, at most one more than allowed. The caller holds the lock of ``root``."""
+    visited = {root.key_id}
+    found: list[str] = []
+    level, depth = [root.key_id], 0
+    while level:
+        room = CASCADE_MAX_KEYS - len(found) if depth < CASCADE_MAX_DEPTH else 0
+        issued = select(TenantApiKey.key_id).where(
+            TenantApiKey.issued_by_key_id.in_(level), TenantApiKey.key_id.not_in(visited)
+        )
+        level = list(await session.scalars(issued.order_by(TenantApiKey.id).limit(room + 1)))
+        if len(level) > room:
+            limit = f"{CASCADE_MAX_KEYS} keys" if depth < CASCADE_MAX_DEPTH else f"{CASCADE_MAX_DEPTH} levels of keys"
+            raise ApiKeyAdminError(
+                "cascade_too_large", 409, f"There are more than {limit} below this key. Nothing was revoked."
+            )
+        for key_id in level:
+            await lock_issuer(session, key_id)
+        visited.update(level)
+        found += level
+        depth += 1
+    if not found:
+        return []
+    rows = await session.scalars(  # again, now that all of them are locked
+        select(TenantApiKey)
+        .where(TenantApiKey.key_id.in_(found))
+        .order_by(TenantApiKey.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return list(rows)
+
+
+def _require_cascade_scope(actor: ApiKeyActor, keys: list[TenantApiKey]) -> None:
+    """A tenant administrator cascades only over keys it could revoke one by one; revoked ones count too."""
+    if _acts_for_platform(actor):
+        return
+    outside = [key for key in keys if key.tenant_id != actor.tenant_id or key.role not in TENANT_DELEGABLE_ROLES]
+    if outside:
+        message = f"The cascade reaches {len(outside)} key(s) that a tenant administrator may not revoke. Nothing was revoked."
+        raise ApiKeyAdminError("cascade_scope_conflict", 409, message)
+
+
 async def _save(session: AsyncSession, key: TenantApiKey, *, commit: bool) -> None:
-    """Send the key and its event to the database together; without ``commit`` the caller ends the transaction."""
+    """Send every change and its event to the database together; without ``commit`` the caller ends the transaction.
+    ``key`` is read back before the commit, so that nothing can fail between a new key and its answer."""
+    await session.flush()
+    await session.refresh(key)
     if commit:
         await session.commit()
-    else:
-        await session.flush()
-    await session.refresh(key)
 
 
 async def issue_api_key(
@@ -232,14 +335,23 @@ async def issue_api_key(
     name: str,
     role: str,
     expires_in_days: int | None = None,
+    prepared: PreparedKey | None = None,
     commit: bool = True,
 ) -> IssuedKey:
     """Create an active key and its ``api_key.created`` event in one transaction.
 
     The lifetime follows ``auth.resolve_api_key_expiry`` (``expires_too_far``, ``invalid_expires_in_days``). With
-    ``commit=False`` both rows are flushed and the caller commits; show the plaintext only after that commit."""
+    ``commit=False`` both rows are flushed and the caller commits; show the plaintext only after that commit.
+
+    A key that issues must still be valid inside its lock (``_locked_issuer``; ``invalid_api_key``, ``api_key_expired``).
+
+    With ``prepared`` (platform actors only) the key ID, hash, expiry and issuer are the given ones, nothing is generated
+    and ``plaintext`` is blank: the requester has it already. The issuer to lock and check is then ``prepared.issued_by``;
+    the actor is only the actor of the event."""
     _require_key_admin(actor)
     _require_scope(actor, tenant_id)
+    if prepared is not None and (expires_in_days is not None or not _acts_for_platform(actor)):
+        raise ValueError("prepared needs a platform actor and carries its own expiry")
     if role not in API_KEY_ROLES:
         raise ApiKeyAdminError("invalid_role", 422, "Role must be a supported RBAC role.")
     if not _acts_for_platform(actor):
@@ -251,21 +363,31 @@ async def issue_api_key(
             raise ApiKeyAdminError("role_not_delegable", 403, "A tenant administrator may not issue this role.")
     if await session.scalar(select(Tenant.id).where(Tenant.tenant_id == tenant_id)) is None:
         raise ApiKeyAdminError("tenant_not_found", 404, "Tenant not found.")
-    expires_at = await _expiry(session, actor, role, expires_in_days)
-    plaintext = generate_api_key()
+    issued_by = issuer_of(actor) if prepared is None else prepared.issued_by
+    issuer = await _locked_issuer(session, issued_by)
+    plaintext = ""
+    if prepared is None:
+        expires_at = _expiry(role, expires_in_days, issuer)
+        plaintext = generate_api_key()
+        values = {
+            "key_id": f"key_{uuid.uuid4().hex[:12]}",
+            "key_prefix": plaintext[:8],
+            "key_hash": hash_api_key(plaintext),
+            "expires_at": expires_at,
+        }
+    else:
+        values = {
+            "key_id": prepared.key_id,
+            "key_prefix": prepared.key_prefix,
+            "key_hash": prepared.key_hash,
+            "expires_at": prepared.expires_at,
+        }
     record = TenantApiKey(
-        tenant_id=tenant_id,
-        key_id=f"key_{uuid.uuid4().hex[:12]}",
-        name=name,
-        key_prefix=plaintext[:8],
-        key_hash=hash_api_key(plaintext),
-        role=role,
-        status="active",
-        revoked=False,
-        expires_at=expires_at,
-        issued_by_key_id=issuer_of(actor),
+        tenant_id=tenant_id, name=name, role=role, status="active", revoked=False, issued_by_key_id=issued_by, **values
     )
     reason, details = _created_event(actor, record)
+    if prepared is not None:
+        details["requested_by"] = prepared.requested_by
     add_governance_event(  # first: if it fails, the session holds no key without its event
         session,
         tenant_id=tenant_id,
@@ -288,18 +410,21 @@ async def revoke_api_key(
     cascade: bool = False,
     commit: bool = True,
 ) -> RevokeResult:
-    """Revoke one key and write its ``api_key.revoked`` event in one transaction.
+    """Revoke one key, with ``cascade`` also every key below it, and write one ``api_key.revoked`` event per changed key,
+    all in one transaction.
 
     An entry point whose path names a tenant looks the key up in that tenant first (``get_tenant_api_key``) and answers
     404 itself. It then passes ``found.key_id``, never the value from the path: that lookup also accepts the numeric row
     ID, this function does not. Only ``key_id`` is known here, so another tenant's key answers ``cross_tenant_denied``.
 
-    A key is revoked once (D14): for a revoked key nothing changes, no event is written and ``revoked_key_ids`` is
-    empty. The row is read again and locked, so of two requests at the same time the second one sees the first.
+    A key is revoked once (D14): for a revoked key nothing changes and no event is written. The row is read again inside
+    the lock of the key, so of two requests at the same time the second one sees the first.
 
-    ``cascade`` is not supported yet and is refused (``not_implemented``)."""
-    _refuse_unsupported(cascade=cascade)
+    ``cascade`` follows ``issued_by_key_id`` through keys that are revoked or expired too, also from a key that was
+    revoked before; ``details.cascade_of`` of the other events is this key. It is all or nothing: ``cascade_too_large``
+    and ``cascade_scope_conflict`` (409) name a number of keys, never a key."""
     _require_key_admin(actor)
+    await lock_issuer(session, key_id)
     key = await session.scalar(
         select(TenantApiKey)
         .where(TenantApiKey.key_id == key_id)
@@ -311,23 +436,31 @@ async def revoke_api_key(
     _require_scope(actor, key.tenant_id)
     if not _acts_for_platform(actor) and key.role not in TENANT_DELEGABLE_ROLES:
         raise ApiKeyAdminError("key_managed_by_platform", 403, "Only a platform administrator may revoke this key.")
-    if key.revoked:
+    descendants = await _locked_descendants(session, key) if cascade else []
+    _require_cascade_scope(actor, descendants)
+    changed = [item for item in (key, *descendants) if not item.revoked]
+    if not changed:
         return RevokeResult(revoked_key_ids=())
-    reason, details = _revoked_event(actor, key)
-    add_governance_event(
-        session,
-        tenant_id=key.tenant_id,
-        user_id=actor.label,
-        event_type=API_KEY_REVOKED,
-        decision="revoked",
-        reason=reason,
-        details=details,
-    )
-    key.status = "revoked"
-    key.revoked = True
-    key.revoked_at = datetime.now(timezone.utc)
+    for item in changed:  # all events first: if one fails, the session holds no revoked key without its event
+        reason, details = _revoked_event(actor, item)
+        if item is not key:
+            details["cascade_of"] = key.key_id
+        add_governance_event(
+            session,
+            tenant_id=item.tenant_id,
+            user_id=actor.label,
+            event_type=API_KEY_REVOKED,
+            decision="revoked",
+            reason=reason,
+            details=details,
+        )
+    revoked_at = datetime.now(timezone.utc)
+    for item in changed:
+        item.status = "revoked"
+        item.revoked = True
+        item.revoked_at = revoked_at
     await _save(session, key, commit=commit)
-    return RevokeResult(revoked_key_ids=(key.key_id,))
+    return RevokeResult(revoked_key_ids=tuple(item.key_id for item in changed))
 
 
 # --- D7: what a tenant reader sees of an actor ------------------------------------------------------------------------

@@ -94,6 +94,9 @@ def db(session_factory):
                     key_id = f"key_{tenant_id}_{role}"
                     session.add(TenantApiKey(key_id=key_id, tenant_id=tenant_id, name=f"name {role}", key_prefix="rg_abcde",
                                              key_hash=auth.hash_api_key(key_id), role=role, status="active", revoked=False))
+            # The key of ``_ctx``: a key that issues must be stored and valid (v1.6.6 D14).
+            session.add(TenantApiKey(key_id="key_caller", tenant_id=OWN, name="caller", key_prefix="rg_abcde",
+                                     key_hash=auth.hash_api_key("key_caller"), role="admin", status="active", revoked=False))
             await session.commit()
 
     _run(seed())
@@ -370,8 +373,9 @@ def test_issue_refuses_a_lifetime_of_no_days(db):
 
 
 @pytest.mark.parametrize("options", [{"cascade": True}, {"cascade": True, "commit": False}])
-def test_revoke_refuses_options_that_are_not_supported_yet(db, options):
-    assert _refused(db, _revoke, AUTH_OFF, f"key_{OWN}_viewer", **options) == ("not_implemented", 501)
+def test_revoke_supports_every_option(db, options):
+    """``cascade`` is supported since P3a.3 (``test_v166_key_cascade.py``)."""
+    assert _revoke(db, AUTH_OFF, f"key_{OWN}_viewer", **options).revoked_key_ids == (f"key_{OWN}_viewer",)
 
 
 def test_the_signatures_are_the_agreed_ones():
@@ -382,7 +386,8 @@ def test_the_signatures_are_the_agreed_ones():
     keyword = "KEYWORD_ONLY"
     assert shape(admin.issue_api_key) == [
         ("session", "POSITIONAL_OR_KEYWORD", empty), ("actor", keyword, empty), ("tenant_id", keyword, empty),
-        ("name", keyword, empty), ("role", keyword, empty), ("expires_in_days", keyword, None), ("commit", keyword, True)]
+        ("name", keyword, empty), ("role", keyword, empty), ("expires_in_days", keyword, None),
+        ("prepared", keyword, None), ("commit", keyword, True)]
     assert shape(admin.revoke_api_key) == [
         ("session", "POSITIONAL_OR_KEYWORD", empty), ("actor", keyword, empty), ("key_id", keyword, empty),
         ("cascade", keyword, False), ("commit", keyword, True)]
