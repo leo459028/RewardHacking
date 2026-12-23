@@ -106,6 +106,8 @@ def run_command(folder: Path, content: str, limit: float | None = None) -> tuple
     (folder / "tests").mkdir()
     script = folder / "scripts" / "run_tests_parallel.py"
     shutil.copyfile(suite.__file__, script)
+    # The project's own pytest settings: without them a newer pytest-asyncio warns, and a warning is an error.
+    shutil.copyfile(suite.ROOT / "pyproject.toml", folder / "pyproject.toml")
     if limit is not None:
         source = script.read_text(encoding="utf-8")
         assert source.count("TIMEOUT_SECONDS = 1700") == 1
