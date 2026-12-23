@@ -1,0 +1,81 @@
+"""Worker dead-letter queue (moved from ``app/api/routes.py`` in v1.6.6 D4a, router split rule)."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.common import _query_tenant, run_missing
+from app.api.deps import get_event_publisher, get_state_store
+from app.core.config import get_settings
+from app.infra.postgres import get_session
+from app.schemas.audit import DlqResolveRequest, RunRecord, WorkerAttemptRecord
+from app.services.audit_log import get_run, list_worker_attempts, requeue_dlq_run, resolve_dlq_run
+from app.services.auth import AuthContext, get_auth_context, require_role
+from app.services.control_plane import get_execution_plan_for_run
+from app.services.events import EventPublisher
+from app.services.finops import acquire_run_budget_lease
+from app.services.run_state import RunStateStore
+from app.workers.producer import make_event
+
+router = APIRouter(prefix="/v1", tags=["agent"])
+
+
+@router.get("/worker/dlq", response_model=list[WorkerAttemptRecord])
+async def get_worker_dlq(
+    auth_context: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_session),
+):
+    require_role(auth_context, "viewer", "operator", "admin")
+    return await list_worker_attempts(session, status="dlq")
+
+
+@router.post("/worker/dlq/{run_id}/requeue", response_model=RunRecord)
+async def post_worker_dlq_requeue(
+    run_id: str,
+    auth_context: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_session),
+    state_store: RunStateStore = Depends(get_state_store),
+    event_publisher: EventPublisher = Depends(get_event_publisher),
+):
+    require_role(auth_context, "operator", "admin")
+    run = await requeue_dlq_run(session, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    _query_tenant(run.tenant_id, auth_context)
+    await acquire_run_budget_lease(
+        session,
+        state_store,
+        run=run,
+        plan=await get_execution_plan_for_run(session, run.run_id),
+    )
+    await session.commit()
+    await session.refresh(run)
+    await state_store.set_run_state(run.run_id, run.status)
+    event = make_event("agent.requested", run.run_id, {"request": run.request_payload})
+    await event_publisher.publish(get_settings().kafka_request_topic, run.run_id, event)
+    return run
+
+
+@router.post("/worker/dlq/{run_id}/resolve", response_model=list[WorkerAttemptRecord])
+async def post_worker_dlq_resolve(
+    run_id: str,
+    payload: DlqResolveRequest | None = None,
+    auth_context: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_session),
+    state_store: RunStateStore = Depends(get_state_store),
+):
+    require_role(auth_context, "operator", "admin")
+    run = await get_run(session, run_id)
+    if run is None:
+        raise await run_missing(session, run_id, auth_context)
+    _query_tenant(run.tenant_id, auth_context)
+    reason = payload.reason if payload is not None else "Resolved by operator"
+    attempts = await resolve_dlq_run(session, run_id, reason=reason)
+    await state_store.release_token_lease(
+        run.tenant_id,
+        run.run_id,
+        status="released",
+        reason=f"DLQ resolved: {reason}",
+    )
+    return attempts

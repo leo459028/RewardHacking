@@ -6,6 +6,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from app.api.routers.approvals import router as approvals_router
 from app.api.routers.audit_chain import router as audit_chain_router
 from app.api.routers.benchmark import router as benchmark_router
 from app.api.routers.change_requests import router as change_requests_router
@@ -13,11 +14,14 @@ from app.api.routers.evaluations import router as evaluations_router
 from app.api.routers.finops import router as finops_router
 from app.api.routers.governance import router as governance_router
 from app.api.routers.incidents import router as incidents_router
+from app.api.routers.monitoring import router as monitoring_router
 from app.api.routers.operations import router as operations_router
 from app.api.routers.retention import router as retention_router
+from app.api.routers.runs import router as runs_router
 from app.api.routers.sandbox import router as sandbox_router
 from app.api.routers.tenants import router as tenants_router
 from app.api.routers.verification import router as verification_router
+from app.api.routers.worker import router as worker_router
 from app.api.common import RunPurgedError
 from app.api.routes import router
 from app.core import trace_context, tracing
@@ -318,6 +322,10 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 
 app.include_router(router)
+app.include_router(approvals_router)  # v1.6.6 D4a
+app.include_router(worker_router)  # v1.6.6 D4a
+app.include_router(runs_router)  # v1.6.6 D4a
+app.include_router(monitoring_router)  # v1.6.6 D4a
 app.include_router(tenants_router)  # v1.6.5 D5
 app.include_router(incidents_router)  # v1.6.5 D5
 app.include_router(governance_router)  # v1.6.5 D5

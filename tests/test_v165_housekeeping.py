@@ -131,6 +131,24 @@ MOVED = {
     ("/v1/runs/{run_id}/incidents", "GET"): "app.api.routers.incidents",
     ("/v1/governance/events", "GET"): "app.api.routers.governance",
     ("/v1/governance/summary", "GET"): "app.api.routers.governance",
+    # v1.6.6 D4a
+    ("/v1/approvals", "GET"): "app.api.routers.approvals",
+    ("/v1/approvals/{run_id}/decision", "POST"): "app.api.routers.approvals",
+    ("/v1/approvals/expire-stale", "POST"): "app.api.routers.approvals",
+    ("/v1/worker/dlq", "GET"): "app.api.routers.worker",
+    ("/v1/worker/dlq/{run_id}/requeue", "POST"): "app.api.routers.worker",
+    ("/v1/worker/dlq/{run_id}/resolve", "POST"): "app.api.routers.worker",
+    ("/v1/runs", "GET"): "app.api.routers.runs",
+    ("/v1/runs/{run_id}", "GET"): "app.api.routers.runs",
+    ("/v1/runs/{run_id}/execution-plan", "GET"): "app.api.routers.runs",
+    ("/v1/runs/{run_id}/trace", "GET"): "app.api.routers.runs",
+    ("/v1/runs/{run_id}/replay-bundle", "GET"): "app.api.routers.runs",
+    ("/v1/runs/{run_id}/checkpoints", "GET"): "app.api.routers.runs",
+    ("/v1/runs/{run_id}/resume", "POST"): "app.api.routers.runs",
+    ("/v1/runs/{run_id}/worker-attempts", "GET"): "app.api.routers.runs",
+    ("/v1/runs/{run_id}/tool-executions", "GET"): "app.api.routers.runs",
+    ("/v1/metrics", "GET"): "app.api.routers.monitoring",
+    ("/v1/dashboard/summary", "GET"): "app.api.routers.monitoring",
 }
 
 
