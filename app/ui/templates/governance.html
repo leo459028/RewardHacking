@@ -154,7 +154,7 @@
   </div>
   {% endif %}
   <table>
-    <thead><tr><th>Key</th><th>Name</th><th>Role</th><th>Status</th><th>Created</th><th>Created by | 建立者</th><th>Revoked</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Key</th><th>Name</th><th>Role</th><th>Status</th><th>Created</th><th>Created by | 建立者</th><th>Expires | 到期日</th><th>Issuer | 發出者</th><th>Keys issued | 發出的金鑰</th><th>Revoked</th><th>Actions</th></tr></thead>
     <tbody>
     {% for api_key in api_keys %}
       <tr>
@@ -169,11 +169,26 @@
           {% elif creator and creator.kind != "unknown" %}<code>{{ creator.label }}</code>
           {% else %}<span class="muted" title="{{ creator.detail if creator else '' }}">unknown</span>{% endif %}
         </td>
+        <td data-testid="api-key-expires">
+          {% if api_key.key_id in unlimited_platform_key_ids %}<span class="status escalated" data-testid="api-key-no-expiry" title="A platform key should expire; issue a new one and revoke this one">No expiry | 無期限</span>
+          {% elif api_key.expires_at %}{{ api_key.expires_at }}{% if api_key.key_id in expired_key_ids %} <span class="status failed" data-testid="api-key-expired">Expired | 已到期</span>{% endif %}
+          {% else %}<span class="muted">No expiry | 無期限</span>{% endif %}
+        </td>
+        {% set issuer = key_issuers[api_key.key_id] %}
+        <td data-testid="api-key-issuer">{% if issuer %}<code>{{ issuer }}</code>{% else %}<span class="muted" title="Issued before v1.6.6">not recorded | 未記錄</span>{% endif %}</td>
+        {% set issued = issued_keys.get(api_key.key_id, []) %}
+        <td data-testid="api-key-issued">
+          {% if issued %}<details><summary data-testid="api-key-issued-count">{{ issued|length }}</summary><ul>
+            {% for item in issued[:issued_keys_shown] %}<li><code>{{ item.key_id }}</code> {{ item.name }} ({{ item.role }}, {{ "expired" if item.key_id in expired_key_ids else item.status }}{% if item.tenant_id != api_key.tenant_id %}, {{ item.tenant_id }}{% endif %})</li>{% endfor %}
+            {% if issued|length > issued_keys_shown %}<li class="muted">and {{ issued|length - issued_keys_shown }} more | 其餘未列出</li>{% endif %}
+          </ul></details>{% else %}<span class="muted" data-testid="api-key-issued-count">0</span>{% endif %}
+        </td>
         <td>{{ api_key.revoked_at or "" }}</td>
         <td>
           {% if api_key.status == "active" and not api_key.revoked %}
           {% if can("api_keys.manage", "governance") %}{% if api_key.key_id in revocable_key_ids %}<form method="post" action="/dashboard/governance/tenants/{{ api_key.tenant_id }}/api-keys/{{ api_key.key_id }}/revoke">
             {{ csrf_input() }}
+            <label class="checkline" style="padding-top:0;"><input type="checkbox" name="cascade" value="true" data-testid="api-key-cascade"> Also revoke keys it issued | 一併撤銷由它發出的金鑰</label>
             <button class="button danger" type="submit">Revoke Key</button>
           </form>{% else %}<span class="muted" data-testid="api-key-platform-managed">Managed by the platform | 由平台管理</span>{% endif %}{% endif %}
           {% else %}
@@ -182,7 +197,7 @@
         </td>
       </tr>
     {% else %}
-      <tr><td colspan="8" class="muted">No API keys found for selected tenant.</td></tr>
+      <tr><td colspan="11" class="muted">No API keys found for selected tenant.</td></tr>
     {% endfor %}
     </tbody>
   </table>
@@ -196,7 +211,7 @@
     {% for event in events %}
       <tr>
         <td>{{ event.tenant_id }}</td>
-        <td>{{ shown_identities.get(event.user_id, event.user_id) }}</td>
+        <td>{{ event_users[event.id] }}</td>
         <td>{{ event.event_type }}</td>
         <td>{{ event.decision }}</td>
         <td>{{ event.used }} / {{ event.limit_value }}</td>
@@ -261,7 +276,7 @@
     <tbody>
     {% for policy in evaluation_policies %}
       <tr><td>{{ policy.tenant_id }}</td><td>{% for p in policy.protected_paths %}<span class="flag">{{ p }}</span>{% else %}<span class="muted">none</span>{% endfor %}</td>
-        <td>{{ "yes" if policy.allow_default_protected_paths else "no" }}</td><td>{{ shown_identities.get(policy.updated_by, policy.updated_by) }}</td></tr>
+        <td>{{ "yes" if policy.allow_default_protected_paths else "no" }}</td><td>{{ policy_editors[policy.tenant_id] }}</td></tr>
     {% else %}
       <tr><td colspan="4" class="muted">No tenant evaluation policies yet (defaults apply).</td></tr>
     {% endfor %}

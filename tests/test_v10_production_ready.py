@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
@@ -201,7 +202,9 @@ def test_prod_readiness_passes_with_fresh_safety_regression_evidence(
     )
     _use_audit_chain_key(monkeypatch)
     _seed_dashboard_admin(session_factory)
-    seed_db_api_key(session_factory, PROD_ADMIN_KEY, tenant_id="default", created_by="cli")  # v1.6.3 D20: recorded creator; v1.6.5 D8: default tenant, so platform_api_keys passes
+    # v1.6.3 D20: recorded creator; v1.6.5 D8 and v1.6.6 D15: default tenant and an expiry, so platform_api_keys passes
+    expires_at = datetime.now(timezone.utc) + timedelta(days=30)
+    seed_db_api_key(session_factory, PROD_ADMIN_KEY, tenant_id="default", created_by="cli", expires_at=expires_at)
 
     with v10_client(session_factory) as client:
         client.headers["X-API-Key"] = PROD_ADMIN_KEY

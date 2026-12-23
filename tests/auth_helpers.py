@@ -7,6 +7,7 @@ with database keys seeded directly into the test database.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 
 from sqlalchemy import select
 
@@ -24,6 +25,7 @@ def seed_db_api_key(
     key_id: str | None = None,
     tenant_status: str = "active",
     created_by: str | None = None,
+    expires_at: datetime | None = None,
 ) -> str:
     """Create the tenant (when missing) and an active database key whose plaintext is ``plaintext``; return its key_id.
 
@@ -46,6 +48,7 @@ def seed_db_api_key(
                     role=role,
                     status="active",
                     revoked=False,
+                    expires_at=expires_at,
                 )
             )
             if created_by is not None:

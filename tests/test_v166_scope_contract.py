@@ -151,7 +151,7 @@ OPEN_GAPS_BY_PHASE: dict[str, frozenset[Key]] = {
     "P1b": frozenset(),
     "P2a": frozenset(),
     "P2b": frozenset(),
-    "P4": INITIAL_GAPS_BY_PHASE["P4"],
+    "P4": INITIAL_GAPS_BY_PHASE["P4"] - OPERATIONS_ENDPOINTS - GAP_ADDED_P4 - ACTOR_ENDPOINTS,
 }
 
 

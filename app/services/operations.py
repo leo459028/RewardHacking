@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Iterable
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +42,45 @@ class OperationsReadiness:
     status: str
     summary: str
     checks: list[OperationsCheck]
+
+
+# v1.6.6 D15: the checks describe the whole installation, so a caller outside the platform reads the detail and the
+# metadata only of the checks listed here. List a check only when both are built from fixed text, counts, times and
+# settings that every tenant reader may know. A check that is not listed is masked, one added later included.
+TENANT_VISIBLE_CHECKS: frozenset[str] = frozenset(
+    {
+        "stale_queued_runs",
+        "worker_dlq",
+        "blocking_incidents",
+        "expired_approvals",
+        "tenant_api_keys",
+        "finops_pricing_catalog_ready",
+        "finops_open_critical_violations",
+        "finops_burn_rate_health",
+        "retention_policy",
+    }
+)
+MASKED_DETAIL = "Details are shown to platform administrators only."
+# Metadata a masked check keeps, and only as a plain integer.
+MASKED_COUNT_FIELDS = ("count", "outside_default_tenant_count", "no_expiry_count", "expiring_soon_count")
+
+
+def _masked_check(check: OperationsCheck) -> OperationsCheck:
+    stored = check.metadata or {}
+    metadata: dict[str, Any] = {"masked": True}
+    metadata.update({name: stored[name] for name in MASKED_COUNT_FIELDS if type(stored.get(name)) is int})
+    if type(stored.get("advisory")) is bool:  # says whether the check counts towards the overall status
+        metadata["advisory"] = stored["advisory"]
+    return replace(check, detail=MASKED_DETAIL, metadata=metadata)
+
+
+def mask_checks_for(caller_is_platform: bool, checks: Iterable[OperationsCheck]) -> list[OperationsCheck]:
+    """v1.6.6 D15: the checks as this caller may read them. Every answer with checks goes through here.
+
+    Key, status and title always stay. The given checks are not changed, so a stored snapshot keeps its full detail."""
+    if caller_is_platform:
+        return list(checks)
+    return [check if check.check_key in TENANT_VISIBLE_CHECKS else _masked_check(check) for check in checks]
 
 
 def summarize_status(checks: list[OperationsCheck]) -> str:
@@ -163,9 +202,37 @@ async def _evaluation_benchmark_gate_check(session: AsyncSession, *, settings: S
     )
 
 
+async def _latest_platform_triage_run(session: AsyncSession) -> Any:
+    """v1.6.6 D8a: the newest judged benchmark run that speaks for the platform, or None.
+
+    The release gate rule (``eligible_gate_run``) accepts the default seed selection only, and a triage run needs more
+    than seed samples to meet the promotion criteria. So this rule is smaller: a run of the default tenant, over seed
+    and global samples only (just a platform caller can add or change those), and with samples from every corpus it asked
+    for, because ``seed_corpus_only`` is decided from the corpora asked for. Without global samples only the seed corpus by
+    itself counts, for the same reason: with the rerun seed corpus next to it, the blocker would be missing. ``created_by`` is free text and says nothing.
+    Without a window: other runs cannot push the right one out."""
+    from app.models.benchmark import BenchmarkRun
+    from app.services.benchmark import RERUN_SEED_CORPUS, SEED_CORPUS
+
+    candidates = await session.execute(
+        select(BenchmarkRun.id, BenchmarkRun.corpus_selector, BenchmarkRun.judge_config)
+        .where(BenchmarkRun.tenant_id == api_key_provenance.DEFAULT_TENANT)
+        .order_by(BenchmarkRun.id.desc())
+    )
+    for run_id, selector, judge_config in candidates.all():
+        corpora = set((selector or {}).get("corpora") or [])
+        if not judge_config or not corpora or not corpora <= {SEED_CORPUS, RERUN_SEED_CORPUS, "global"}:
+            continue
+        if "global" not in corpora and corpora != {SEED_CORPUS}:  # seed samples only, but not reported as such
+            continue
+        run = await session.get(BenchmarkRun, run_id)
+        if run is not None and (run.metrics or {}).get("triage") and {row.get("corpus") for row in run.per_sample or []} == corpora:
+            return run
+    return None
+
+
 async def _evaluation_judge_health_check(session: AsyncSession, *, settings: Settings, now: datetime) -> OperationsCheck:
     """v1.5.10 (advisory): judge configuration, recent failure ratio, same-family warnings, latest triage benchmark."""
-    from app.models.benchmark import BenchmarkRun
     from app.models.judge import JudgeAssessment
     from app.services.evaluation.judges import get_judge
 
@@ -253,11 +320,7 @@ async def _evaluation_judge_health_check(session: AsyncSession, *, settings: Set
             f"{pending['stale']} review(s) pending judge triage longer than {int(pending['sweep_threshold_seconds'])}s "
             "(run POST /v1/evaluations/judge/sweep)"
         )
-    latest = None
-    for candidate in (await session.scalars(select(BenchmarkRun).order_by(BenchmarkRun.id.desc()).limit(20))).all():
-        if (candidate.metrics or {}).get("triage"):
-            latest = candidate
-            break
+    latest = await _latest_platform_triage_run(session)
     triage = (latest.metrics or {}).get("triage", {}) if latest is not None else {}
     return OperationsCheck(
         check_key="evaluation_judge_health",
@@ -570,6 +633,11 @@ def _capped(key_ids: list[str]) -> list[str]:
     return key_ids[:KEY_IDS_IN_METADATA]
 
 
+def _listed(key_ids: list[str]) -> str:
+    more = f" and {len(key_ids) - ENV_CREATED_KEYS_SHOWN} more" if len(key_ids) > ENV_CREATED_KEYS_SHOWN else ""
+    return ", ".join(key_ids[:ENV_CREATED_KEYS_SHOWN]) + more
+
+
 async def _env_created_api_keys_check(session: AsyncSession) -> OperationsCheck:
     """v1.6.3 D7: active database API keys that an environment API key created. ``warn`` in every environment.
 
@@ -611,45 +679,76 @@ async def _env_created_api_keys_check(session: AsyncSession) -> OperationsCheck:
 
 
 
-async def _platform_api_keys_check(session: AsyncSession) -> OperationsCheck:
-    """v1.6.5 D8: active ``admin`` / ``super_admin`` database keys outside the ``default`` tenant. ``warn``, never fails.
+PLATFORM_KEY_EXPIRY_WARNING_DAYS = 7
 
-    Such a key looks tenant-scoped but acts on every tenant until v1.6.6 (Gap 18). Nothing is revoked or changed;
-    ``python -m app.jobs.api_keys audit-scope`` gives the full read-only report."""
-    keys = [
-        key
-        for key in await api_key_provenance.active_platform_role_keys(session)
-        if key.tenant_id != api_key_provenance.DEFAULT_TENANT
-    ]
+
+def _expires_by(key: TenantApiKey, limit: datetime) -> bool:
+    if key.expires_at is None:
+        return False
+    expires_at = key.expires_at if key.expires_at.tzinfo else key.expires_at.replace(tzinfo=timezone.utc)
+    return expires_at <= limit
+
+
+async def _platform_api_keys_check(session: AsyncSession, *, now: datetime | None = None) -> OperationsCheck:
+    """v1.6.5 D8, v1.6.6 D15: active ``admin`` / ``super_admin`` database keys that need attention. ``warn``, never fails.
+
+    Three reasons, and a key may have more than one: it belongs to a tenant other than ``default`` (the role acts on
+    every tenant whatever tenant the key belongs to), it has no expiry (issued before v1.6.6), or it expires within
+    ``PLATFORM_KEY_EXPIRY_WARNING_DAYS``. Nothing is revoked or changed; ``python -m app.jobs.api_keys audit-scope``
+    gives the full read-only report."""
+    limit = (now or datetime.now(timezone.utc)) + timedelta(days=PLATFORM_KEY_EXPIRY_WARNING_DAYS)
+    active = await api_key_provenance.active_platform_role_keys(session)
+    outside = [key.key_id for key in active if key.tenant_id != api_key_provenance.DEFAULT_TENANT]
+    no_expiry = [key.key_id for key in active if key.expires_at is None]
+    expiring = [key.key_id for key in active if _expires_by(key, limit)]
+    listed = {*outside, *no_expiry, *expiring}
+    keys = [key for key in active if key.key_id in listed]
     key_ids = [key.key_id for key in keys]
     metadata = {
         "count": len(key_ids),
         "key_ids": _capped(key_ids),
         "truncated": len(key_ids) > KEY_IDS_IN_METADATA,
+        "outside_default_tenant_count": len(outside),
+        "outside_default_tenant": _capped(outside),
+        "no_expiry_count": len(no_expiry),
+        "no_expiry": _capped(no_expiry),
+        "expiring_soon_count": len(expiring),
+        "expiring_soon": _capped(expiring),
+        "expiry_warning_days": PLATFORM_KEY_EXPIRY_WARNING_DAYS,
         "tenants": sorted({key.tenant_id for key in keys}),
         "roles": sorted({key.role for key in keys}),
         "cli": "python -m app.jobs.api_keys audit-scope",
     }
-    title = "Platform-role API keys outside the default tenant"
+    title = "Platform-role API keys"
     if not key_ids:
         return OperationsCheck(
             check_key="platform_api_keys",
             status="pass",
             title=title,
-            detail="No active admin or super_admin API key belongs to a tenant other than default.",
+            detail=(
+                "Every active admin or super_admin API key belongs to the default tenant and has an expiry more than "
+                f"{PLATFORM_KEY_EXPIRY_WARNING_DAYS} days away."
+            ),
             metadata=metadata,
         )
-    shown = ", ".join(key_ids[:ENV_CREATED_KEYS_SHOWN])
-    more = f" and {len(key_ids) - ENV_CREATED_KEYS_SHOWN} more" if len(key_ids) > ENV_CREATED_KEYS_SHOWN else ""
+    parts = []
+    if outside:
+        parts.append(
+            f"{len(outside)} in a tenant other than default (the role acts on every tenant, so the tenant on the key "
+            f"does not limit it): {_listed(outside)}"
+        )
+    if no_expiry:
+        parts.append(f"{len(no_expiry)} without an expiry: {_listed(no_expiry)}")
+    if expiring:
+        parts.append(f"{len(expiring)} expiring within {PLATFORM_KEY_EXPIRY_WARNING_DAYS} days: {_listed(expiring)}")
     return OperationsCheck(
         check_key="platform_api_keys",
         status="warn",
         title=title,
         detail=(
-            f"{len(key_ids)} active admin or super_admin API key(s) belong to a tenant other than default: {shown}{more}. "
-            "These roles act on every tenant (tenant-scoped administration is planned for v1.6.6), so the tenant on "
-            "the key does not limit it. Confirm each one, or replace it with a tenant_admin key and revoke it on "
-            "/dashboard/governance. Full report: python -m app.jobs.api_keys audit-scope."
+            f"{len(key_ids)} active admin or super_admin API key(s) need attention. " + "; ".join(parts) + ". "
+            "Replace each one that is still needed (with a tenant_admin key when it serves one tenant) and revoke the old "
+            "key on /dashboard/governance. Full report: python -m app.jobs.api_keys audit-scope."
         ),
         metadata=metadata,
     )
@@ -682,10 +781,6 @@ async def _unattributed_api_keys_check(session: AsyncSession) -> OperationsCheck
             detail="Every active database API key has a recorded creator.",
             metadata=metadata,
         )
-
-    def _listed(ids: list[str]) -> str:
-        more = f" and {len(ids) - ENV_CREATED_KEYS_SHOWN} more" if len(ids) > ENV_CREATED_KEYS_SHOWN else ""
-        return ", ".join(ids[:ENV_CREATED_KEYS_SHOWN]) + more
 
     parts = []
     if no_actor:

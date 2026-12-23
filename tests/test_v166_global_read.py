@@ -30,7 +30,7 @@ from app.models.finops import (
 from app.models.checkpoint import ReplayAttempt
 from app.models.judge import JudgeProfileConfig
 from app.models.sandbox import SandboxJob, VerificationRun, VerificationSuite
-from app.services.auth import API_KEY_ROLES, PLATFORM_ROLES, TENANT_DELEGABLE_ROLES
+from app.services.auth import PLATFORM_ROLES, TENANT_DELEGABLE_ROLES
 from app.services.finops.core import DEFAULT_PRICING
 from app.services.pricing_import import PricingImportReport
 from tests.scope_table_v166 import ANONYMOUS, ROWS, Row
@@ -99,16 +99,10 @@ SCANS: dict[Key, Scan] = {
     ("GET", "/v1/retention/plans/{purge_id}"): Scan("/v1/retention/plans/{purge_id}", '"status":"planned"'),
     ("GET", "/v1/retention/purges"): Scan("/v1/retention/purges", '"status":"planned"'),
     ("GET", "/v1/retention/finops-ledger-report"): Scan("/v1/retention/finops-ledger-report", '"expired_count":1'),
-    ("GET", "/v1/sandbox/status"): Scan("/v1/sandbox/status", "shared-runner"),
+    ("GET", "/v1/sandbox/status"): Scan("/v1/sandbox/status", '"runner_id":""'),
 }
 
 PLATFORM_KEY = f"key:key_{SLUG_A}_admin"  # tenant A's platform key writes every shared entity of ``fill``
-UNTIL_P4 = "names the platform key that wrote the row; projected in P4 (D17)"
-ACTORS = Allowed(frozenset({PLATFORM_KEY}), UNTIL_P4)
-KEY_CHECKS = Allowed(
-    frozenset({f"{SLUG_A}-v166", *(f"key_{SLUG_A}_{name}" for name in (*API_KEY_ROLES, "spare"))}),
-    "the checks of API keys name keys and tenants; masked in P4 (D15)")
-STORED_CHECKS = Allowed(KEY_CHECKS.strings | {PLATFORM_KEY}, KEY_CHECKS.reason)
 
 # What stays, with the reason (D5b). Nothing else is ever added here without a decision in the plan.
 EXCEPTIONS: dict[Key, Allowed] = {
@@ -117,20 +111,6 @@ EXCEPTIONS: dict[Key, Allowed] = {
     ("GET", "/v1/evaluations/judge/profiles"): Allowed(
         frozenset({f"https://judge.{SLUG_A}.example/v1", f"judge.{SLUG_A}.example", f"{SLUG_A}_judge_api_key"}),
         "host and key variable of the platform's judge: platform settings, not data of a tenant"),
-}
-# Rows with an open P4 gap. A row that closes the gap must leave this table (``test_the_exceptions_match_the_scope_table``).
-OPEN_UNTIL_P4: dict[Key, Allowed] = {
-    ("GET", CATALOG): ACTORS,
-    ("GET", ADMIN_CATALOG): ACTORS,
-    ("GET", ADMIN_CATALOG + "/{pricing_id}"): ACTORS,
-    ("GET", ADMIN_CATALOG + "/imports"): ACTORS,
-    ("GET", ADMIN_CATALOG + "/imports/{import_batch_id}"): ACTORS,
-    ("GET", CHANGES): ACTORS,
-    ("GET", "/v1/operations/readiness"): KEY_CHECKS,
-    ("GET", "/v1/operations/evidence"): ACTORS,
-    ("GET", "/v1/operations/release-gates"): STORED_CHECKS,
-    ("GET", "/v1/operations/release-gates/{gate_id}"): STORED_CHECKS,
-    ("GET", "/v1/sandbox/status"): Allowed(frozenset({f"sbj_{SLUG_A}_running"}), "the job a runner works on; hidden in P4 (D5a+)"),
 }
 
 
@@ -246,10 +226,10 @@ def test_every_global_read_row_has_a_scan():
 
 
 def test_the_exceptions_match_the_scope_table():
-    """Two lasting exceptions; the others go with the P4 gap of their row."""
+    """Two lasting exceptions, and no row with an open gap."""
     assert len(EXCEPTIONS) == 2 and EXCEPTIONS.keys() <= SCANS.keys()
-    assert OPEN_UNTIL_P4.keys() == {row.key for row in global_rows() if any(gap.phase == "P4" for gap in row.gaps)}
-    assert all(entry.reason and entry.strings for entry in (*EXCEPTIONS.values(), *OPEN_UNTIL_P4.values()))
+    assert not [row.key for row in global_rows() if row.gaps]
+    assert all(entry.reason and entry.strings for entry in EXCEPTIONS.values())
 
 
 def scan_roles(row: Row) -> list[str | None]:
@@ -287,7 +267,7 @@ def answers(request) -> Answers:
 @pytest.mark.parametrize("row", global_rows(), ids=lambda row: f"{row.method} {row.path}")
 def test_a_global_read_answer_holds_nothing_of_another_tenant(answers: Answers, row: Row):
     # Equality with what is allowed: a string that no longer appears must leave the exception too.
-    allowed = {**EXCEPTIONS, **OPEN_UNTIL_P4}.get(row.key, Allowed(frozenset(), "")).strings
+    allowed = EXCEPTIONS.get(row.key, Allowed(frozenset(), "")).strings
     roles = scan_roles(row)
     assert roles
     for role in roles:

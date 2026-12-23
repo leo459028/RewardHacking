@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -287,6 +288,8 @@ def _seed(session_factory, keys=(), events=()):
                         role=item.get("role", "admin"),
                         status=item.get("status", "active"),
                         revoked=item.get("status", "active") != "active",
+                        # v1.6.6 D15: a platform key without an expiry is listed too; these tests are about the tenant.
+                        expires_at=datetime.now(timezone.utc) + timedelta(days=30),
                     )
                 )
             for item in events:

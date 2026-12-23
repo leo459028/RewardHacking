@@ -8,7 +8,8 @@ Requests are created by the four guarded endpoints themselves (``POST /v1/retent
 ``POST /v1/legal-holds/{id}/release``, ``POST /v1/evaluations/judge/profiles/{name}/activate`` and
 ``PUT /v1/tenants/{id}/evaluation-policy`` when it removes protected paths), which answer ``202`` with
 ``{"status": "pending_second_approval", "change_request": {...}}`` while their action is in ``DUAL_CONTROL_ACTIONS``.
-Admin keys see every request; other keys only their own tenant's.
+Admin keys see every request; other keys only their own tenant's, with ``platform`` instead of the platform's keys and
+accounts (v1.6.6 D17).
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ from app.core.config import get_settings
 from app.infra.postgres import get_session
 from app.schemas.change_requests import ChangeRequestCancelRequest
 from app.services import change_requests
+from app.services.actor_projection import project_documents
+from app.services.api_key_admin import ApiKeyActor
 from app.services.auth import AuthContext, get_auth_context, is_platform, require_role, require_tenant_scope, service_role
 
 router = APIRouter(prefix="/v1", tags=["change-requests"])
@@ -58,7 +61,8 @@ async def list_change_requests(
     tenant_id = require_tenant_scope(auth_context, tenant_id, platform_may_cross=True, code="tenant_mismatch")
     await change_requests.expire_stale(session, get_settings())
     rows = await change_requests.list_change_requests(session, tenant_id=tenant_id, status=status, action=action, limit=limit)
-    return {"change_requests": [change_requests.to_dict(row) for row in rows], "count": len(rows)}
+    items = await project_documents(session, ApiKeyActor.from_auth(auth_context), [change_requests.to_dict(row) for row in rows])
+    return {"change_requests": items, "count": len(rows)}
 
 
 @router.get("/change-requests/{change_id}")
@@ -73,7 +77,8 @@ async def get_change_request(
     if cr is None:
         raise change_requests.ChangeRequestError("change_request_not_found", "Change request not found.", 404)
     _ensure_visible(cr, auth_context)
-    return change_requests.to_dict(cr)
+    [item] = await project_documents(session, ApiKeyActor.from_auth(auth_context), [change_requests.to_dict(cr)])
+    return item
 
 
 @router.post("/change-requests/{change_id}/cancel")

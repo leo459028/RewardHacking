@@ -30,6 +30,8 @@ from app.schemas.retention import (
     RetentionTombstoneRecord,
 )
 from app.services import change_requests, retention
+from app.services.actor_projection import project_documents
+from app.services.api_key_admin import ApiKeyActor
 from app.services.auth import AuthContext, get_auth_context, is_platform, require_role, service_role
 from app.services.run_state import RunStateStore
 
@@ -179,7 +181,8 @@ async def get_legal_holds(
     require_role(auth_context, "viewer", "operator", "admin")
     tenant_id = _query_tenant(tenant_id, auth_context)
     rows = await retention.list_holds(session, tenant_id=tenant_id, status=status, limit=limit)
-    return [retention.hold_to_dict(item) for item in rows]
+    # v1.6.6 D17: a tenant reader does not see who acts for the platform.
+    return await project_documents(session, ApiKeyActor.from_auth(auth_context), [retention.hold_to_dict(item) for item in rows])
 
 
 @router.post("/legal-holds/{hold_id}/release", response_model=LegalHoldRecord)

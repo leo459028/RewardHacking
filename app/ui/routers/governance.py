@@ -14,17 +14,21 @@ Who may issue or revoke which key is decided by ``app.services.api_key_admin``, 
 v1.6.6 D12, D13: a platform role is never issued here. The form stores a change request
 (``change_requests.execute_or_request``, as the API does), the ``202`` page shows the key once, and the key works after
 a second administrator approved the request. Platform readers see the open requests above the key table (D17).
+
+v1.6.6 D17: the key table also shows the expiry, the issuer and the keys each key issued, and a key can be revoked together
+with those (D14). A tenant reader sees ``platform`` instead of the platform's keys and accounts
+(``app.services.actor_projection``, as in the events API) and only issued keys of its own tenant.
 """
 
 from __future__ import annotations
 
 import logging
-import re
 from urllib.parse import urlencode
-from typing import Any, Iterable, NoReturn
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -33,18 +37,17 @@ from app.models.tenant import Tenant, TenantApiKey
 from app.services import api_key_provenance, change_requests
 from app.services.access.permissions import PLATFORM_VIEW, has_permission, tenant_rule_problem
 from app.services.access.principal import Principal
+from app.services.actor_projection import ActorView, Found, load_owners, sees_every_actor
 from app.services.api_key_admin import (
-    KEY_LABEL_PREFIX,
+    CASCADE_MAX_DEPTH,
+    CASCADE_MAX_KEYS,
     PLATFORM_LABEL,
-    USER_LABEL_PREFIX,
     ApiKeyActor,
     ApiKeyAdminError,
     issue_api_key,
-    load_actor_tenants,
-    project_actor,
     revoke_api_key,
 )
-from app.services.api_key_provenance import KeyCreator
+from app.services.api_key_provenance import KeyCreator, creator_from_issuer
 from app.services.audit_log import (
     create_tenant,
     get_tenant,
@@ -57,7 +60,15 @@ from app.services.audit_log import (
     persist_governance_event,
     update_tenant,
 )
-from app.services.auth import API_KEY_ROLES, DASHBOARD_API_KEY_ROLES, TENANT_DELEGABLE_ROLES, auth_error, is_platform_role
+from app.services.auth import (
+    API_KEY_EXPIRED,
+    API_KEY_ROLES,
+    DASHBOARD_API_KEY_ROLES,
+    TENANT_DELEGABLE_ROLES,
+    api_key_problem,
+    auth_error,
+    is_platform_role,
+)
 from app.ui.routes import dashboard_auth, templates
 from app.ui.security import (
     REASON_TENANT_SCOPE,
@@ -89,63 +100,13 @@ async def _governance_tenant(
     return await scoped_tenant(request, session, requested, permission=permission)
 
 
-async def _shown_actors(
-    session: AsyncSession, reader: ApiKeyActor, labels: Iterable[str]
-) -> tuple[dict[str, str], dict[str, str | None]]:
-    """v1.6.6 D7: ``{actor: what the reader may see}`` (an actor outside a tenant reader's tenant is ``platform``) and
-    the owners the projection used (``load_actor_tenants``; empty for a platform reader, who sees everything)."""
-    wanted = set(labels)
-    owners = {} if reader.is_platform else await load_actor_tenants(session, wanted)
-    return {label: project_actor(reader, label, owners) for label in wanted}, owners
-
-
-# The characters of key ids and usernames. A username may end in any of them, so only a trailing full stop is ambiguous.
-_NAME = r"[A-Za-z0-9._@-]"
-_LABEL_IN_TEXT = re.compile(rf"(?<!{_NAME})(?:key|user):{_NAME}+")
-
-
-def _identities(values: Iterable[str | None]) -> set[str]:
-    """The ``key:`` and ``user:`` values; anything else (end-user ids, free text) is not an actor to project."""
-    return {value for value in values if value and value.startswith((KEY_LABEL_PREFIX, USER_LABEL_PREFIX))}
-
-
-def _labels_in_text(text: str | None) -> set[str]:
-    """Every label written in ``text``, with and without the full stops that may close the sentence."""
-    found = _LABEL_IN_TEXT.findall(text or "")
-    return {*found, *(label.rstrip(".") for label in found)}
-
-
-def _foreign_key_ids(columns: Iterable[str], shown: dict[str, str], owners: dict[str, str | None]) -> set[str]:
-    """Bare ids to hide in texts: only of keys that exist in another tenant and that a column names, never a text.
-
-    Usernames are not in it: a tenant picks key names, so replacing a word would rewrite its own events ("admin") and
-    tell which platform usernames exist."""
-    return {
-        label.removeprefix(KEY_LABEL_PREFIX)
-        for label in columns
-        if label.startswith(KEY_LABEL_PREFIX) and label in owners and shown[label] != label
-    }
-
-
-def _hide_identities(text: str, shown: dict[str, str], owners: dict[str, str | None], key_ids: set[str]) -> str:
-    """``text`` with the hidden ones among its own labels, and the bare ``key_ids``, replaced by ``platform``."""
-
-    def label_text(match: re.Match[str]) -> str:
-        label = match.group()
-        sentence = label.rstrip(".")
-        # "user:anna." is either account; one that exists decides, and a hidden one is never shown.
-        candidates = [name for name in (label, sentence) if name in owners] or [sentence]
-        return label if all(shown[name] == name for name in candidates) else PLATFORM_LABEL + label[len(sentence):]
-
-    text = _LABEL_IN_TEXT.sub(label_text, text or "")
-    if key_ids:
-        ids = "|".join(re.escape(key_id) for key_id in sorted(key_ids, key=len, reverse=True))
-        text = re.sub(rf"(?<!{_NAME})(?:{ids})(?![A-Za-z0-9_@-]|\.[A-Za-z0-9])", PLATFORM_LABEL, text)
-    return text
+async def _actor_view(session: AsyncSession, reader: ApiKeyActor, found: Found) -> ActorView:
+    """v1.6.6 D7, D17: the page as ``reader`` may see it, with one owner lookup for the whole page."""
+    return ActorView(reader, found, {} if sees_every_actor(reader) else await load_owners(session, found.labels))
 
 
 async def _key_provenance_context(
-    session: AsyncSession, principal: Principal, creators: dict[str, KeyCreator], shown: dict[str, str]
+    session: AsyncSession, principal: Principal, creators: dict[str, KeyCreator], view: ActorView
 ) -> dict[str, Any]:
     """D8: creators for the listed keys and the D7 notice (platform users: every tenant; tenant-bound: their own)."""
     if not has_permission(principal.role, "api_keys.view"):
@@ -156,7 +117,7 @@ async def _key_provenance_context(
     unattributed = await api_key_provenance.active_unattributed_keys(session, tenant_id=scope)
     return {
         "api_key_creators": {
-            key_id: creator if shown[creator.actor] == creator.actor else hidden for key_id, creator in creators.items()
+            key_id: creator if view.identity(creator.actor) == creator.actor else hidden for key_id, creator in creators.items()
         },
         "env_created_keys": [key.key_id for key in env_keys],
         "unattributed_keys": [key.key_id for key, _ in unattributed],
@@ -164,6 +125,39 @@ async def _key_provenance_context(
         "runbook_section": api_key_provenance.RUNBOOK_SECTION,
         "runbook_url": api_key_provenance.RUNBOOK_URL,
     }
+
+
+async def _key_columns(session: AsyncSession, principal: Principal, keys: list[TenantApiKey], view: ActorView) -> dict[str, Any]:
+    """v1.6.6 D17: expiry, issuer and issued keys of the listed keys, by ``key_id``.
+
+    ``issued_keys`` holds the keys a key issued itself; a tenant reader gets those of its own tenant only."""
+    issued_keys: dict[str, list[TenantApiKey]] = {}
+    if keys:
+        issuers = select(TenantApiKey.key_id).where(TenantApiKey.tenant_id == keys[0].tenant_id)  # the page lists one tenant
+        stmt = select(TenantApiKey).where(TenantApiKey.issued_by_key_id.in_(issuers)).order_by(TenantApiKey.id)
+        if not principal.is_platform:
+            stmt = stmt.where(TenantApiKey.tenant_id == principal.tenant_id)
+        for issued in await session.scalars(stmt):
+            issued_keys.setdefault(issued.issued_by_key_id, []).append(issued)
+    issuer_labels = {key.key_id: _issuer_label(key) for key in keys}
+    problems = {key.key_id: api_key_problem(key) for key in (*keys, *(item for items in issued_keys.values() for item in items))}
+    return {
+        "key_issuers": {
+            key.key_id: key.issued_by_key_id if view.identity(issuer_labels[key.key_id]) == issuer_labels[key.key_id] else PLATFORM_LABEL
+            for key in keys
+        },
+        "issued_keys": issued_keys,
+        "issued_keys_shown": ISSUED_KEYS_SHOWN,
+        "expired_key_ids": {key_id for key_id, problem in problems.items() if problem == API_KEY_EXPIRED},
+        "unlimited_platform_key_ids": {
+            key.key_id for key in keys if key.expires_at is None and is_platform_role(key.role) and problems[key.key_id] is None
+        },
+    }
+
+
+def _issuer_label(key: TenantApiKey) -> str:
+    """The recorded issuer as an actor (``project_actor``); blank for a key issued before v1.6.6."""
+    return creator_from_issuer(key.issued_by_key_id, None).actor if key.issued_by_key_id else ""
 
 
 async def _visible_tenants(session: AsyncSession, principal: Principal) -> list[Tenant]:
@@ -219,23 +213,25 @@ async def _governance_page(
     ]
     events = await list_governance_events(session, tenant_id=tenant_id or None, limit=25)
     creators = await api_key_provenance.creators_for_keys(session, api_keys)
-    # Policy editors and event users may also be free text or end-user ids: only identities among them are projected.
-    identities = _identities([policy.updated_by for policy in evaluation_policies] + [event.user_id for event in events])
-    columns = identities | {creator.actor for creator in creators.values()}
-    in_reasons = {label for event in events for label in _labels_in_text(event.reason)}
-    shown, owners = await _shown_actors(session, _key_actor(request), columns | in_reasons)
-    foreign_key_ids = _foreign_key_ids(columns, shown, owners)
+    found = Found(columns={creator.actor for creator in creators.values()} | {_issuer_label(key) for key in api_keys})
+    for policy in evaluation_policies:
+        found.add_document(policy.updated_by, "updated_by")
+    for event in events:
+        found.add_actor(event.user_id)
+        found.add_text(event.reason)
+    view = await _actor_view(session, _key_actor(request), found)
     return templates.TemplateResponse(
         request,
         "governance.html",
         {
             "evaluation_policies": evaluation_policies,
-            "shown_identities": {label: shown[label] for label in identities},
+            "policy_editors": {policy.tenant_id: view.document(policy.updated_by, "updated_by") for policy in evaluation_policies},
             "selected_policy": policy_to_dict(selected_tenant, await get_evaluation_policy(session, selected_tenant)),
             "governance_message": message,
             "summary": await governance_summary(session, tenant_id=selected_tenant),
             "events": events,
-            "event_reasons": {event.id: _hide_identities(event.reason, shown, owners, foreign_key_ids) for event in events},
+            "event_users": {event.id: view.actor(event.user_id) for event in events},
+            "event_reasons": {event.id: view.text(event.reason) for event in events},
             "runs": runs,
             "tenants": tenants,
             "api_keys": api_keys,
@@ -254,7 +250,8 @@ async def _governance_page(
             "governance_error": error,
             "governance_error_text": GOVERNANCE_ERRORS.get(error, ""),
             "active": "governance",
-            **await _key_provenance_context(session, principal, creators, shown),
+            **await _key_columns(session, principal, api_keys, view),
+            **await _key_provenance_context(session, principal, creators, view),
         },
         status_code=status_code,
     )
@@ -354,6 +351,7 @@ async def dashboard_governance_tenant_upsert(
     return RedirectResponse(f"/dashboard/governance?tenant_id={tenant_id}", status_code=303)
 
 
+ISSUED_KEYS_SHOWN = 50  # per key; the count is always complete
 KEY_NAME_MAX_LENGTH: int = TenantApiKey.__table__.c.name.type.length  # the API has the same limit
 
 # v1.6.4 D10: the only errors the Governance page takes from the query string, with the text it shows for them.
@@ -372,6 +370,16 @@ GOVERNANCE_ERRORS = {
     "too_many_pending_key_requests": (
         f"you already have {change_requests.MAX_PENDING_KEY_REQUESTS} open platform key requests; cancel one or wait for a "
         f"decision. | 你已有 {change_requests.MAX_PENDING_KEY_REQUESTS} 筆待核准的平台金鑰申請，請先取消一筆或等待核准。"
+    ),
+    # v1.6.6 D14: a cascade is all or nothing.
+    "cascade_too_large": (
+        f"there are more than {CASCADE_MAX_KEYS} keys or {CASCADE_MAX_DEPTH} levels of keys below this key; nothing was "
+        f"revoked. Revoke keys further down first. | 這把金鑰之下超過 {CASCADE_MAX_KEYS} 把或 {CASCADE_MAX_DEPTH} 層金鑰，"
+        "未撤銷任何金鑰，請先撤銷較下層的金鑰。"
+    ),
+    "cascade_scope_conflict": (
+        "a key below this key is managed by the platform; nothing was revoked. Revoke this key alone, or ask a platform "
+        "administrator. | 這把金鑰之下有由平台管理的金鑰，未撤銷任何金鑰；請只撤銷這一把，或洽平台管理者。"
     ),
 }
 
@@ -516,8 +524,11 @@ async def dashboard_governance_api_key_revoke(
     api_key = await get_tenant_api_key(session, tenant_id=tenant_id, key_id=key_id)
     if api_key is None:
         raise auth_error(404, "api_key_not_found", "API key not found.")
+    cascade = (await request.form()).get("cascade") == "true"
     try:
-        await revoke_api_key(session, actor=_key_actor(request), key_id=api_key.key_id)
+        await revoke_api_key(session, actor=_key_actor(request), key_id=api_key.key_id, cascade=cascade)
     except ApiKeyAdminError as exc:
+        if exc.code in GOVERNANCE_ERRORS:
+            return _back_with_error(tenant_id, exc.code)
         _refuse(exc)
     return RedirectResponse(f"/dashboard/governance?tenant_id={tenant_id}", status_code=303)

@@ -16,7 +16,7 @@ from app.api.deps import get_state_store
 from app.core.config import get_settings
 from app.infra.postgres import get_session
 from app.schemas.sandbox import SandboxStatusResponse
-from app.services.auth import AuthContext, get_auth_context, require_role
+from app.services.auth import AuthContext, get_auth_context, is_platform, require_role
 from app.services.run_state import RunStateStore
 from app.services.sandbox import gate, jobs
 from app.services.sandbox.health import status_report
@@ -34,7 +34,11 @@ async def get_sandbox_status(
     require_role(auth_context, "viewer", "operator", "admin")
     settings = get_settings()
     status = await gate.evaluate(session, settings)
-    return {**status_report(settings), "gate": status.to_dict(), "runners": await jobs.runner_heartbeats(state_store)}
+    runners, gate_view = await jobs.runner_heartbeats(state_store), status.to_dict()
+    if not is_platform(auth_context):  # v1.6.6 D5a: a job may be another tenant's; ``state`` still says busy or ready
+        runners = [{**runner, "runner_id": "", "current_job_id": ""} for runner in runners]
+        gate_view["latest_run_id"] = ""
+    return {**status_report(settings), "gate": gate_view, "runners": runners}
 
 
 @router.post("/sandbox/conformance", status_code=202)

@@ -348,5 +348,5 @@ async def audit_scope(session: AsyncSession, *, env_api_keys: str, env_api_keys_
             "truncated": len(activity) > AUDIT_SCOPE_ROWS,
             "keys": activity[:AUDIT_SCOPE_ROWS],
         },
-        "notice": "Read-only: nothing was changed. admin keys act on every tenant until v1.6.6 (docs/security.md).",
+        "notice": "Read-only: nothing was changed. Platform keys (admin, super_admin) act on every tenant; every other key only on its own (docs/security.md).",
     }

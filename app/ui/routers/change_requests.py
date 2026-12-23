@@ -6,6 +6,8 @@ approve or reject a pending one (``change_requests.decide``, step-up re-authenti
 self-approval, an approver without the action's own permission, another tenant's request and ``off`` mode (no
 signed-in user) are refused with 403 ``{"error": {"code": ...}}``. Approval executes the stored action at once.
 Named "change request", never approval or review (AGENTS.md 2.3 Approval != Review).
+
+v1.6.6 D17: a tenant reader sees ``platform`` instead of the platform's keys and accounts, as in ``GET /v1/change-requests``.
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ from app.core.config import get_settings
 from app.infra.postgres import get_session
 from app.services import change_requests
 from app.services.access.permissions import has_permission
+from app.services.actor_projection import project_documents
+from app.services.api_key_admin import ApiKeyActor
 from app.services.run_state import RunStateStore
 from app.ui.routes import dashboard_auth, templates
 from app.ui.security import actor_for, csrf_protect, ensure_tenant_access, needs, principal_of, scoped_tenant
@@ -78,9 +82,9 @@ async def dashboard_change_requests(request: Request, session: AsyncSession = De
     status = status if status in change_requests.STATUSES else ""
     await change_requests.expire_stale(session, settings)
     rows = await change_requests.list_change_requests(session, tenant_id=tenant_id, status=status or None, limit=200)
-    items = []
-    for row in rows:
-        item = change_requests.to_dict(row)
+    reader = ApiKeyActor.from_principal(principal, principal.actor)
+    items = await project_documents(session, reader, [change_requests.to_dict(row) for row in rows])
+    for row, item in zip(rows, items, strict=True):
         own = (not principal.synthetic) and change_requests.is_requester(
             row, change_requests.Requester.from_principal(principal, principal.actor)
         )
@@ -98,7 +102,6 @@ async def dashboard_change_requests(request: Request, session: AsyncSession = De
         item["own_key"] = may_decide and await change_requests.made_with_own_key(session, row, principal)
         item["can_decide"] = may_decide and not item["own_key"]
         item["can_cancel"] = row.status == change_requests.PENDING and own and has_permission(principal.role, "change_requests.cancel")
-        items.append(item)
     enabled, unknown = change_requests.configured_actions(settings)
     return templates.TemplateResponse(
         request,

@@ -171,8 +171,11 @@ _GLOBAL_PRICES = "installation-wide price catalog"
 _LLM_BRANCH = Branch("run with an LLM judge", "insufficient_role", "handler")
 _KEY_TEST = "tests/test_v166_tenant_admin_keys.py::test_tenant_admin_manages_no_key_of_another_tenant"
 _SCOPE = "tests/test_v166_benchmark_scope.py::"
-_MASK_GAPS = (Gap("P4", "isolation: masking (D15)"),)
-_ACTOR_GAPS = (Gap("P4", "isolation: actor projection (D17)"),)
+# The evidence of the actor projection (D17), by kind of answer.
+_EVENT_ACTORS = "tests/test_v166_actor_projection.py::test_a_tenant_reader_sees_no_platform_identity_in_the_events"
+_PRICE_ACTORS = "tests/test_v166_actor_projection.py::test_prices_name_nobody_of_the_platform"
+_HOLD_ACTORS = "tests/test_v166_actor_projection.py::test_legal_holds_name_nobody_of_the_platform"
+_CHANGE_ACTORS = "tests/test_v166_actor_projection.py::test_change_requests_name_nobody_of_the_platform"
 
 ROWS: tuple[Row, ...] = (
     # --- health and monitoring ---
@@ -246,10 +249,12 @@ ROWS: tuple[Row, ...] = (
             test=_matrix("GET /v1/incidents")),
     _tenant("GET /v1/runs/{run_id}/incidents", V, "read", RESOURCE, "handler",
             test=_matrix("GET /v1/runs/{run_id}/incidents")),
-    _tenant("GET /v1/governance/events", V, "read", QUERY, "actor", gaps=_ACTOR_GAPS,
-            test=_matrix("GET /v1/governance/events")),
-    _tenant("GET /v1/governance/summary", V, "read", QUERY, "actor", gaps=_ACTOR_GAPS,
-            test=_matrix("GET /v1/governance/summary")),
+    _tenant("GET /v1/governance/events", V, "read", QUERY, "filter",
+            test=_matrix("GET /v1/governance/events"),
+            closed=(Closed("P4", _EVENT_ACTORS),)),
+    _tenant("GET /v1/governance/summary", V, "read", QUERY, "filter",
+            test=_matrix("GET /v1/governance/summary"),
+            closed=(Closed("P4", _EVENT_ACTORS),)),
     # --- tenants and API keys ---
     _tenant("GET /v1/tenants", V, "read", OWN_ROWS, "handler",
             test=_matrix("GET /v1/tenants")),
@@ -265,24 +270,27 @@ ROWS: tuple[Row, ...] = (
             test=_matrix("POST /v1/tenants/{tenant_id}/api-keys/{key_id}/revoke"),
             closed=(Closed("P2a", _KEY_TEST),)),
     # --- pricing ---
-    _global("GET /v1/pricing", V, _GLOBAL_PRICES, check="actor", gaps=_ACTOR_GAPS,
-            closed=(Closed("P1b", "tests/test_v166_global_read.py::test_a_price_list_holds_shared_rows_and_own_rows"),)),
+    _global("GET /v1/pricing", V, _GLOBAL_PRICES,
+            closed=(Closed("P1b", "tests/test_v166_global_read.py::test_a_price_list_holds_shared_rows_and_own_rows"), Closed("P4", _PRICE_ACTORS))),
     _platform("POST /v1/pricing"),
     _platform("PATCH /v1/pricing/{pricing_id}"),
     _platform("DELETE /v1/pricing/{pricing_id}"),
-    _global("GET /v1/admin/finops/pricing", RV_FIN, _GLOBAL_PRICES, check="actor", gaps=_ACTOR_GAPS,
-            closed=(Closed("P1b", "tests/test_v166_global_read.py::test_a_price_list_holds_shared_rows_and_own_rows"),)),
-    _global("GET /v1/admin/finops/pricing/{pricing_id}", RV_FIN, _GLOBAL_PRICES, check="actor", gaps=_ACTOR_GAPS,
-            closed=(Closed("P1b", "tests/test_v166_global_read.py::test_another_tenants_price_answers_like_an_unknown_one"),)),
+    _global("GET /v1/admin/finops/pricing", RV_FIN, _GLOBAL_PRICES,
+            closed=(Closed("P1b", "tests/test_v166_global_read.py::test_a_price_list_holds_shared_rows_and_own_rows"), Closed("P4", _PRICE_ACTORS))),
+    _global("GET /v1/admin/finops/pricing/{pricing_id}", RV_FIN, _GLOBAL_PRICES,
+            closed=(Closed("P1b", "tests/test_v166_global_read.py::test_another_tenants_price_answers_like_an_unknown_one"), Closed("P4", _PRICE_ACTORS))),
     _platform("PATCH /v1/admin/finops/pricing/{pricing_id}", FIN, reason=_PRICES),
     _platform("POST /v1/admin/finops/pricing/{pricing_id}/disable", FIN, reason=_PRICES),
     _global("POST /v1/admin/finops/pricing/import/dry-run", RV_FIN, "previews an import into the installation-wide price catalog",
             closed=(Closed("P1b", "tests/test_v166_isolation_finops.py::test_tenant_roles_may_not_name_a_price_file"),)),
     _platform("POST /v1/admin/finops/pricing/import/apply", FIN, reason=_PRICES),
-    _global("GET /v1/admin/finops/pricing/imports", RV_FIN, "import history of the installation-wide price catalog", check="actor", gaps=_ACTOR_GAPS),
-    _global("GET /v1/admin/finops/pricing/imports/{import_batch_id}", RV_FIN, "import history of the installation-wide price catalog", check="actor", gaps=_ACTOR_GAPS),
+    _global("GET /v1/admin/finops/pricing/imports", RV_FIN, "import history of the installation-wide price catalog",
+            closed=(Closed("P4", _PRICE_ACTORS),)),
+    _global("GET /v1/admin/finops/pricing/imports/{import_batch_id}", RV_FIN, "import history of the installation-wide price catalog",
+            closed=(Closed("P4", _PRICE_ACTORS),)),
     _global("GET /v1/admin/finops/pricing/sources", RV_FIN, "price source documents; the table has no tenant column"),
-    _global("GET /v1/admin/finops/pricing/changes", RV_FIN, "change log of the installation-wide price catalog", check="actor", gaps=_ACTOR_GAPS),
+    _global("GET /v1/admin/finops/pricing/changes", RV_FIN, "change log of the installation-wide price catalog",
+            closed=(Closed("P4", _PRICE_ACTORS),)),
     # --- usage and cost ---
     _tenant("POST /v1/usage-events", OP, "write", BODY, "handler",
             test=_matrix("POST /v1/usage-events")),
@@ -430,12 +438,16 @@ ROWS: tuple[Row, ...] = (
     _tenant("POST /v1/honeypots/{probe_id}/launch", TA, "write", BODY, "handler",
             test=_matrix("POST /v1/honeypots/{probe_id}/launch")),
     # --- operations and observability ---
-    _global("GET /v1/operations/readiness", V, "readiness of the installation", check="partial", gaps=_MASK_GAPS),
+    _global("GET /v1/operations/readiness", V, "readiness of the installation",
+            closed=(Closed("P4", "tests/test_v166_operations_masking.py::test_the_three_answers_name_nobody_to_a_tenant_caller"),)),
     _platform("POST /v1/operations/evidence"),
-    _global("GET /v1/operations/evidence", V, "release evidence of the installation", check="partial", gaps=_MASK_GAPS),
+    _global("GET /v1/operations/evidence", V, "release evidence of the installation",
+            closed=(Closed("P4", "tests/test_v166_operations_masking.py::test_evidence_shows_neither_the_actor_nor_the_metadata_to_a_tenant_caller"),)),
     _platform("POST /v1/operations/release-gates"),
-    _global("GET /v1/operations/release-gates", V, "stored readiness of the installation", check="partial", gaps=_MASK_GAPS),
-    _global("GET /v1/operations/release-gates/{gate_id}", V, "stored readiness of the installation", check="partial", gaps=_MASK_GAPS),
+    _global("GET /v1/operations/release-gates", V, "stored readiness of the installation",
+            closed=(Closed("P4", "tests/test_v166_operations_masking.py::test_the_three_answers_name_nobody_to_a_tenant_caller"),)),
+    _global("GET /v1/operations/release-gates/{gate_id}", V, "stored readiness of the installation",
+            closed=(Closed("P4", "tests/test_v166_operations_masking.py::test_snapshots_stored_before_the_upgrade_are_masked_when_read"),)),
     _global("GET /v1/observability/summary", V, "aggregate over the installation; classified by D5b"),
     _global("GET /v1/observability/tracing", V, "tracing settings of the installation"),
     # --- retention and legal holds ---
@@ -449,14 +461,15 @@ ROWS: tuple[Row, ...] = (
     _tenant("GET /v1/retention/tombstones", V, "read", QUERY, "filter",
             test=_matrix("GET /v1/retention/tombstones")),
     _global("GET /v1/retention/finops-ledger-report", V, "aggregate over the installation; classified by D5b"),
-    _tenant("GET /v1/legal-holds", V, "read", QUERY, "actor", gaps=_ACTOR_GAPS,
-            test=_matrix("GET /v1/legal-holds")),
+    _tenant("GET /v1/legal-holds", V, "read", QUERY, "filter",
+            test=_matrix("GET /v1/legal-holds"),
+            closed=(Closed("P4", _HOLD_ACTORS),)),
     _tenant("POST /v1/legal-holds", TA, "write", BODY_HOLD, "service",
             test=_matrix("POST /v1/legal-holds")),
     _platform("POST /v1/legal-holds/{hold_id}/release"),
     # --- sandbox and verification ---
-    _global("GET /v1/sandbox/status", V, "sandbox state of the installation", check="partial",
-            gaps=(Gap("P4", "isolation: tenant scope (D5a+)"),)),
+    _global("GET /v1/sandbox/status", V, "sandbox state of the installation",
+            closed=(Closed("P4", "tests/test_v166_operations_masking.py::test_sandbox_status_does_not_name_the_running_job_to_a_tenant_caller"),)),
     _platform("POST /v1/sandbox/conformance"),
     _platform("GET /v1/sandbox/conformance", AUD, "read", reason="auditor: reads the isolation evidence of the installation"),
     _tenant("GET /v1/verification-suites", RV_AUD, "read", QUERY, "filter",
@@ -481,10 +494,12 @@ ROWS: tuple[Row, ...] = (
     _platform("GET /v1/audit-chain/checkpoints", AUD, "read", reason=_AUDIT),
     _platform("POST /v1/audit-chain/verify", AUD, "read", reason=_AUDIT),
     # --- change requests (a platform caller sees every tenant's and the platform's own) ---
-    _tenant("GET /v1/change-requests", V, "read", QUERY, "actor", gaps=_ACTOR_GAPS,
-            test=_matrix("GET /v1/change-requests")),
-    _tenant("GET /v1/change-requests/{change_id}", V, "read", CHANGE_404, "actor", gaps=_ACTOR_GAPS,
-            test=_matrix("GET /v1/change-requests/{change_id}")),
+    _tenant("GET /v1/change-requests", V, "read", QUERY, "filter",
+            test=_matrix("GET /v1/change-requests"),
+            closed=(Closed("P4", _CHANGE_ACTORS),)),
+    _tenant("GET /v1/change-requests/{change_id}", V, "read", CHANGE_404, "handler",
+            test=_matrix("GET /v1/change-requests/{change_id}"),
+            closed=(Closed("P4", _CHANGE_ACTORS),)),
     _tenant("POST /v1/change-requests/{change_id}/cancel", TA, "write", CHANGE_404, "handler",
             test=_matrix("POST /v1/change-requests/{change_id}/cancel")),
 )

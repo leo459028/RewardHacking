@@ -20,11 +20,10 @@ from app.models.agent_run import AgentRun
 from app.models.evaluation_review import TenantEvaluationPolicy
 from app.models.governance_event import GovernanceEvent
 from app.models.tenant import Tenant, TenantApiKey
-from app.services import auth
+from app.services import actor_projection, auth
 from app.services.access import permissions
 from app.services.api_key_admin import ApiKeyActor, issue_api_key, load_actor_tenants
 from app.ui import security
-from app.ui.routers import governance
 
 OWN = "t-alpha"
 OTHER = "t-bravo"
@@ -586,7 +585,7 @@ def test_a_key_the_platform_issued_names_nobody_outside_the_tenant(client, signe
         ("user:anna", "Asked by user:anna, approved by user:root-pat.", "user:anna", "Asked by user:anna, approved by platform."),
         ("key:key_alpha_admin", "By key_alpha_admin", "key:key_alpha_admin", "By key_alpha_admin"),
         ("agent-7", "end user agent-7", "agent-7", "end user agent-7"),
-        ("dashboard-admin", "by dashboard-admin", "dashboard-admin", "by dashboard-admin"),
+        ("dashboard-admin", "by dashboard-admin", "platform", "by dashboard-admin"),  # D17: an account of the platform
     ],
 )
 def test_the_events_table_hides_exactly_the_foreign_identities(client, signed_in, created_by, user_id, reason, shown_user, shown_reason):
@@ -665,7 +664,7 @@ def test_the_owners_of_all_actors_are_looked_up_once(client, signed_in, created_
         calls.append(set(labels))
         return await load_actor_tenants(session, labels)
 
-    monkeypatch.setattr(governance, "load_actor_tenants", counted)
+    monkeypatch.setattr(actor_projection, "load_actor_tenants", counted)
     signed_in(role="tenant_admin", tenant_id=OWN)
     assert client.get(PAGE).status_code == 200
     assert len(calls) == 1 and {"key:key_bravo_admin", "user:root-pat"} <= calls[0]
