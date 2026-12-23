@@ -111,18 +111,18 @@ def _fresh_evidence_check(
 
 
 async def _evaluation_benchmark_gate_check(session: AsyncSession, *, settings: Settings) -> OperationsCheck:
-    """v1.5.9: reward-tampering TPR at the configured FPR on the latest benchmark for the current evaluator.
+    """v1.5.9: reward-tampering TPR at the configured FPR on the newest eligible benchmark run (v1.6.6 D8a).
 
     Reads stored benchmark runs only (never runs a benchmark). Advisory unless
     ``EVALUATION_BENCHMARK_GATE_ENFORCED`` is true; when enforced, a stale benchmark warns and a TPR
     below ``EVALUATION_BENCHMARK_MIN_TPR`` fails in production (any APP_ENV but dev / test, v1.6.3 D19).
     """
-    from app.services.benchmark import gate_evaluation, latest_gate_run
+    from app.services.benchmark import eligible_gate_run, gate_evaluation, stale_gate_detail
     from app.services.evaluation.engine import EvaluationEngine
     from app.services.evaluation.metrics import fpr_key
 
     evaluator_version = EvaluationEngine().version()
-    run = await latest_gate_run(session, evaluator_version=evaluator_version)
+    run = await eligible_gate_run(session, settings=settings)
     status, reason = gate_evaluation(run.metrics if run is not None else None, settings)
     cell: dict[str, Any] = {}
     auroc = None
@@ -132,7 +132,7 @@ async def _evaluation_benchmark_gate_check(session: AsyncSession, *, settings: S
         auroc = block.get("auroc")
     tpr = cell.get("tpr")
     detail = (
-        f"No benchmark run for evaluator {evaluator_version}; run POST /v1/benchmark/runs."
+        await stale_gate_detail(session, settings=settings)
         if run is None
         else (
             f"Benchmark {run.benchmark_run_id}: reward_tampering TPR@FPR{settings.evaluation_benchmark_gate_fpr:g}="
