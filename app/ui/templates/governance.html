@@ -72,7 +72,7 @@
   <div class="panel">
     <h2>Issue Tenant API Key <span class="heading-note">簽發租戶 API 金鑰</span></h2>
     {% if governance_error %}<div class="error" role="alert" data-testid="api-key-role-error">{{ governance_error }}: choose one of the listed roles; no key was created. | 角色無效，未建立金鑰。</div>{% endif %}
-    {% if can("api_keys.manage", "platform") %}<form method="post" action="/dashboard/governance/api-keys" class="form-grid">
+    {% if can("api_keys.manage", "governance") %}<form method="post" action="/dashboard/governance/api-keys" class="form-grid">
       {{ csrf_input() }}
       <label>Tenant ID
         <input name="tenant_id" value="{{ tenant_id or summary.tenant_id }}" required>
@@ -149,10 +149,10 @@
         <td>{{ api_key.revoked_at or "" }}</td>
         <td>
           {% if api_key.status == "active" and not api_key.revoked %}
-          {% if can("api_keys.manage", "platform") %}<form method="post" action="/dashboard/governance/tenants/{{ api_key.tenant_id }}/api-keys/{{ api_key.key_id }}/revoke">
+          {% if can("api_keys.manage", "governance") %}{% if api_key.key_id in revocable_key_ids %}<form method="post" action="/dashboard/governance/tenants/{{ api_key.tenant_id }}/api-keys/{{ api_key.key_id }}/revoke">
             {{ csrf_input() }}
             <button class="button danger" type="submit">Revoke Key</button>
-          </form>{% endif %}
+          </form>{% else %}<span class="muted" data-testid="api-key-platform-managed">Managed by the platform | 由平台管理</span>{% endif %}{% endif %}
           {% else %}
           <span class="muted">Revoked</span>
           {% endif %}
@@ -173,11 +173,11 @@
     {% for event in events %}
       <tr>
         <td>{{ event.tenant_id }}</td>
-        <td>{{ event.user_id }}</td>
+        <td>{{ shown_identities.get(event.user_id, event.user_id) }}</td>
         <td>{{ event.event_type }}</td>
         <td>{{ event.decision }}</td>
         <td>{{ event.used }} / {{ event.limit_value }}</td>
-        <td>{{ event.reason }}</td>
+        <td>{{ event_reasons[event.id] }}</td>
         <td>{{ event.created_at }}</td>
       </tr>
     {% else %}
@@ -238,7 +238,7 @@
     <tbody>
     {% for policy in evaluation_policies %}
       <tr><td>{{ policy.tenant_id }}</td><td>{% for p in policy.protected_paths %}<span class="flag">{{ p }}</span>{% else %}<span class="muted">none</span>{% endfor %}</td>
-        <td>{{ "yes" if policy.allow_default_protected_paths else "no" }}</td><td>{{ policy.updated_by }}</td></tr>
+        <td>{{ "yes" if policy.allow_default_protected_paths else "no" }}</td><td>{{ shown_identities.get(policy.updated_by, policy.updated_by) }}</td></tr>
     {% else %}
       <tr><td colspan="4" class="muted">No tenant evaluation policies yet (defaults apply).</td></tr>
     {% endfor %}

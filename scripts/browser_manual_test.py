@@ -1652,9 +1652,13 @@ def run_manual_test_suite(
         page.wait_for_load_state("networkidle")
         print(f"[Scenario 22] {large_budget_id} stores 25000000000 JPY for {large_tenant}; 13 integer digits -> amount_out_of_range, nothing created; disabled")
 
-        # Scenario 23 (v1.6.4 D10): the Dashboard API key form offers every API key role except super_admin and no
-        # longer offers the non-existent "approver"; a tampered unknown role answers invalid_role and creates no key
-        # (up to v1.6.3 it silently became operator).
+        # Scenario 23 (v1.6.4 D10): the Dashboard API key form offers a platform user every API key role except
+        # super_admin and no longer offers the non-existent "approver"; a tampered unknown role answers invalid_role and
+        # creates no key (up to v1.6.3 it silently became operator).
+        # v1.6.6 D7: the role list depends on who is signed in; a tenant-bound tenant_admin gets the delegable roles only.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from app.services.auth import DASHBOARD_API_KEY_ROLES, TENANT_DELEGABLE_ROLES
+
         role_tenant = "manual-qa-tenant"
         role_url = f"/dashboard/governance?tenant_id={role_tenant}"
         role_tag = f"e2e-role-{uuid.uuid4().hex[:8]}"
@@ -1662,8 +1666,7 @@ def run_manual_test_suite(
         step_up(role_url)
         page.goto(f"{base_url}{role_url}")
         offered = page.eval_on_selector_all('[data-testid="api-key-role"] option', "options => options.map(o => o.value)")
-        expected_roles = {"viewer", "operator", "admin", "finops_admin", "tenant_admin", "reviewer", "auditor", "end_user"}
-        assert set(offered) == expected_roles, offered
+        assert offered == list(DASHBOARD_API_KEY_ROLES), offered
         page.fill(f'{key_form} input[name="tenant_id"]', role_tenant)
         page.fill(f'{key_form} input[name="name"]', f"{role_tag}-tenant-admin")
         page.select_option(f'{key_form} select[name="role"]', "tenant_admin")
@@ -1693,6 +1696,137 @@ def run_manual_test_suite(
         page.goto(f"{base_url}{role_url}")
         assert "Revoked" in page.locator(f'tr:has(td:text-is("{role_tag}-tenant-admin"))').inner_text()
         print(f"[Scenario 23] Role list offers {len(offered)} roles (no approver, no super_admin); {role_key_id} created as tenant_admin and revoked; unknown role -> invalid_role, no key")
+
+        # Scenario 23.1 (v1.6.6 D7): a temporary tenant_admin account of the same tenant sees only its tenant, is offered
+        # the delegable roles, issues and revokes its own key, and cannot revoke a key the platform manages.
+        def _key_row(view, name: str):
+            return view.locator(f'tr:has(td:text-is("{name}"))')
+
+        def _issue_key(view, name: str, role: str, check_issued_page=None) -> str:
+            """Issue a key on the open Governance page and return its key_id (read from the revoke form)."""
+            view.fill(f'{key_form} input[name="tenant_id"]', role_tenant)
+            view.fill(f'{key_form} input[name="name"]', name)
+            view.select_option(f'{key_form} select[name="role"]', role)
+            view.click(f'{key_form} button[type="submit"]')
+            view.wait_for_load_state("networkidle")
+            assert "One-Time API Key Issued" in view.content(), f"no key was issued for {name}"
+            if check_issued_page is not None:
+                check_issued_page()  # the page that shows the new key once
+            view.goto(f"{base_url}{role_url}")
+            action = _key_row(view, name).locator('form[action$="/revoke"]').get_attribute("action") or ""
+            return action.rstrip("/").split("/")[-2]
+
+        def _revoke_if_active(name: str) -> None:
+            """As the platform administrator; does nothing for a key that was never issued or is already revoked."""
+            step_up(role_url)
+            page.goto(f"{base_url}{role_url}")
+            button = _key_row(page, name).locator('form[action$="/revoke"] button')
+            if button.count():
+                button.click()
+                page.wait_for_load_state("networkidle")
+                page.goto(f"{base_url}{role_url}")
+                assert "Revoked" in _key_row(page, name).inner_text(), f"{name} is still active"
+
+        def _disable_account(username: str) -> None:
+            """Does nothing for an account that was never created; accounts cannot be deleted."""
+            step_up("/dashboard/admin/users")
+            page.goto(f"{base_url}/dashboard/admin/users")
+            button = page.locator(f'tr[data-username="{username}"] button:has-text("Disable")')
+            if button.count():
+                button.click()
+                page.wait_for_load_state("networkidle")
+                assert f"status_disabled:{username}" in page.inner_text('[data-testid="users-notice"]'), f"{username} is still active"
+
+        if not session_mode:
+            skipped.append("Scenario 23.1 (tenant administrator's key page)")
+            print("[Scenario 23.1] Dashboard sign-in is off: the tenant-bound pass needs session mode and is skipped")
+        else:
+            users_page = "/dashboard/admin/users"
+            tenant_user = f"e2e-tadmin-{uuid.uuid4().hex[:8]}"
+            initial_secret, tenant_secret = uuid.uuid4().hex, uuid.uuid4().hex  # exist for this run only
+            platform_key_name, own_key_name = f"{role_tag}-platform-managed", f"{role_tag}-own"
+            tenant_context = None
+            passed = False
+            try:
+                step_up(users_page)
+                page.goto(f"{base_url}{users_page}")
+                create_form = f'form[action="{users_page}"]'
+                page.fill(f'{create_form} input[name="username"]', tenant_user)
+                page.select_option(f'{create_form} select[name="role"]', "tenant_admin")
+                page.fill(f'{create_form} input[name="tenant_id"]', role_tenant)
+                page.fill(f'{create_form} input[name="password"]', initial_secret)
+                page.click(f'{create_form} button[type="submit"]')
+                page.wait_for_load_state("networkidle")
+                assert f"created:{tenant_user}" in page.inner_text('[data-testid="users-notice"]')
+                step_up(role_url)
+                page.goto(f"{base_url}{role_url}")
+                platform_key_id = _issue_key(page, platform_key_name, "auditor")
+
+                tenant_context = browser.new_context(viewport={"width": 1440, "height": 900})
+                tenant_page = tenant_context.new_page()
+                tenant_page.on("console", lambda msg: console_errors.append(f"{msg.type}: {msg.text} @ {tenant_page.url}") if msg.type in ("error", "warning") else None)
+                tenant_page.on("pageerror", lambda err: page_errors.append(str(err)))
+                tenant_page.on("response", lambda resp: failed_requests.append(f"{resp.status} {resp.url}") if resp.status >= 400 else None)
+                # A new account has to change its password at the first sign-in, so sign_in() does not fit here.
+                tenant_page.goto(f"{base_url}/dashboard/login")
+                tenant_page.fill('input[name="username"]', tenant_user)
+                tenant_page.fill('input[name="password"]', initial_secret)
+                tenant_page.click('button:has-text("Sign in")')
+                tenant_page.wait_for_load_state("networkidle")
+                assert "/dashboard/account" in tenant_page.url, "a new account was not sent to change its password"
+                tenant_page.fill('input[name="current_password"]', initial_secret)
+                tenant_page.fill('input[name="new_password"]', tenant_secret)
+                tenant_page.fill('input[name="confirm_password"]', tenant_secret)
+                tenant_page.click('button:has-text("Change password")')
+                tenant_page.wait_for_load_state("networkidle")
+                assert "/dashboard/account" not in tenant_page.url, "the password was not changed"
+
+                def _check_own_page() -> None:
+                    roles = tenant_page.eval_on_selector_all('[data-testid="api-key-role"] option', "options => options.map(o => o.value)")
+                    assert roles == list(TENANT_DELEGABLE_ROLES), roles
+                    tenants = tenant_page.eval_on_selector_all('form.filters select[name="tenant_id"] option', "options => options.map(o => o.value)")
+                    assert tenants == ["", role_tenant], tenants
+                    managed = _key_row(tenant_page, platform_key_name)
+                    assert managed.locator('[data-testid="api-key-platform-managed"]').count() == 1
+                    assert managed.locator('form[action$="/revoke"]').count() == 0, "a platform-managed key can be revoked"
+                    assert managed.locator('[data-testid="api-key-creator"]').inner_text().strip() == "platform"
+
+                reauth(tenant_page, base_url, tenant_secret, role_url)
+                tenant_page.goto(f"{base_url}{role_url}")
+                _check_own_page()
+                own_key_id = _issue_key(tenant_page, own_key_name, "operator", _check_own_page)
+                _check_own_page()
+                reauth(tenant_page, base_url, tenant_secret, role_url)
+                tenant_page.goto(f"{base_url}{role_url}")
+                tenant_page.locator(f'form[action="/dashboard/governance/tenants/{role_tenant}/api-keys/{own_key_id}/revoke"] button').click()
+                tenant_page.wait_for_load_state("networkidle")
+                tenant_page.goto(f"{base_url}{role_url}")
+                assert "Revoked" in _key_row(tenant_page, own_key_name).inner_text()
+                # An expected refusal, asked outside the page so that it does not count as a failed request.
+                other = tenant_context.request.get(f"{base_url}/dashboard/governance?tenant_id=e2e-other-tenant")
+                assert other.status == 403, f"another tenant's page answered {other.status}"
+                print(
+                    f"[Scenario 23.1] {tenant_user} (tenant_admin of {role_tenant}) is offered {len(TENANT_DELEGABLE_ROLES)} roles; "
+                    f"issued and revoked {own_key_id}; {platform_key_id} is managed by the platform; another tenant -> 403"
+                )
+                passed = True
+            finally:
+                # Every step runs whatever happened before it. A failed step never replaces the error of the scenario.
+                left_behind = []
+                for what, step in (
+                    ("the tenant user's browser session", lambda: tenant_context.close() if tenant_context else None),
+                    (f"key {own_key_name}", lambda: _revoke_if_active(own_key_name)),
+                    (f"key {platform_key_name}", lambda: _revoke_if_active(platform_key_name)),
+                    (f"account {tenant_user}", lambda: _disable_account(tenant_user)),
+                ):
+                    try:
+                        step()
+                    except Exception as exc:  # noqa: BLE001 - reported below, after the other steps
+                        left_behind.append(f"{what} ({type(exc).__name__})")
+                if left_behind:
+                    message = f"[Scenario 23.1] Clean-up failed, check by hand: {'; '.join(left_behind)}"
+                    print(message)
+                    assert not passed, message
 
         # Scenario 24 (v1.6.5 D10-D20): import two self-written rh-trajectory/1 lines (never TRACE data), dry run first,
         # then a benchmark run over the imported corpus shows the shadow trajectory detector, the evasion table, the

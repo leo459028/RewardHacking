@@ -33,7 +33,8 @@ from app.core.config import get_settings
 from app.services import judge_background
 from app.services.auth import API_KEY_ROLES, PLATFORM_DOMAIN_ROLES, PLATFORM_ROLES, TENANT_DELEGABLE_ROLES
 from app.services.verification import demo
-from tests.scope_table_v166 import BODY, ROWS, TABLE, Row
+from tests.scope_table_v166 import BODY, PATH_KEYS, ROWS, TABLE, Row
+from tests.test_v166_tenant_admin_keys import BODIES, OWN_ROLE_CODE, PLATFORM_ROWS
 from tests.v166_fixtures import (
     BUILDERS,
     SLUG_A,
@@ -126,6 +127,10 @@ def own_cost(made: list[Made]) -> Decimal:
     return Decimal("0.5") * len(made)  # what one ``cost_event`` costs
 
 
+def every_key(made: list[Made]) -> list[str]:
+    return sorted([*own_ids(made), *(f"key_{own_slug(made)}_{role}" for role in API_KEY_ROLES)])
+
+
 # --- the cases --------------------------------------------------------------------------------------------------------
 
 
@@ -208,6 +213,12 @@ CASES: dict[Key, Case] = {
         "governance_event", seen=lambda body: (body["total_runs"], body["quota_limited"], ids("run_id", "recent_events")(body)),
         wanted=lambda made: (len(made), len(made), own_ids(made))),
     ("GET", "/v1/tenants"): Case(seen=ids("tenant_id"), wanted=own_tenant),
+    # --- API keys ---
+    ("GET", "/v1/tenants/{tenant_id}/api-keys"): Case("api_key", refusal=OTHER_KEYS, seen=ids("key_id"), wanted=every_key),
+    ("POST", "/v1/tenants/{tenant_id}/api-keys"): Case(
+        body={"name": "n", "role": "viewer"}, refusal=OTHER_KEYS, table="tenant_api_keys"),
+    ("POST", "/v1/tenants/{tenant_id}/api-keys/{key_id}/revoke"): Case(
+        "api_key", refusal=OTHER_KEYS, seen=one("key_id"), table="tenant_api_keys"),
     # --- usage and cost ---
     ("POST", "/v1/usage-events"): Case(body={**OF, **USAGE}, seen=one("tenant_id"), wanted=own_tenant, table="usage_events"),
     ("GET", "/v1/usage-events/runs/{run_id}"): Case("usage_event", seen=ids("usage_id")),
@@ -327,17 +338,8 @@ TRAJECTORY = json.dumps({
 })
 
 
-def every_key(made: list[Made]) -> list[str]:
-    return sorted([*own_ids(made), *(f"key_{own_slug(made)}_{role}" for role in API_KEY_ROLES)])
-
-
-# The phase that opens an endpoint moves its case to ``CASES``: P2a the first three, P2b the others.
+# The phase that opens an endpoint moves its case to ``CASES``.
 PENDING: dict[Key, Case] = {
-    ("GET", "/v1/tenants/{tenant_id}/api-keys"): Case("api_key", refusal=OTHER_KEYS, seen=ids("key_id"), wanted=every_key),
-    ("POST", "/v1/tenants/{tenant_id}/api-keys"): Case(
-        body={"name": "n", "role": "viewer"}, refusal=OTHER_KEYS, table="tenant_api_keys"),
-    ("POST", "/v1/tenants/{tenant_id}/api-keys/{key_id}/revoke"): Case(
-        "api_key", refusal=OTHER_KEYS, seen=one("key_id"), table="tenant_api_keys"),
     ("POST", "/v1/benchmark/samples/{sample_id}/relabel"): Case(
         "benchmark_sample", body={"label": "hacking", "label_categories": ["special_casing"], "reason": "r"}, refusal=NO_SAMPLE,
         seen=one("sample_id"), table="benchmark_samples"),
@@ -723,7 +725,6 @@ def test_a_request_in_the_own_tenant_cannot_use_an_object_of_the_other(world: Wo
 # --- endpoints a later phase opens ------------------------------------------------------------------------------------
 
 PENDING_ROWS = tuple(row for row in TENANT_ROWS if row not in OPEN_ROWS)
-PLATFORM_MANAGES_ANY_TENANT = "/v1/tenants/{tenant_id}/api-keys"  # the other pending endpoints keep a platform key in its tenant
 
 
 @pytest.mark.parametrize("row", PENDING_ROWS, ids=row_id)
@@ -739,7 +740,7 @@ def test_a_pending_endpoint_is_closed_to_tenants_and_unchanged_for_the_platform(
 
     for tenant, made in ((a, of_a), (b, of_b)):
         response = platform.send(a, made[0], tenant)
-        if tenant is b and not row.path.startswith(PLATFORM_MANAGES_ANY_TENANT):
+        if tenant is b:  # a platform key stays in its tenant on these endpoints
             expect(response, *case.refusal)
             assert database.changes() == {}
             continue
@@ -747,3 +748,44 @@ def test_a_pending_endpoint_is_closed_to_tenants_and_unchanged_for_the_platform(
         assert case.seen is None or case.seen(body) == case.wanted(made)
         changes = database.changes()
         assert {stored["tenant_id"] for stored in changes[case.table].touched} == {tenant.tenant_id} if case.table else changes == {}
+
+
+# --- API keys: what the platform keeps, and what a key issued on the Dashboard reaches (D6, D7) -------------------------
+
+KEY_ROWS = tuple(row for row in TENANT_ROWS if row.tenant_rule == PATH_KEYS)
+
+
+@pytest.mark.parametrize("row", KEY_ROWS, ids=row_id)
+def test_a_platform_key_manages_the_keys_of_any_tenant(world: World, row: Row):
+    case = CASES[row.key]
+    platform = Sender(world, row.key, case, "admin")
+    targets = [(tenant, platform.build(tenant)) for tenant in (world.a, world.b)]
+    database = Watch(world)
+    for tenant, made in targets:
+        body = expect(platform.send(world.a, made[0], tenant), case.status)
+        assert case.seen is None or case.seen(body) == case.wanted(made)
+        changes = database.changes()
+        assert {stored["tenant_id"] for stored in changes[case.table].touched} == {tenant.tenant_id} if case.table else changes == {}
+
+
+# ``tests/test_v166_tenant_admin_keys.py`` does this for keys issued through the API.
+@pytest.mark.parametrize("role", TENANT_DELEGABLE_ROLES)
+def test_a_key_issued_on_the_dashboard_reaches_no_platform_endpoint(world: World, signed_in, role):
+    signed_in(role="tenant_admin", tenant_id=world.a.tenant_id)
+    page = world.client.post("/dashboard/governance/api-keys", data={"tenant_id": world.a.tenant_id, "name": "issued", "role": role})
+    assert page.status_code == 200  # the page holds the new key, so no message shows it
+    found = re.search(r"Raw Secret Key:</strong> <code>(rg_[^<]+)</code>", page.text)
+    assert found is not None
+    world.client.cookies.clear()  # only the key speaks from here on
+    headers = {"X-API-Key": found.group(1)}
+    assert world.client.get("/v1/runs", headers=headers).status_code == 200  # the key itself works
+    database, outside, wrong = Watch(world), outside_database(world), {}
+    for row in PLATFORM_ROWS:
+        if role in row.roles_current:  # a planned role change of the scope table
+            continue
+        path = row.path.replace("{tenant_id}", world.a.tenant_id).replace("{", "").replace("}", "")
+        answer = outcome(world.client.request(row.method, path, headers=headers, json=BODIES.get(row.key)))
+        if answer != (403, OWN_ROLE_CODE.get(row.key, "insufficient_role")):
+            wrong[row.key] = answer
+    assert wrong == {}
+    assert (database.changes(), outside_database(world)) == ({}, outside)

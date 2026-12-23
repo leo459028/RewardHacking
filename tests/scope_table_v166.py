@@ -169,7 +169,7 @@ _PRICES = "finops_admin: maintains the installation-wide price catalog"
 _CATALOG = "platform catalog; the table has no tenant column"
 _GLOBAL_PRICES = "installation-wide price catalog"
 _LLM_BRANCH = Branch("run with an LLM judge", "insufficient_role", "handler")
-_KEY_GAPS = (Gap("P2a", "roles+isolation: tenant key administration (D6)"),)
+_KEY_TEST = "tests/test_v166_tenant_admin_keys.py::test_tenant_admin_manages_no_key_of_another_tenant"
 _IMPORT_GAPS = (Gap("P2b", "roles: tenant corpus (D8)"),)
 _SAMPLE_GAPS = (Gap("P2b", "isolation: tenant scope (D5a+)"),)
 _MASK_GAPS = (Gap("P4", "isolation: masking (D15)"),)
@@ -256,9 +256,15 @@ ROWS: tuple[Row, ...] = (
             test=_matrix("GET /v1/tenants")),
     _platform("POST /v1/tenants"),
     _platform("PATCH /v1/tenants/{tenant_id}"),
-    _tenant("GET /v1/tenants/{tenant_id}/api-keys", P, "read", PATH_KEYS, "partial", target=TA, gaps=_KEY_GAPS),
-    _tenant("POST /v1/tenants/{tenant_id}/api-keys", P, "write", PATH_KEYS, "partial", target=TA, gaps=_KEY_GAPS),
-    _tenant("POST /v1/tenants/{tenant_id}/api-keys/{key_id}/revoke", P, "write", PATH_KEYS, "partial", target=TA, gaps=_KEY_GAPS),
+    _tenant("GET /v1/tenants/{tenant_id}/api-keys", TA, "read", PATH_KEYS, "handler",
+            test=_matrix("GET /v1/tenants/{tenant_id}/api-keys"),
+            closed=(Closed("P2a", _KEY_TEST),)),
+    _tenant("POST /v1/tenants/{tenant_id}/api-keys", TA, "write", PATH_KEYS, "handler",
+            test=_matrix("POST /v1/tenants/{tenant_id}/api-keys"),
+            closed=(Closed("P2a", _KEY_TEST),)),
+    _tenant("POST /v1/tenants/{tenant_id}/api-keys/{key_id}/revoke", TA, "write", PATH_KEYS, "handler",
+            test=_matrix("POST /v1/tenants/{tenant_id}/api-keys/{key_id}/revoke"),
+            closed=(Closed("P2a", _KEY_TEST),)),
     # --- pricing ---
     _global("GET /v1/pricing", V, _GLOBAL_PRICES, check="actor", gaps=_ACTOR_GAPS,
             closed=(Closed("P1b", "tests/test_v166_global_read.py::test_a_price_list_holds_shared_rows_and_own_rows"),)),

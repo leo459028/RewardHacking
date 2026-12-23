@@ -478,13 +478,20 @@ def test_v163_tenant_bound_auditor_only_sees_their_tenant(client, signed_in, ses
     assert client.get("/dashboard/governance?tenant_id=t2").status_code == 403
 
 
-def test_v163_tenant_admin_sees_no_keys_and_no_notice(client, signed_in, session_factory):
-    _seed(session_factory, keys=[_key("key_t1env", "t1")], events=[_api_event_v163("key_t1env", "legacy", "t1")])
+def test_v163_tenant_admin_sees_the_keys_and_the_notice_of_their_tenant(client, signed_in, session_factory):
+    """v1.6.6 D7: ``tenant_admin`` holds ``api_keys.view`` (up to v1.6.5 its key table stayed empty)."""
+    _seed(
+        session_factory,
+        keys=[_key("key_t1env", "t1"), _key("key_t2env", "t2")],
+        events=[_api_event_v163("key_t1env", "legacy", "t1"), _api_event_v163("key_t2env", "legacy", "t2")],
+    )
     signed_in(role="tenant_admin", tenant_id="t1")
     page = client.get("/dashboard/governance")
     assert page.status_code == 200
-    # The key table stays empty (no ``api_keys.view``); the tenant's own governance events are listed as before.
-    assert "name of key_t1env" not in page.text and "env-created-keys-notice" not in page.text and _creator_cells(page.text) == []
+    assert "name of key_t1env" in page.text and "key_t2env" not in page.text
+    assert 'data-testid="env-created-keys-count">1<' in page.text
+    # The environment key is not a key of this tenant, so the creator column names the platform.
+    assert _creator_cells(page.text) == ["platform"]
 
 
 def test_v163_governance_dashboard_routes_moved_to_their_router():

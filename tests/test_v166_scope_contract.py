@@ -148,7 +148,7 @@ INITIAL_GAPS_BY_PHASE: dict[str, frozenset[Key]] = {
 # need a ``test``. Nothing is ever added here without a decision in the plan.
 OPEN_GAPS_BY_PHASE: dict[str, frozenset[Key]] = {
     "P1b": frozenset(),
-    "P2a": INITIAL_GAPS_BY_PHASE["P2a"],
+    "P2a": frozenset(),
     "P2b": INITIAL_GAPS_BY_PHASE["P2b"],
     "P4": INITIAL_GAPS_BY_PHASE["P4"],
 }

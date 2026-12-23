@@ -410,13 +410,20 @@ The runner uses a fresh tenant `qa-large-budget-<random>` and disables its budge
 2. Submit the form again with hard limit `1000000000000` (13 integer digits): the page shows **amount_out_of_range** above the form and no second budget exists.
 3. On a pricing item's detail page, **Simple Edit** with unit price `0.0000000000001` (13 decimal places) shows **unit_price_out_of_range** and keeps the old price; a pricing import with such a row reports it per row with reason `unit_price_out_of_range` and imports nothing.
 
-## 5.23 Scenario 23: API Key Roles on the Dashboard (`v1.6.4`)
+## 5.23 Scenario 23: API Key Roles on the Dashboard (`v1.6.4`, `v1.6.6`)
 
-The runner uses tenant `manual-qa-tenant`, names its keys `e2e-role-<random>-*` and revokes the key it creates.
+The runner uses tenant `manual-qa-tenant`, names its keys `e2e-role-<random>-*` and revokes the keys it creates. Since `v1.6.6` the role list depends on who is signed in: steps 1–3 are done as a platform `admin`, steps 4–7 as a `tenant_admin` bound to the tenant.
 
 1. On `/dashboard/governance` the **Role** list of the API key form offers `viewer`, `operator`, `admin`, `finops_admin`, `tenant_admin`, `reviewer`, `auditor` and `end_user`; `super_admin` (platform only) and the non-existent `approver` are not offered. `operator` is preselected.
 2. Issue a key with role `tenant_admin`: the table lists it with that role. Revoke it.
 3. Submit the form with a role the list does not offer (the runner adds an `approver` option to the page): the page shows **invalid_role** above the form and no key is created. Up to `v1.6.3` such a key was silently created as `operator`.
+
+Steps 4–7 need Dashboard sign-in (`DASHBOARD_AUTH_MODE=session`); an off-mode run lists them as skipped (Scenario 23.1). The runner creates a temporary account `e2e-tadmin-<random>` with a password generated for that run, and disables the account at the end (accounts cannot be deleted, so each run leaves one disabled account). A clean-up step that fails is printed with the key or account to check by hand.
+
+4. As `admin`, create on `/dashboard/admin/users` an account with role `tenant_admin` and tenant `manual-qa-tenant`, and issue a key with role `auditor` for that tenant. Sign in as the new account in a second browser and change its password.
+5. On `/dashboard/governance` the tenant filter offers only `manual-qa-tenant`, and the **Role** list offers only `viewer`, `operator`, `reviewer`, `tenant_admin` and `end_user`. The `auditor` key is listed with **Managed by the platform | 由平台管理** instead of a **Revoke Key** button, and its **Created by | 建立者** cell shows `platform`.
+6. Issue a key with role `operator`: the page shows the key once, still with only the tenant's own data and the same role list. Revoke it.
+7. Open `/dashboard/governance?tenant_id=<another tenant>`: the answer is `403`. Back as `admin`, revoke the `auditor` key and disable the temporary account.
 
 ## 5.24 Scenario 24: Trajectory Corpus, Trajectory Detector and Evasion Table (`v1.6.5`)
 
@@ -442,7 +449,7 @@ Before signing off a release via manual browser testing, verify all items below:
 - [ ] All primary navigation tabs (`Overview`, `Runs`, `Approvals`, `Reviews`, `Benchmark`, `Judge Profiles`, `Worker`, `Observability`, `Governance`, `Control Plane`, `Costs`, `Admin FinOps`, `Operations`, `Retention`, `Playground`, since `v1.6.1` `Users`, `Change Requests`, `Audit Chain`, and since `v1.6.2` `Sandbox` and `Verification`: 23 views) return HTTP 200 with zero server tracebacks.
 - [ ] In session mode the runner reports 0 unexpected re-authentication redirects, and Scenarios 12–15 ran (an off-mode run lists them as skipped).
 - [ ] Since `v1.6.3`: `--only-scenario-21` passed against the authenticated second API, so the environment-key part of Scenario 21 ran.
-- [ ] Since `v1.6.4`: Scenarios 22 (large budgets and range errors) and 23 (API key roles on the Dashboard) passed, and the release gate's `alembic_check`, `fresh_deploy`, `doc_headers` and `github_settings` steps passed.
+- [ ] Since `v1.6.4`: Scenarios 22 (large budgets and range errors) and 23 (API key roles on the Dashboard; since `v1.6.6` also the tenant administrator's pass) passed, and the release gate's `alembic_check`, `fresh_deploy`, `doc_headers` and `github_settings` steps passed.
 - [ ] Since `v1.6.5`: Scenarios 24 (trajectory corpus, trajectory detector, evasion table, contrastive line) and 25 (`platform_api_keys` warn and back) passed, and the imported test corpus was retired.
 - [ ] Browser Developer Tools (`F12` $\rightarrow$ **Console** & **Network**) show `0` unhandled JavaScript errors or broken asset requests (`404`/`500`).
 - [ ] No scientific notation artifacts (`0E-8` or `0E-12`) appear on `/dashboard/costs`, `/dashboard/runs/{run_id}`, `/dashboard/admin/finops/pricing`, or `/dashboard/admin/finops/budgets`.
