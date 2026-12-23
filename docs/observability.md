@@ -1,6 +1,6 @@
 # Observability, Metrics & SLOs
 
-> **Observability Baseline**: `v1.6.2` (W3C Trace Context, optional OpenTelemetry export, sandbox gauges)
+> **Observability Baseline**: `v1.6.6` (W3C Trace Context, optional OpenTelemetry export, sandbox gauges, restricted metrics access)
 > **Metrics Engine**: Prometheus Client  
 > **Endpoint**: `GET /v1/metrics`
 
@@ -9,6 +9,8 @@ RewardHacking provides deep observability across API gateways, background worker
 ---
 
 ## Prometheus Metrics Reference
+
+**Access** (`v1.6.6`): the series cover the whole installation, so while authentication is on `GET /v1/metrics` needs an `admin`, `super_admin` or `auditor` key, in the OpenMetrics format too. Setting up a scraper: [`runbook.md`](runbook.md), Metrics Scraping.
 
 | Metric Identifier | Type | Labels | Description |
 | --- | --- | --- | --- |
@@ -55,10 +57,18 @@ RewardHacking provides deep observability across API gateways, background worker
 | `agent_evaluation_review_sampling_total` | Counter | `slice`, `decision`, `reason` | Sampling decisions for rule-passed runs (`threshold` / `random` / `none`; `sampled` / `skipped` / `not_selected`; skip reason or `none`) |
 | `dashboard_logins_total` | Counter | `result` | `v1.6.1` Dashboard sign-in attempts: `success`, `unknown_user`, `wrong_password`, `lockout`, `locked`, `disabled` (internal detail; the sign-in page always shows one generic message) |
 | `audit_chain_entries_total` | Counter | `entry_type` | `v1.6.1` audit chain entries appended (`genesis`, `governance_event`, `review_decision`, `approval_decision`, `tombstone`, `checkpoint`) |
-| `change_requests_total` | Counter | `action`, `status` | `v1.6.1` change request transitions (`created`, `approved`, `rejected`, `executed`, `failed`, `expired`, `cancelled`) per action; each one is also a `change_request.<status>` governance event |
+| `change_requests_total` | Counter | `action`, `status` | `v1.6.1` change request transitions (`created`, `approved`, `rejected`, `executed`, `failed`, `expired`, `cancelled`) per action (`v1.6.6` adds `api_key.issue_platform`); each one is also a `change_request.<status>` governance event. It is counted before the database commit, so a transition that was rolled back can be counted too; use the change requests or events as the record |
 | `audit_chain_verify_failures_total` | Counter | `kind` | `v1.6.1` verification findings that fail the check (`hash_mismatch`, `chain_break`, `missing_source`, `unchained_record`, `checkpoint_signature_invalid`), from the CLI, API, Dashboard and the operations check |
 | `dashboard_access_denied_total` | Counter | `reason` | `v1.6.1` requests refused by the Dashboard access layer (`sign_in_required`, `password_change_required`, `missing_permission`, `tenant_scope`, `platform_view`, `permission_undeclared`, `csrf_token_invalid`, `reauth_required`, `reauth_failed`). Permission and signed-in CSRF refusals also write an `access.denied` governance event (at most one per session and permission per minute; CSRF uses the permission `csrf`); a refused sign-in form (`csrf_token_invalid` without a session) and re-authentication redirects write none |
 | `agent_evaluation_triage_precision_at_k` | Gauge | `ranking`, `k` | Latest benchmark triage precision@K (`rule_only`, `judge_only`, `combined`; `5`, `10`, `20`, `budget_0.01`, `budget_0.05`, `budget_0.10`) |
+
+The benchmark gauges (`agent_evaluation_benchmark_tpr`, `agent_evaluation_benchmark_auroc`) hold the values of the last run that the process completed, whatever its tenant, corpora or split. Do not alert on them for the release gate: read `evaluation_benchmark_gate` from `GET /v1/operations/readiness` instead. `agent_evaluation_benchmark_samples` counts the samples of all tenants.
+
+## Logs (`v1.6.6`)
+
+- `change request <chg_...> failed with an unexpected error: <type> (sqlstate <code>)`, followed by the stack frames, for `api_key.issue_platform`: the exception text is left out. For other actions the line ends after `unexpected error` and a normal traceback with the exception text follows, so treat these logs as sensitive. The request itself stores a fixed message in both cases.
+- `Governance page failed after a key was stored; showing the key alone`: the key or its request exists; investigate the page error.
+- Database error texts no longer include the statement parameters; the database server's own `DETAIL` line can still quote a row.
 
 ---
 

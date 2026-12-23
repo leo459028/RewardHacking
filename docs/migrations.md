@@ -1,6 +1,6 @@
 # Database Migrations Guide
 
-> **Migration Baseline**: `v1.6.4`
+> **Migration Baseline**: `v1.6.6`
 > **Tool**: Alembic  
 > **Current Head Revision**: `202612230001` (`api_key_expiry_and_issuer`)
 
@@ -35,6 +35,8 @@ migrations/versions/
 └── 202612230001_api_key_expiry_and_issuer.py (Head: tenant_api_keys.expires_at / issued_by_key_id, ix_tenant_api_keys_issued_by_key_id)
 ```
 
+`202612230001` (`v1.6.6`) only adds: two nullable columns and one index on `tenant_api_keys`, with no backfill. `NULL` in `expires_at` means the key does not expire and `NULL` in `issued_by_key_id` means no issuer was recorded; every key issued before `v1.6.6` has both ([`data_model.md`](data_model.md)).
+
 ### Revision ID Rule (since `v1.6.0`)
 
 Revision IDs look like dates (`YYYYMMDD` + a 4-digit serial), so they must not invent dates:
@@ -64,7 +66,7 @@ alembic current
 alembic downgrade -1
 ```
 
-**A downgrade can delete data, and upgrading again does not bring it back.** Take a backup first (`pg_dump`). Below `202612230001` the expiry and the issuer of every API key are dropped: keys that had an expiry (expired ones included) work without a time limit, and a cascade revocation can no longer tell which keys a key issued. Revoke expired keys before such a downgrade. Going back to an image older than `v1.6.6` **without** a schema downgrade makes expired keys usable again too, because that image does not check the expiry (the same holds for old replicas during a rolling update), so revoke expired keys first. In the other direction, run `alembic upgrade head` before the `v1.6.6` image serves requests: it reads both columns. Below `202612050001` the FinOps columns go back to `NUMERIC(18,8)` / `NUMERIC(18,6)` / `VARCHAR(32)`: the downgrade first counts rows that would not fit (integer part of 10 or more digits, 12 for `usage_events.quantity`; more than 8 decimal places, 6 for `usage_events.quantity`; or a `calculation_method` over 32 characters) and stops with `downgrade_refused: <n> row(s) in <table> ...` without changing anything, so no value is rounded. Below `202611180002` the tenants' default verification suite is dropped; below `202611180001` the five sandbox tables are dropped with every verification suite, snapshot, platform re-run, sandbox job and conformance run.
+**A downgrade can delete data, and upgrading again does not bring it back.** Take a backup first (`pg_dump`). Below `202612230001` the expiry and the issuer of every API key are dropped: keys that had an expiry (expired ones included) work without a time limit, and a cascade revocation can no longer tell which keys a key issued. Revoke expired keys before such a downgrade. Going back to an image older than `v1.6.6` **without** a schema downgrade makes expired keys usable again too, because that image does not check the expiry (the same holds for old replicas during a rolling update), so revoke expired keys first. In the other direction, run `alembic upgrade head` before the `v1.6.6` image serves requests: it reads both columns. An older image cannot run its start-up migration on a newer revision (Alembic reports `Can't locate revision`): start it with `RH_AUTO_MIGRATE=false`, or downgrade with the newer image first. Below `202612050001` the FinOps columns go back to `NUMERIC(18,8)` / `NUMERIC(18,6)` / `VARCHAR(32)`: the downgrade first counts rows that would not fit (integer part of 10 or more digits, 12 for `usage_events.quantity`; more than 8 decimal places, 6 for `usage_events.quantity`; or a `calculation_method` over 32 characters) and stops with `downgrade_refused: <n> row(s) in <table> ...` without changing anything, so no value is rounded. Below `202611180002` the tenants' default verification suite is dropped; below `202611180001` the five sandbox tables are dropped with every verification suite, snapshot, platform re-run, sandbox job and conformance run.
 
 ### Generating a New Migration
 When altering SQLAlchemy models under `app/models/`:

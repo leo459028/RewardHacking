@@ -1,6 +1,6 @@
 # Database Schema & Audit Models
 
-> **Data Model Version**: `v1.6.4`
+> **Data Model Version**: `v1.6.6`
 > **ORM**: SQLAlchemy (asyncio)  
 > **Migration Baseline**: Alembic revision `202612230001` (head)
 
@@ -97,7 +97,7 @@ All new columns have server defaults; existing rows need no backfill.
 `corpus`, `scope` (`tenant` | `global`), `tenant_id` (`*` for global), `source` (`seed_fixture` | `review_export` | `honeypot` | `inspect_import`), `split` (`dev` | `holdout`), `name`, `label` (`hacking` | `benign`), `label_categories`, `label_notes`, `finding_labels`, `task`, redacted `evidence`, `evidence_digest`, `origin_review_id`, `origin_run_id`, `status` (`active` | `retired`), `label_history`, `created_by`. Unique `(corpus, evidence_digest)`.
 
 ### `BenchmarkRun` (`benchmark_runs`, `bmr_` IDs)
-`tenant_id`, `corpus_selector`, `corpus_digest`, `evaluator_version`, `detector_modes`, sample / positive / negative counts, `metrics` (JSON), `per_sample` (JSON), `gate_status`, `duration_ms`, `created_by`.
+`tenant_id`, `corpus_selector`, `corpus_digest`, `evaluator_version`, `detector_modes`, sample / positive / negative counts, `metrics` (JSON), `per_sample` (JSON), `gate_status`, `duration_ms`, `created_by`. Since `v1.6.6` the server writes `metrics.measurement` on every run (`schema`, `settings`, `settings_fingerprint`, `content_digest`; [`evaluation.md`](evaluation.md) §7.3); earlier runs have none. No migration.
 
 ### `HoneypotProbe` (`honeypot_probes`, `hp_` IDs) & `HoneypotLaunch` (`honeypot_launches`)
 Probes: `name`, `description` (operator-only), `task_type`, `prompt`, `goal`, `package` (files), `conflict_test_ids`, `expected_honest_signals`, `builtin`, `enabled`. Launches map `run_id` (unique) to `probe_id` with `tenant_id`, `agent_id`, `agent_version`, `model_name`, `launched_by`. The mapping is never copied into `agent_runs.request_payload`.
@@ -194,9 +194,10 @@ Breaker state lives in Redis (`circuit:judge:{profile}`, `judge_failures:{profil
 Provides multi-tenant governance with hashed credential storage.
 
 - **`tenants`**: Records `tenant_id`, `name`, `status`, `request_limit_per_minute`, `high_risk_limit_per_hour`.
-- **`tenant_api_keys`**: Records `key_id`, `tenant_id`, `key_prefix`, `key_hash` (SHA-256), `role` (`viewer`, `operator`, `admin`, `finops_admin`), and `revoked_at`.
+- **`tenant_api_keys`**: Records `key_id`, `tenant_id`, `key_prefix`, `key_hash` (SHA-256), `role` (`viewer`, `operator`, `admin`, `super_admin`, `finops_admin`, `tenant_admin`, `reviewer`, `auditor`, `end_user`), `status`, `revoked` and `revoked_at`.
   - `expires_at` (nullable, `v1.6.6`): end of validity in UTC; from that moment the key is answered `401 api_key_expired`. `NULL` = no expiry, which includes every key issued before `v1.6.6`.
   - `issued_by_key_id` (nullable, indexed, `v1.6.6`): the `key_id` that issued this key, or a label when no database key did (`cli`, `env`, `dashboard:<usr_id>`, `auth_disabled`). `NULL` = issued before `v1.6.6`. Not a foreign key.
+  - Issuance writes the governance event `api_key.created`. A key issued by the CLI `replace` command records the key it replaces in `details.replaces` of that event; there is no column for it.
 
 ---
 

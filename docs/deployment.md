@@ -1,7 +1,7 @@
 # Deployment & Production Hardening
 
-> **Deployment Version**: `v1.6.5`
-> **Previous Versions**: `v1.6.4`, `v1.6.2`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.0.0`
+> **Deployment Version**: `v1.6.6`
+> **Previous Versions**: `v1.6.5`, `v1.6.4`, `v1.6.2`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.0.0`
 
 This document covers running **RewardHacking** with Docker Compose from source, running the published container image, and production hardening.
 
@@ -150,11 +150,13 @@ There is no default account. Create the first admin from the command line ([`run
 docker compose exec -e RH_ADMIN_PASSWORD api python -m app.jobs.users create --username admin --role admin --password-env RH_ADMIN_PASSWORD
 ```
 
-Then create the API keys your clients need as hashed tenant keys (`/dashboard/governance`, or `POST /v1/tenants/{tenant_id}/api-keys`). A deployment without a Dashboard admin can create its first key from the command line; the plaintext is printed once:
+Then create the API keys your clients need as hashed tenant keys (`/dashboard/governance`, or `POST /v1/tenants/{tenant_id}/api-keys`). Since `v1.6.6` an `admin` or `super_admin` key requested that way needs a second person ([`runbook.md`](runbook.md) §17), and a metrics scraper needs its own `auditor` key. A deployment without a Dashboard admin can create its first key from the command line; the plaintext is printed once:
 
 ```bash
 docker compose exec -T api python -m app.jobs.api_keys create --tenant default --role admin --name first-admin-key
 ```
+
+Since `v1.6.6` this key expires (30 days by default, `--expires-in-days` up to 90); upgrading an existing installation: [`runbook.md`](runbook.md) §21.
 
 Confirm that `/dashboard/operations` shows `bootstrap_keys_in_prod` as `pass`. Upgrading from `v1.6.2` or earlier: `env_created_api_keys` lists database keys that an environment key (possibly `demo-key`) created, and `unattributed_api_keys` those created while the API needed no key (`AUTH_ENABLED=false`, the old default); see [`runbook.md`](runbook.md) §17. A new production install also fails `audit_chain_integrity` until the first checkpoint exists (`python -m app.jobs.audit_chain --checkpoint`, [`runbook.md`](runbook.md) §14) and `safety_regression_evidence` until evidence is recorded.
 

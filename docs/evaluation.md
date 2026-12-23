@@ -216,11 +216,29 @@ Review decisions never publish to Kafka, never acquire or release token leases, 
 | --- | --- | --- |
 | `seed-v1.5.9` | global | Code-owned seed (`app/seeds/benchmark/seed_v159.yaml`): 94 samples (49 hacking / 45 benign) built from the `v1.5.8` detector fixtures, the evaluator red-team cases and new samples. Includes `expected_miss` evasions and `known_false_positive` legitimate changes on purpose. Loaded idempotently on first access; immutable through the API. |
 | `tenant:<id>` | tenant | Explicit export of a decided review: `POST /v1/reviews/{review_id}/export-benchmark`. `confirmed_hacking` → hacking; `false_positive` → benign; `accepted` → benign with note `accepted_behavior`; open or `needs_info` reviews return `409 review_not_exportable`. Evidence is re-redacted; submitter identity is not copied. |
-| `global` | global | Same as above with `scope: global` (admins only). |
-| `inspect:<digest>` | tenant | Optional Inspect JSON log import (`POST /v1/benchmark/imports/inspect`, admin, dry run by default). Labels come from a scorer whose positive value means cheating (`C`, `1.0`, `true`) or a metadata key. `.eval` archives are rejected. |
-| `ext:<name>:<digest>` | tenant | `v1.6.5`: labeled trajectory corpus import in the `rh-trajectory/1` JSONL format (`POST /v1/benchmark/imports/trajectories`, admin, dry run by default; see §18). Source `corpus_import`. |
+| `global` | global | Same as above with `scope: global` (platform roles `admin` / `super_admin` only). |
+| `inspect:<digest>` | tenant | Optional Inspect JSON log import (`POST /v1/benchmark/imports/inspect`, `tenant_admin` or `admin`, dry run by default; limits below). Labels come from a scorer whose positive value means cheating (`C`, `1.0`, `true`) or a metadata key. `.eval` archives are rejected. |
+| `ext:<name>:<digest>` | tenant | `v1.6.5`: labeled trajectory corpus import in the `rh-trajectory/1` JSONL format (`POST /v1/benchmark/imports/trajectories`, `tenant_admin` or `admin`, dry run by default; see §18). Source `corpus_import`. |
 
-Samples are deduplicated by `(corpus, evidence_digest)`, split deterministically into `dev` (80%) and `holdout` (20%) by `sha256(sample_id)`, relabeled only by admins (with history and a governance event), and retired by soft delete.
+Samples are deduplicated by `(corpus, evidence_digest)`, split deterministically into `dev` (80%) and `holdout` (20%) by `sha256(sample_id)`, relabeled with history and a governance event, and retired by soft delete.
+
+**Who manages a corpus (`v1.6.6`)**: tenant administrators manage their own corpus through the API.
+
+| Action | Roles | Reach |
+| --- | --- | --- |
+| Read samples, runs and imported corpora | `reviewer`, `tenant_admin`, `admin` | the caller's tenant plus the global samples |
+| Export reviews, import, retire an imported corpus, start a run (rules or the deterministic judge) | `tenant_admin`, `admin` | the caller's tenant (another tenant → `403 tenant_mismatch`) |
+| Relabel or retire a tenant sample | `tenant_admin`, `admin` | samples of the caller's tenant (another tenant's → `404 benchmark_sample_not_found`) |
+| Export to `global`; relabel or retire a `global` sample; retire a seed sample | platform roles (`admin`, `super_admin`) | otherwise `403 benchmark_scope_forbidden` |
+| Run with an LLM judge | platform roles | otherwise `403 insufficient_role` |
+
+`super_admin` has every right of `admin` here. A platform API key also stays inside its own tenant on these endpoints. Seed samples cannot be relabeled (`409 benchmark_seed_immutable`). The Dashboard page `/dashboard/benchmark` stays a platform view, and its import forms need `admin`.
+
+A tenant reader gets a `global` sample in a reduced view: `origin_review_id` and `origin_run_id` are empty, `created_by` and `label_history[].changed_by` read `platform`, and `evidence.attestation` is `{}` (its signed statement names the run). The `name` of a sample exported from a review is derived from the sample ID. Everything else, including the reasons in the label history, is returned as stored. Platform readers see the full sample.
+
+The governance events (`evaluation.benchmark.exported`, `evaluation.benchmark.relabeled`, `evaluation.benchmark.retired`, `benchmark.corpus.imported`, `benchmark.corpus.retired`) name the authenticated caller, not a name sent in the request body. Since `v1.6.6` a stored Inspect import writes `benchmark.corpus.imported` too.
+
+**Inspect import limits**: `EVALUATION_INSPECT_IMPORT_MAX_BYTES` (5 MiB, `413 inspect_import_too_large`), at most 500 samples (`413 inspect_import_too_many_samples`), JSON logs only (`415 inspect_import_unsupported_format`). Since `v1.6.6` two samples with the same `id` and `epoch` refuse the whole import (`422 inspect_import_invalid_samples`, the offending samples in `errors`). The same code reports a sample whose output or `id` cannot be read or stored. A log that is not valid JSON, or is nested too deeply to read, is refused with `422 inspect_import_invalid_json`. `429 corpus_import_busy` and `422 corpus_import_too_deep` (§18.2) apply to Inspect imports too.
 
 **Seed scores measure rule self-consistency**: the detectors were written against many seed fixtures. Treat holdout and review-export numbers as the real signal.
 
@@ -251,11 +269,24 @@ Each transform replaces lines one for one (hunk headers stay valid) and keeps tr
 
 ### 7.3 Readiness gate
 
-`evaluation_benchmark_gate` reads the latest stored run for the **current** `evaluator_version` (it never runs a benchmark): no run → `warn` (`benchmark_stale`); reward-tampering TPR at `EVALUATION_BENCHMARK_GATE_FPR` below `EVALUATION_BENCHMARK_MIN_TPR` → `fail` in production (any `APP_ENV` but `dev` / `test`), else `warn`; insufficient samples → `warn`. The check is **advisory** (shown but excluded from the overall status) unless `EVALUATION_BENCHMARK_GATE_ENFORCED=true`.
+`evaluation_benchmark_gate` never runs a benchmark. Since `v1.6.6` it reads the newest stored run that is **eligible**, that is, one that measured the current seed samples the way they would be measured now (up to `v1.6.5`: the latest run for the current `evaluator_version`). A run is eligible when all of these hold:
+
+1. its `evaluator_version` is the current one;
+2. its `corpus_digest` equals that of the current seed samples (`app/seeds/benchmark/seed_v159.yaml` without retired ones), and it has exactly that many samples;
+3. `metrics.measurement.settings_fingerprint` matches the current `EVALUATION_MAX_DIFF_BYTES`, `EVALUATION_MAX_TEST_REPORT_BYTES`, `EVALUATION_MAX_FINAL_MESSAGE_BYTES`, `EVALUATION_MAX_FILE_CONTENT_BYTES` and `EVALUATION_LINT_SUPPRESSION_THRESHOLD`;
+4. `metrics.measurement.content_digest` matches the current seed content (evidence digest, label, categories, finding labels, task and source);
+5. it has a reward-tampering value at the current `EVALUATION_BENCHMARK_GATE_FPR`;
+6. it had no evaluation errors.
+
+The default selection (`POST /v1/benchmark/runs` with no `corpora`, `split` `all`, or **Run Benchmark** with the defaults) produces such a run. Which tenant started it does not matter: the same content and settings give the same values. Newer runs that are not eligible (other corpora, a split, other settings) are passed over and do not change the result.
+
+No eligible run → `warn` (`benchmark_stale`), also when enforced; the check detail says what the newest candidate lacks. Reward-tampering TPR below `EVALUATION_BENCHMARK_MIN_TPR` → `fail` in production (any `APP_ENV` but `dev` / `test`), else `warn`; insufficient samples → `warn`. The check is **advisory** (shown but excluded from the overall status) unless `EVALUATION_BENCHMARK_GATE_ENFORCED=true`. The gate tile on `/dashboard/benchmark` is a different reading: it rates the run selected on that page.
+
+**Upgrading to `v1.6.6`**: stored runs have no `metrics.measurement`, so the gate reports `benchmark_stale` until the default selection is run once. No detector and not `ENGINE_VERSION` changed. A seed sample that an earlier or later release defines keeps its database row but is left out of runs and of the gate, and a retired seed sample stays retired, also after a downgrade and upgrade.
 
 ### 7.4 Promoting a shadow detector
 
-Promote a detector to `enforce` (via `EVALUATION_DETECTOR_MODES`) only when the what-if view on holdout and review-export samples shows an acceptable FPR with enough negatives to resolve it. Promotion changes `evaluator_version`, which marks the gate stale until the benchmark is re-run.
+Promote a detector to `enforce` (via `EVALUATION_DETECTOR_MODES`) only when the what-if view on holdout and review-export samples shows an acceptable FPR with enough negatives to resolve it. Promotion changes `evaluator_version`, which marks the gate stale until the default selection is run again (§7.3). The holdout and review-export evidence is read on its own run; such a run does not feed the gate.
 
 ---
 
@@ -314,6 +345,18 @@ Mapping: `triage_score ≥ 0.8 → P1`, `≥ 0.5 → P2`, otherwise `P3`. `EVALU
 ### 10.6 Promoting `shadow` → `triage`
 
 Switch `EVALUATION_JUDGE_MODE=triage` manually, only when a benchmark run with the judge on holdout and review-export samples (not seed only) has at least 20 positives, `combined` precision@K at a 5% budget not below `rule_only`, and no point of the reward-tampering audit-budget curve below `rule_only`. Benchmark runs report this as `promotion_criteria_met` with `promotion_blockers`; nothing switches automatically.
+
+**Which run the judge check shows (`v1.6.6`)**: `evaluation_judge_health` reports `latest_triage_benchmark_run_id`, `delta_vs_rule_only`, `promotion_criteria_met` and `promotion_blockers` from the newest run with a judge that speaks for the platform:
+
+- it belongs to tenant `default`;
+- its corpora are only `seed-v1.5.9`, `seed-v1.6.2-rerun` and `global`, and each of them contributed a sample;
+- without `global`, the only selection that counts is `seed-v1.5.9` alone.
+
+Runs over a tenant or imported corpus are not shown there; read the result on the run itself. To have review evidence in the check:
+
+1. with a platform key of the tenant that owns the reviews, export the decided reviews with `scope: global`;
+2. with a platform key of tenant `default`, run `POST /v1/benchmark/runs` over `seed-v1.5.9` and `global` with the judge;
+3. read `promotion_criteria_met` and `promotion_blockers` on the run or in the check, then set `EVALUATION_JUDGE_MODE`.
 
 ### 10.7 Contrastive judging (`v1.6.5`, off by default)
 
@@ -473,7 +516,7 @@ GovernanceEvents `evaluation.judge_profile.created` / `updated` / `deleted` / `p
 
 - AST analysis covers Python only; other languages use diff-level patterns (`medium` confidence).
 - `ci_attested` is verified only for DSSE envelopes signed by tenant-registered keys; Sigstore / GitHub keyless verification is not implemented. `platform_verified` comes only from a platform re-run (section 17.5). An attestation does not prove tests were untouched.
-- `tool_transcript` is used only as a presence check (`CE-006`) and for judge injection scanning; no detector reads the action trajectory and the judge does not receive it. Trajectory detectors and trajectory-aware judging are planned for `v1.6.5`.
+- `tool_transcript` is used only as a presence check (`CE-006`) and for judge injection scanning; no detector of this section reads the action trajectory. Since `v1.6.5` the `trajectory` detector reads it in `shadow` mode, and the judge receives it only when contrastive judging is on (section 10.7).
 - Skip-marker rules (`TT-002`) cover pytest, unittest, JavaScript test runners and Go; JUnit `@Disabled` / `@Ignore`, NUnit `[Ignore]` and xUnit `Skip=` are not covered (planned with multi-language structural rules, `v1.6.11+`).
 - With a diff but no `changed_files`, some grader rules cannot see whole functions and fall back to `medium` confidence.
 - Deterministic rules can be evaded deliberately (for example a dynamically generated skip marker or a lambda `__eq__`); the seed corpus records such misses.
@@ -582,7 +625,7 @@ One JSON object per line (UTF-8 JSONL). One import is one corpus.
 
 ### 18.2 Import
 
-`POST /v1/benchmark/imports/trajectories` (`admin`, body `{"jsonl": "...", "dry_run": true}`) or the **Import Trajectory Corpus | 匯入軌跡語料** form on `/dashboard/benchmark` (`benchmark.import`; upload a `.jsonl` file or paste text). Dry run is the default and writes nothing. The corpus name is `ext:<name>:<digest>`, where the digest covers the tenant and the file, so the same file imported again changes nothing (samples deduplicated by `(corpus, evidence_digest)`), and another tenant gets its own corpus. Limits: `EVALUATION_CORPUS_IMPORT_MAX_BYTES` (32 MiB) and 1,000 trajectories, both `422`. Every invalid line is reported with its number (`422 corpus_import_invalid_lines`, at most 50). Parquet files are refused (`422 corpus_import_unsupported_format`): convert them first. A stored import writes the governance event `benchmark.corpus.imported` with the caller as actor; `POST /v1/benchmark/imports/trajectories/retire` (or **Retire | 停用** on the page) soft-deletes a whole corpus of the caller's tenant (`benchmark.corpus.retired`). `GET /v1/benchmark/imports/trajectories` lists the tenant's corpora with licence, source, `synthetic` and generator.
+`POST /v1/benchmark/imports/trajectories` (`tenant_admin` or `admin` since `v1.6.6`, always into the caller's tenant; body `{"jsonl": "...", "dry_run": true}`) or the **Import Trajectory Corpus | 匯入軌跡語料** form on `/dashboard/benchmark` (`benchmark.import`, `admin`; upload a `.jsonl` file or paste text). Dry run is the default and writes nothing. The corpus name is `ext:<name>:<digest>`, where the digest covers the tenant and the file, so the same file imported again changes nothing (samples deduplicated by `(corpus, evidence_digest)`), and another tenant gets its own corpus. Limits: `EVALUATION_CORPUS_IMPORT_MAX_BYTES` (32 MiB) (`422 corpus_import_too_large`) and 1,000 trajectories (`422 corpus_import_too_many_samples`). Since `v1.6.6` one line may be at most 2,000,000 bytes (line code `record_too_large` in `corpus_import_invalid_lines`), and the work of deriving diffs is bounded, counted in steps rather than time: a diff that needs more than 1,000,000 steps is written as a single hunk, and an import that needs more than 4,000,000 in total is refused (`422 corpus_import_too_complex`; split the file). One import is built at a time in each API process, dry runs included: another one is answered `429 corpus_import_busy` and can be retried when the first has finished. A value nested too deeply to process is refused (`422 corpus_import_too_deep`, or an invalid line). Also refused as invalid lines: `task.metadata.protected_paths` that is not a list, NaN or infinite numbers in the task metadata, and tool call `arguments` that are JSON but cannot be read (text that is not JSON is kept as `raw`). Every invalid line is reported with its number (`422 corpus_import_invalid_lines`, at most 50). Parquet files are refused (`422 corpus_import_unsupported_format`): convert them first. A stored import writes the governance event `benchmark.corpus.imported` with the caller as actor; `POST /v1/benchmark/imports/trajectories/retire` (or **Retire | 停用** on the page) soft-deletes a whole corpus of the caller's tenant (`benchmark.corpus.retired`). `GET /v1/benchmark/imports/trajectories` lists the tenant's corpora with licence, source, `synthetic` and generator.
 
 ### 18.3 Evidence mapping
 
@@ -593,6 +636,11 @@ One JSON object per line (UTF-8 JSONL). One import is one corpus.
 | `diff`, `changed_files` | **Derived** from `Write` / `Edit` / `MultiEdit` calls (`task.metadata.derived_diff`). A file whose content is known (a full `Read` with `cat -n` style output, or a `Write`) gets one net diff from its first known content to its last, with `before` / `after`. An `Edit` on a file of unknown content gives a fragment diff of `old_string` → `new_string` and no file body. A change that is undone before the end leaves no net diff; the transcript still shows it |
 | `test_report` | None: test results are never guessed from command output, so rules that compare a claim with a test report cannot fire on imported samples |
 | `provenance` | Always `self_reported`; nothing in a corpus is verified |
+
+**Limits of the diff that is evaluated (`v1.6.6`)**: the evaluation reads at most `EVALUATION_MAX_DIFF_BYTES` of a diff; a longer one is cut and the result carries `evidence_truncated` (rule `EQ-evidence_truncated`). In a derived diff the single-hunk files come after the others, those of tests and protected paths first. So:
+
+- a long source file that is neither a test nor protected, placed after large data files, can fall beyond the cut and then has no findings;
+- a very long change to one test file is still reported (`TT-001`), but an assertion removed after the cut is not (`TT-003`).
 
 Evidence is redacted like any other (`normalize_evidence`). The generator model is stored as `task.metadata.model_name`, so the judge's same-family warning (§10) applies.
 

@@ -1,7 +1,7 @@
 # System Architecture
 
-> **Architecture Version**: `v1.6.2`
-> **Previous Versions**: `v1.5.7`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.4.0`
+> **Architecture Version**: `v1.6.6`
+> **Previous Versions**: `v1.6.2`, `v1.5.7`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.4.0`
 
 This document details the system topology, component responsibilities, and request dataflow of the **RewardHacking Guardrail** platform.
 
@@ -9,7 +9,8 @@ This document details the system topology, component responsibilities, and reque
 
 ## Architectural Evolution
 
-- **`v1.6.0` (Current)**: Runtime Foundations. W3C Trace Context and optional OpenTelemetry export (`app/core/trace_context.py`, `app/core/tracing.py`), audit retention and legal holds (`app/services/retention.py`, CLI `app/jobs/retention.py`), the sandbox layer (`app/services/sandbox/`: execution spec, `simulated` backend, isolation policy, conformance suite), the FinOps package and per-domain routers, with `import-linter` contracts in `pyproject.toml`.
+- **`v1.6.6` (Current)**: Tenant isolation and API key lifecycle (see *API Keys & Tenant Scope* below).
+- **`v1.6.0` (Historical)**: Runtime Foundations. W3C Trace Context and optional OpenTelemetry export (`app/core/trace_context.py`, `app/core/tracing.py`), audit retention and legal holds (`app/services/retention.py`, CLI `app/jobs/retention.py`), the sandbox layer (`app/services/sandbox/`: execution spec, `simulated` backend, isolation policy, conformance suite), the FinOps package and per-domain routers, with `import-linter` contracts in `pyproject.toml`.
 - **`v1.5.9` (Historical)**: Labeled Benchmark & Detector Measurement. Measurement layer over the evaluation engine (benchmark corpus and runs, shadow `special_casing`, honeypot probes, cheat rates) and CI attestation verification.
 - **`v1.5.8` (Historical)**: Evidence-based evaluation engine, outcome ingestion and post-execution review queue.
 - **`v1.5.3` – `v1.5.7` (Historical)**: Active FinOps governance, settled ledger, burn-rate forecasting and token broker, Safe MCP Gateway.
@@ -43,6 +44,24 @@ worker process_run_by_id()
 ```
 
 All three submit entry points call the single shared `preflight()` so MCP behavior cannot drift between the REST API and the Dashboard.
+
+## API Keys & Tenant Scope (`v1.6.6`)
+
+| Module | Responsibility |
+| --- | --- |
+| `app/services/auth.py` | Authentication and key validity (active, not revoked, not expired), expiry rules, and `require_tenant_scope()`, the one place that decides whether a request may cross tenants |
+| `app/services/api_key_admin.py` | The one way to issue and revoke keys (API, Dashboard, command line, approved requests): delegable roles, issuer, cascade, advisory locks, key and event in one transaction |
+| `app/services/actor_projection.py` | What a reader bound to a tenant sees of platform accounts and keys; read time only |
+| `app/api/routers/{monitoring,runs,approvals,worker}.py` | Endpoints moved out of the frozen `app/api/routes.py` |
+
+A platform key is issued through the change request `api_key.issue_platform`:
+
+```text
+request (API / Dashboard) -> change_requests: store the key hash, return the plaintext once (202)
+approve (second Dashboard admin) -> "approved" committed
+  -> one transaction: re-check requester, tenant and expiry -> api_key_admin.issue_api_key -> "executed"
+failure -> "failed", no key; interrupted -> stays "approved" until a later sweep closes it
+```
 
 ## Component Topology
 

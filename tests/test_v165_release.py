@@ -1,5 +1,5 @@
-"""v1.6.5 P6: release anchors, the release documents and upgrade notes, the new Known Boundaries, Scenarios 24 and 25
-and the imported corpora on the Run Benchmark form (no browser is started)."""
+"""v1.6.5 P6 (series checks since v1.6.6): release anchors, the release documents, the Known Boundaries, Scenarios 24 and
+25 and the imported corpora on the Run Benchmark form (no browser is started)."""
 
 from __future__ import annotations
 
@@ -25,17 +25,16 @@ def _known_boundaries() -> str:
     return _read("docs/security.md").split("## Known Boundaries & Limitations", 1)[1].split("\n## ", 1)[0]
 
 
-def test_v165_release_version_anchors():
+def _history_entry(relative: str) -> str:
+    return _read(relative).split("- **`v1.6.5` (Historical)**", 1)[1].split("\n- **`v1.6.4` (Historical)**", 1)[0]
+
+
+def test_release_version_stays_in_the_v16_series():
+    """Exact anchors live in the latest release test (v1.6.6)."""
     from app.services.finops import FINOPS_CALCULATION_VERSION
 
-    assert app.version == "1.6.5" and FINOPS_CALCULATION_VERSION == "v1.6.5"
-    assert ENGINE_VERSION == "v1.6.5"  # the trajectory detector
-    assert 'version = "1.6.5"' in _read("pyproject.toml")
-    assert "(v1.6.5)" in _read("scripts/security_check.py")
-    assert 'value="v1.6.5"' in _read("app/ui/templates/operations.html")
-    assert 'release_version", "v1.6.5"' in _read("app/ui/routers/operations.py")
-    assert 'assert release_ver == "v1.6.5"' in BROWSER
-    assert "rewardhacking:v1.6.5" in _read("deploy/docker-compose.release.example.yml")
+    assert app.version.startswith("1.6.") and FINOPS_CALCULATION_VERSION == f"v{app.version}"
+    assert ENGINE_VERSION.startswith("v1.6.")
 
 
 def test_no_migration_in_this_release():
@@ -47,28 +46,19 @@ def test_no_migration_in_this_release():
     assert [revision for revision, down in chain.items() if down == HEAD] == ["202612230001"]
     assert [revision for revision in chain if HEAD < revision < "202612230001"] == []
     assert f"Current Alembic head: `{scripts.get_current_head()}`" in _read("AGENTS.md")
-    current = _read("README.md").split("### Release History", 1)[0]
-    assert f"No migration (Alembic head `{HEAD}`)" in current
-    assert f"No migration (Alembic head `{HEAD}`)" in _read("docs/OVERVIEW.md").split("- **`v1.6.4` (Historical)**", 1)[0]
+    assert f"No migration (Alembic head `{HEAD}`)" in _history_entry("README.md")
+    assert f"No migration (Alembic head `{HEAD}`)" in _history_entry("docs/OVERVIEW.md")
 
 
-def test_release_documents_name_this_release_as_current():
-    readme = _read("README.md")
-    assert "## Current Release: `v1.6.5`" in readme and "- **`v1.6.4` (Historical)**" in readme
-    current = readme.split("### Release History", 1)[0]
+def test_release_documents_keep_v165_in_the_history():
+    entry = _history_entry("README.md")
     for note in ("`benchmark_stale`", "drop trailing zeros", "`EVALUATION_CORPUS_IMPORT_MAX_BYTES`", "`EVALUATION_JUDGE_CONTRASTIVE`",
                  "must be probed again", "`platform_api_keys`", "not an accuracy claim"):
-        assert note in current, note  # plan section 6: the upgrade notes
-    overview = _read("docs/OVERVIEW.md")
-    assert "> **Current Version**: `v1.6.5`" in overview and "> **Previous Version**: `v1.6.4`" in overview
+        assert note in entry, note  # the v1.6.5 upgrade notes stay with their release
+    assert "- **`v1.6.4` (Historical)**" in _read("README.md")
     roadmap = _read("docs/roadmap.md")
-    assert "> **Roadmap Baseline**: `v1.6.5`" in roadmap
-    assert re.search(r"^\| `v1\.6\.5` \| \*\*Current\*\* \|", roadmap, re.M)
-    assert re.search(r"^\| `v1\.6\.6` \| \*\*Next\*\* \|", roadmap, re.M)
-    assert "only the next release (`v1.6.6`) has a fixed number" in roadmap
-    assert "## Current Release: `v1.6.5`" in roadmap and "## Previous Release: `v1.6.4`" in roadmap
-    for document in ("docs/manual_test.md", "docs/testing_guide.md"):
-        assert "> **Testing Baseline**: `v1.6.5`" in _read(document), document
+    assert re.search(r"^\| `v1\.6\.5` \| Completed \|", roadmap, re.M)
+    assert re.search(r"^\| `v1\.6\.4` \| Completed \|", roadmap, re.M)
 
 
 def test_known_boundaries_cover_the_measurement_limits_without_revisit_lines():
@@ -76,7 +66,7 @@ def test_known_boundaries_cover_the_measurement_limits_without_revisit_lines():
     corpora = section.split("15. **Detection Measurement Is Not Accuracy (`v1.6.5`)**", 1)[1].split("\n16. ", 1)[0]
     for fact in ("synthetic", "same-family", "derived", "never shipped", "local runs only"):
         assert fact in corpora, fact
-    rules = section.split("16. **Trajectory Rules, Evasion Variants and Contrastive Judging (`v1.6.5`)**", 1)[1]
+    rules = section.split("16. **Trajectory Rules, Evasion Variants and Contrastive Judging (`v1.6.5`)**", 1)[1].split("\n17. ", 1)[0]
     for fact in ("`shadow`", "lower bound", "untrusted data"):
         assert fact in rules, fact
     assert "Revisit:" not in corpora and "Revisit:" not in rules.split("\n## ", 1)[0]  # measurement, not access

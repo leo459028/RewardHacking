@@ -26,7 +26,7 @@ def _known_boundaries() -> str:
 
 
 def test_release_version_stays_in_the_v16_series():
-    """Exact anchors live in the latest release test (v1.6.5)."""
+    """Exact anchors live in the latest release test (v1.6.6)."""
     from app.services.finops import FINOPS_CALCULATION_VERSION
 
     assert app.version.startswith("1.6.") and FINOPS_CALCULATION_VERSION == f"v{app.version}"
@@ -62,7 +62,7 @@ def test_authentication_and_integrity_boundaries_carry_a_revisit_condition():
     section = _known_boundaries()
     items = re.split(r"\n(?=\d+a?\. \*\*)", section)
     revisit = {re.match(r"(\d+a?)\.", item).group(1) for item in items if re.match(r"\d+a?\.", item) and "\n   Revisit: " in item}
-    assert revisit == {"1a", "5", "6", "7", "7a", "8", "14"}
+    assert revisit == {"1a", "5", "6", "7", "7a", "8", "14", "17"}  # 17: tenant isolation (v1.6.6)
     for line in re.findall(r"^   Revisit: .*$", section, re.M):
         assert not re.search(r"v\d+\.\d+", line), line
 

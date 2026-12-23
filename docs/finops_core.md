@@ -1,6 +1,6 @@
 # Agent FinOps Core & Cost Accounting Reference
 
-> **Module**: Agent FinOps Core (`v1.6.2`, `FINOPS_CALCULATION_VERSION = "v1.6.2"`; no model or tool cost calculation changes since `v1.5.8`)
+> **Module**: Agent FinOps Core (`v1.6.6`; `FINOPS_CALCULATION_VERSION` follows the release version; no model or tool cost calculation changes since `v1.5.8`)
 > **Schema Revision**: `202612050001` (the last revision that changed FinOps columns; `v1.6.4` widened seven FinOps columns to the model types and added `ix_budget_violations_resolution_status`, see [`data_model.md`](data_model.md) § Precision and indexes; calculations unchanged)
 > **Value range** (`v1.6.4`): budget amounts at most 12 integer digits (`422 amount_out_of_range`), unit prices at most 12 integer digits and 12 decimal places (`422 unit_price_out_of_range`; the pricing import fails such rows)
 > **Reference Seed**: `app/seeds/model_pricing_seed.yaml`
@@ -38,6 +38,12 @@ Runs that finish in `review_required` or `rejected` are execution-finished: `rec
 - **Budgets**: `scope="mcp_server"` (`scope_id` = server id) matches tool cost rows attributed to that server; `scope="tool"` with `tool_id`/`scope_id` now matches the specific tool when accumulating `spent_before`.
 - **Pricing**: a `PricingCatalog` row with `resource_type="tool"` and `model_name=<mcp_server_id>` (or `metadata.mcp_server_id`) is preferred for that server; otherwise the generic `internal/tool/per_call` price applies.
 - **Filters & export**: `mcp_server_id` query parameter on `GET /v1/cost/tenants/{tenant_id}`, `/export` and `/dashboard/costs`; `TenantCostExportResponse.mcp_server_breakdown`; CSV ledger appends `mcp_server_id,tool_id` (37 columns, existing 35-column prefix unchanged).
+
+## Tenant Scope (`v1.6.6`)
+
+- **Price list visibility**: platform roles and `finops_admin` read the whole catalog. Everyone else reads the shared prices and the prices of their own tenant (`scope_id`); another tenant's price, and a `tenant_override` / `contract` price without a `scope_id`, are left out. The price table on `/dashboard/costs` follows the same rule for accounts bound to a tenant. Details: [`api.md`](api.md).
+- **Token lease release**: releasing a lease by run ID touches only the ledger rows, run, execution plan and stored lease of the run's tenant.
+- **Cost adjustments**: `idempotency_key` is unique per tenant.
 
 ## Core Mission & Functional Goals
 
@@ -85,10 +91,10 @@ Runs that finish in `review_required` or `rejected` are execution-finished: `rec
 | `POST` | `/v1/budgets/{budget_id}/disable` | `finops_admin`+ | Disables an active budget policy |
 | `GET` | `/v1/budget-violations` | `viewer`+ | Queries budget violations (`tenant_id`, `run_id`, `status`, `severity`) |
 | `GET` | `/v1/budget-violations/{violation_id}` | `viewer`+ | Retrieves a single budget violation |
-| `POST` | `/v1/budget-violations/{violation_id}/acknowledge` | `reviewer`+ | Transitions a budget violation to `acknowledged` |
-| `POST` | `/v1/budget-violations/{violation_id}/resolve` | `reviewer`+ | Transitions a budget violation to `resolved` or `ignored` |
+| `POST` | `/v1/budget-violations/{violation_id}/acknowledge` | `operator`, `reviewer`, `tenant_admin`, `admin`, `finops_admin` | Transitions a budget violation to `acknowledged` |
+| `POST` | `/v1/budget-violations/{violation_id}/resolve` | `admin`, `finops_admin` | Transitions a budget violation to `resolved` or `ignored` |
 | `POST` | `/v1/cost/adjustments` | `finops_admin`+ | Records a manual reconciliation adjustment (`cost_type="adjustment"`, `cost_adj_...`) for credits, discounts, or invoice true-ups |
-| `GET` | `/v1/cost/tenants/{tenant_id}/export` | `viewer`+ | Exports settled or full tenant cost ledger in JSON or RFC 4180 CSV (`format=json|csv`) |
+| `GET` | `/v1/cost/tenants/{tenant_id}/export` | `admin`, `finops_admin`, `tenant_admin` | Exports settled or full tenant cost ledger in JSON or RFC 4180 CSV (`format=json\|csv`) |
 | `GET` | `/v1/cost/tenants/{tenant_id}/forecast` | `viewer`+ | Computes real-time hourly/daily burn rate, projected period-end spend, and exhaustion warnings |
 | `GET` | `/v1/cost/tenants/{tenant_id}/leases` | `viewer`+ | Lists Dynamic Token Broker leases (`active`, `settled`, `released`, `expired`) for a tenant |
 | `POST` | `/v1/cost/leases/{run_id}/release` | `operator`+ | Manually releases an active token budget lease for a run |
