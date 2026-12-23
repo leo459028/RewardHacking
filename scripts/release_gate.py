@@ -56,7 +56,8 @@ STEPS: tuple[Step, ...] = (
     Step("ruff", "core", ("ruff", "check", "app", "tests", "scripts"), 300),
     Step("import_contracts", "core", ("lint-imports",), 300),
     Step("diff_check", "core", ("git", "diff", "--check"), 60),
-    Step("pytest_full", "core", (PY, "-m", "pytest", "-q", "-W", "error::DeprecationWarning"), 1800),
+    # v1.6.6: the same suite in parallel processes; in one process it no longer fits the limit (CI runs it that way).
+    Step("pytest_full", "core", (PY, "scripts/run_tests_parallel.py"), 1800),
     # The sandbox profile is part of the release: the E2E re-runs must execute on the runner image built from this tree.
     # v1.6.4 review: --wait returns once every service is running and the API is healthy, i.e. after the API's own
     # start-up migration. Without it the next step raced that migration on an empty database (v1.6.0, v1.6.4).
