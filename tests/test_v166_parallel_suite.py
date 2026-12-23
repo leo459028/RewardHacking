@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
+import sys
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -62,6 +67,17 @@ def test_an_incomplete_or_failed_run_is_reported(codes, per_file, failures, text
     assert text in suite.problems(codes, Counter({"tests/test_a.py": 2}), results)
 
 
+def test_a_file_without_tests_and_results_is_reported():
+    expected, results = Counter({"tests/test_a.py": 1}), suite.Results(per_file=Counter({"tests/test_a.py": 1}))
+    assert suite.problems([0], expected, results, ["tests/test_a.py"]) == []
+    assert suite.problems([0], expected, results, FILES) == ["tests/test_b.py: no collected test and no result"]
+
+
+@pytest.mark.parametrize("name", ["tests/test_a-b.py", "tests/sub dir/test_a.b.py"])
+def test_a_file_name_may_hold_other_characters(name):
+    assert suite.collected_per_file(f"{name}::test_one[a.py::b]\n") == Counter({name: 1})
+
+
 def test_a_run_without_tests_is_a_problem():
     assert suite.problems([0], Counter(), suite.Results()) == ["no tests were collected"]
 
@@ -77,3 +93,51 @@ def test_the_gate_runs_the_whole_suite_this_way_within_its_old_limit():
     assert suite.OPTIONS[:3] == ("-q", "-W", "error::DeprecationWarning")
     line = suite.summary_line(suite.Results(passed=4948, skipped=131), 593.2)
     assert release_gate.extract_facts(step, line) == {"summary": line, "passed": "4948", "failed": "0"}
+
+
+# --- the command itself, on a small suite of its own ------------------------------------------------------------------
+
+PASSING = "import pytest\n\ndef test_one():\n    pass\n\n@pytest.mark.skip\ndef test_two():\n    pass\n"
+
+
+def run_command(folder: Path, content: str, limit: float | None = None) -> tuple[int, str]:
+    """Run a copy of the script on ``folder`` with one good file and one file with ``content``."""
+    (folder / "scripts").mkdir()
+    (folder / "tests").mkdir()
+    script = folder / "scripts" / "run_tests_parallel.py"
+    shutil.copyfile(suite.__file__, script)
+    if limit is not None:
+        source = script.read_text(encoding="utf-8")
+        assert source.count("TIMEOUT_SECONDS = 1700") == 1
+        script.write_text(source.replace("TIMEOUT_SECONDS = 1700", f"TIMEOUT_SECONDS = {limit}"), encoding="utf-8")
+    (folder / "tests" / "test_good.py").write_text(PASSING, encoding="utf-8")
+    (folder / "tests" / "test_other.py").write_text(content, encoding="utf-8")
+    env = {**os.environ, "PYTHONIOENCODING": "cp950"}  # as on a console with a Traditional Chinese code page
+    done = subprocess.run([sys.executable, str(script), "--processes", "1"], cwd=folder, env=env, capture_output=True, timeout=120)
+    return done.returncode, done.stdout.decode("utf-8", errors="replace")
+
+
+def test_the_command_passes_a_good_suite(tmp_path):
+    code, output = run_command(tmp_path, "def test_three():\n    pass\n")
+    assert code == 0, output
+    assert output.splitlines()[-1].startswith("2 passed, 1 skipped in ")
+
+
+@pytest.mark.parametrize(
+    ("content", "text"),
+    [
+        ("def test_bad():\n    print('\u4e2d\u6587')\n    assert 1 == 2\n", "[FAIL] failed: tests.test_other::test_bad"),
+        ("import os\n\ndef test_dies():\n    os._exit(0)\n", "[FAIL] tests/test_other.py: 0 results for 1 collected tests"),
+        ("import a_module_that_does_not_exist\n", "a_module_that_does_not_exist"),
+        ("import warnings\n\ndef test_old():\n    warnings.warn('old', DeprecationWarning)\n", "[FAIL] failed: tests.test_other::test_old"),
+    ],
+    ids=["a failed test with other characters", "a process that ends early", "a file that cannot be collected", "a deprecation warning"],
+)
+def test_the_command_fails_and_says_why(tmp_path, content, text):
+    code, output = run_command(tmp_path, content)
+    assert code == 1 and text in output, output
+
+
+def test_the_command_fails_at_its_time_limit(tmp_path):
+    code, output = run_command(tmp_path, "import time\n\ndef test_slow():\n    time.sleep(60)\n", limit=8)
+    assert code == 1 and "ended with exit code 124" in output, output

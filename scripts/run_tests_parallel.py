@@ -12,6 +12,7 @@ result. CI still runs the suite in one process, which also covers the order of t
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import re
 import subprocess
@@ -20,6 +21,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from collections import Counter
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -79,10 +81,10 @@ def read_report(xml_text: str, files: set[str], results: Results) -> None:
 
 
 def collected_per_file(output: str) -> Counter:
-    return Counter(match.group(1) for match in re.finditer(r"^(tests/[\w/]+\.py)::", output, re.M))
+    return Counter(match.group(1) for match in re.finditer(r"^(tests/.+?\.py)::", output, re.M))
 
 
-def problems(codes: list[int], expected: Counter, results: Results) -> list[str]:
+def problems(codes: list[int], expected: Counter, results: Results, files: Iterable[str] = ()) -> list[str]:
     found = [f"part {number} ended with exit code {code}" for number, code in enumerate(codes, 1) if code != 0]
     found += [f"failed: {name}" for name in results.failures]
     found += [
@@ -90,6 +92,7 @@ def problems(codes: list[int], expected: Counter, results: Results) -> list[str]
         for name, count in sorted(expected.items())
         if results.per_file[name] < count
     ]
+    found += [f"{name}: no collected test and no result" for name in sorted(files) if not expected[name] and not results.per_file[name]]
     return found if expected else [*found, "no tests were collected"]
 
 
@@ -135,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             report = reports / f"{number}.xml"
             if report.is_file():
                 read_report(report.read_text(encoding="utf-8"), set(sizes), results)
-    found = problems(codes, collected_per_file(collect.stdout), results)
+    found = problems(codes, collected_per_file(collect.stdout), results, sizes)
     for line in found[:40]:
         print(f"[FAIL] {line}")
     print(summary_line(results, time.monotonic() - started))
@@ -143,4 +146,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if isinstance(sys.stdout, io.TextIOWrapper):  # a console code page cannot print every test output; the gate reads UTF-8
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     raise SystemExit(main())
