@@ -7,7 +7,7 @@ Commands:
     create --tenant <id> --role <role> --name <name>
         Creates an active database API key. The plaintext key is printed **once**, in this command's output; only
         its hash is stored. The ``api_key.created`` governance event (actor ``cli``) goes into the audit chain in the
-        same transaction as the key.
+        same transaction as the key. A platform role gets the default expiry (v1.6.6 D10).
     list [--tenant <id>] [--created-by env|key|user|cli|unknown] [--include-revoked]
         Lists keys with their creator (``app.services.api_key_provenance``), active keys only unless
         ``--include-revoked``. ``list --created-by env`` gives the same keys as the ``env_created_api_keys``
@@ -28,7 +28,6 @@ import argparse
 import asyncio
 import json
 import sys
-import uuid
 from typing import Any, Sequence
 
 from sqlalchemy import select
@@ -37,10 +36,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings, get_settings
 from app.models.tenant import Tenant, TenantApiKey
 from app.services import api_key_provenance
-from app.services.auth import API_KEY_ROLES, generate_api_key, hash_api_key
-from app.services.governance_audit import add_governance_event
+from app.services.api_key_admin import KIND_CLI, ApiKeyActor, ApiKeyAdminError, issue_api_key
+from app.services.auth import API_KEY_ROLES
 
 CLI_ACTOR = api_key_provenance.CLI_ACTOR
+ACTOR = ApiKeyActor(kind=KIND_CLI, role="admin", tenant_id=None, label=CLI_ACTOR, is_platform=True)
 # v1.6.4 D10: the roles come from app.services.auth (the same list ``POST /v1/tenants/{tenant_id}/api-keys`` uses).
 MAX_NAME_LENGTH = 128
 
@@ -81,30 +81,11 @@ async def create_api_key(session: AsyncSession, *, tenant_id: str, role: str, na
         raise _Refused("tenant_not_found", f"Tenant {tenant_id!r} does not exist.")
     if tenant.status != "active":
         raise _Refused("tenant_inactive", f"Tenant {tenant_id!r} is not active; its keys would be refused (403).")
-    plaintext_key = generate_api_key()
-    key = TenantApiKey(
-        tenant_id=tenant_id,
-        key_id=f"key_{uuid.uuid4().hex[:12]}",
-        name=name,
-        key_prefix=plaintext_key[:8],
-        key_hash=hash_api_key(plaintext_key),
-        role=role,
-        status="active",
-        revoked=False,
-    )
-    session.add(key)
-    add_governance_event(
-        session,
-        tenant_id=tenant_id,
-        user_id=CLI_ACTOR,
-        event_type=api_key_provenance.API_KEY_CREATED,
-        decision="created",
-        reason=f"API key {key.key_id} ({role}) created from the CLI.",
-        details={"key_id": key.key_id, "role": role, "key_prefix": key.key_prefix, "name": name},
-    )
-    await session.commit()
-    await session.refresh(key)
-    return key, plaintext_key
+    try:
+        issued = await issue_api_key(session, actor=ACTOR, tenant_id=tenant_id, name=name, role=role)
+    except ApiKeyAdminError as exc:
+        raise _Refused(exc.code, exc.message) from exc
+    return issued.record, issued.plaintext
 
 
 async def run_command(

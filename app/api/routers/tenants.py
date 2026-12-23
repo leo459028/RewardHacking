@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.common import _event_actor
 from app.core.config import get_settings
 from app.infra.postgres import get_session
+from app.models.tenant import TenantApiKey
 from app.schemas.audit import (
     ApiKeyCreateRequest,
     ApiKeyCreateResponse,
@@ -20,7 +21,13 @@ from app.schemas.audit import (
     TenantRecord,
     TenantUpdateRequest,
 )
-from app.services.api_key_admin import ApiKeyActor, ApiKeyAdminError, issue_api_key, revoke_api_key
+from app.services.api_key_admin import (
+    ApiKeyActor,
+    ApiKeyAdminError,
+    issue_api_key,
+    project_issuers,
+    revoke_api_key,
+)
 from app.services.audit_log import (
     create_tenant,
     get_tenant,
@@ -46,6 +53,15 @@ def _key_admin_error(exc: ApiKeyAdminError) -> HTTPException:
     if exc.status == 404:  # plain text, as before v1.6.6
         return HTTPException(status_code=404, detail=exc.message)
     return auth_error(exc.status, exc.code, exc.message)
+
+
+async def _key_records(
+    session: AsyncSession, auth_context: AuthContext, keys: list[TenantApiKey]
+) -> list[ApiKeyRecord]:
+    """The keys as the caller may see them (v1.6.6 D7, D11). The projection is on copies: the rows are in the session."""
+    records = [ApiKeyRecord.model_validate(key) for key in keys]
+    shown = await project_issuers(session, ApiKeyActor.from_auth(auth_context), (r.issued_by_key_id for r in records))
+    return [record.model_copy(update={"issued_by_key_id": shown[record.issued_by_key_id]}) for record in records]
 
 
 @router.get("/tenants", response_model=list[TenantRecord])
@@ -136,7 +152,7 @@ async def get_tenant_api_keys(
 ):
     require_role(auth_context, "tenant_admin", "admin")
     require_tenant_scope(auth_context, tenant_id, platform_may_cross=True, code="cross_tenant_denied")
-    return await list_tenant_api_keys(session, tenant_id=tenant_id)
+    return await _key_records(session, auth_context, await list_tenant_api_keys(session, tenant_id=tenant_id))
 
 
 @router.post("/tenants/{tenant_id}/api-keys", response_model=ApiKeyCreateResponse)
@@ -154,8 +170,8 @@ async def post_tenant_api_key(
         )
     except ApiKeyAdminError as exc:
         raise _key_admin_error(exc) from exc
-    key_payload = ApiKeyRecord.model_validate(issued.record).model_dump()
-    return ApiKeyCreateResponse(**key_payload, plaintext_key=issued.plaintext)
+    [record] = await _key_records(session, auth_context, [issued.record])
+    return ApiKeyCreateResponse(**record.model_dump(), plaintext_key=issued.plaintext)
 
 
 @router.post("/tenants/{tenant_id}/api-keys/{key_id}/revoke", response_model=ApiKeyRecord)
@@ -174,4 +190,5 @@ async def post_revoke_tenant_api_key(
         await revoke_api_key(session, actor=ApiKeyActor.from_auth(auth_context), key_id=api_key.key_id)
     except ApiKeyAdminError as exc:
         raise _key_admin_error(exc) from exc
-    return api_key  # the same row object, refreshed by the service
+    [record] = await _key_records(session, auth_context, [api_key])  # the same row object, refreshed by the service
+    return record

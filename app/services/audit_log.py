@@ -468,45 +468,29 @@ async def list_tenants(session: AsyncSession, *, limit: int = 100) -> list[Tenan
     return list((await session.scalars(stmt)).all())
 
 
-async def create_tenant_api_key(
-    session: AsyncSession,
-    *,
-    tenant_id: str,
-    key_id: str,
-    name: str,
-    key_prefix: str,
-    key_hash: str,
-    role: str,
-) -> TenantApiKey:
-    api_key = TenantApiKey(
-        tenant_id=tenant_id,
-        key_id=key_id,
-        name=name,
-        key_prefix=key_prefix,
-        key_hash=key_hash,
-        role=role,
-        status="active",
-        revoked=False,
-    )
-    session.add(api_key)
-    await session.commit()
-    await session.refresh(api_key)
-    return api_key
-
-
 async def list_tenant_api_keys(
     session: AsyncSession,
     *,
     tenant_id: str,
-    limit: int = 100,
 ) -> list[TenantApiKey]:
+    """Every key of the tenant, newest first (v1.6.6: no limit; a cut list looked complete)."""
     stmt = (
         select(TenantApiKey)
         .where(TenantApiKey.tenant_id == tenant_id)
-        .order_by(TenantApiKey.created_at.desc())
-        .limit(limit)
+        .order_by(TenantApiKey.created_at.desc(), TenantApiKey.id.desc())
     )
     return list((await session.scalars(stmt)).all())
+
+
+MAX_ROW_ID = 2**31 - 1  # the primary key column is a 32-bit integer
+
+
+def _row_id(value: str) -> int | None:
+    """``value`` as a row ID, or None: ASCII digits only, no longer and no larger than the column holds."""
+    if not (value.isascii() and value.isdigit()) or len(value) > len(str(MAX_ROW_ID)):
+        return None
+    number = int(value)
+    return number if number <= MAX_ROW_ID else None
 
 
 async def get_tenant_api_key(
@@ -515,32 +499,24 @@ async def get_tenant_api_key(
     tenant_id: str,
     key_id: str,
 ) -> TenantApiKey | None:
+    """The key named by ``key_id`` or, for a number, by its row ID; None when the tenant has no such key."""
+    if "\0" in str(key_id):  # Postgres refuses the character in any text, so no key has it
+        return None
     found = await session.scalar(
         select(TenantApiKey).where(
             TenantApiKey.tenant_id == tenant_id,
             TenantApiKey.key_id == str(key_id),
         )
     )
-    if found is None and str(key_id).isdigit():
+    row_id = _row_id(str(key_id))
+    if found is None and row_id is not None:
         found = await session.scalar(
             select(TenantApiKey).where(
                 TenantApiKey.tenant_id == tenant_id,
-                TenantApiKey.id == int(key_id),
+                TenantApiKey.id == row_id,
             )
         )
     return found
-
-
-async def revoke_tenant_api_key(
-    session: AsyncSession,
-    api_key: TenantApiKey,
-) -> TenantApiKey:
-    api_key.status = "revoked"
-    api_key.revoked = True
-    api_key.revoked_at = datetime.now(timezone.utc)
-    await session.commit()
-    await session.refresh(api_key)
-    return api_key
 
 
 async def persist_orchestration_result(

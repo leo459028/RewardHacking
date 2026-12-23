@@ -364,12 +364,12 @@ def test_provenance_reads_the_creator_of_an_issued_key(db, actor, kind):
 # --- options of later phases ----------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("options", [{"expires_in_days": 30}, {"expires_in_days": 0}, {"commit": False}])
-def test_issue_refuses_options_that_are_not_supported_yet(db, options):
-    assert _refused(db, _issue, AUTH_OFF, **options) == ("not_implemented", 501)
+def test_issue_refuses_a_lifetime_of_no_days(db):
+    """The options of ``issue_api_key`` and ``commit`` are supported since P3a.2 (``test_v166_key_issuer.py``)."""
+    assert _refused(db, _issue, AUTH_OFF, expires_in_days=0) == ("invalid_expires_in_days", 422)
 
 
-@pytest.mark.parametrize("options", [{"cascade": True}, {"commit": False}])
+@pytest.mark.parametrize("options", [{"cascade": True}, {"cascade": True, "commit": False}])
 def test_revoke_refuses_options_that_are_not_supported_yet(db, options):
     assert _refused(db, _revoke, AUTH_OFF, f"key_{OWN}_viewer", **options) == ("not_implemented", 501)
 

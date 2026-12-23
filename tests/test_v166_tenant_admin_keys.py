@@ -6,11 +6,13 @@ Assertion messages show the status and the error code only, because an answer to
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
 import pytest
 
+from app.models.access import DashboardUser
 from app.models.governance_event import GovernanceEvent
 from app.models.tenant import TenantApiKey
 from app.services.auth import API_KEY_ROLES, hash_api_key
@@ -86,7 +88,8 @@ def test_tenant_admin_lists_every_key_of_its_own_tenant(world: World):  # noqa: 
 
 
 def test_a_key_issued_by_the_platform_shows_no_foreign_key_id(world: World):  # noqa: F811
-    """A platform key stored in tenant B issues a key in A; A sees the new key and nothing of B."""
+    """A platform key stored in tenant B issues a key in A; A sees the new key and nothing of B. The answer to the
+    issuing key names that key itself, and nothing else of B."""
     issued = world.call("admin", "POST", _path(world.a), tenant=world.b, json={"name": "from the platform", "role": "viewer"})
     key_id = _expect(issued, 200)["key_id"]
     assert _last_event(world)[1] == f"key:{world.b.key_ids['admin']}"
@@ -94,8 +97,55 @@ def test_a_key_issued_by_the_platform_shows_no_foreign_key_id(world: World):  # 
     revoked = world.call("tenant_admin", "POST", _path(world.a, key_id))
     assert key_id in {item["key_id"] for item in _expect(listed, 200)}
     assert _expect(revoked, 200)["key_id"] == key_id
-    for response in (issued, listed, revoked):
+    for response in (listed, revoked):
         assert (world.b.key_ids["admin"] in response.text, SLUG_B in response.text) == (False, False)
+    own_answer = issued.json()
+    assert own_answer.pop("issued_by_key_id") == world.b.key_ids["admin"]
+    assert SLUG_B not in json.dumps(own_answer)
+
+
+def test_who_issued_a_key_as_each_reader_sees_it(world: World):  # noqa: F811
+    """D7, D11: a tenant reads ``platform`` for an issuer outside it. Only the answer changes, never the stored row."""
+    tenant_a, tenant_b = world.a.tenant_id, world.b.tenant_id
+    own, foreign = world.a.key_ids["operator"], world.b.key_ids["admin"]
+    seen_by_tenant = {  # issued_by_key_id -> what a reader of tenant A sees
+        own: own,
+        foreign: "platform",
+        "key_deleted": "platform",
+        "env": "platform",
+        "dashboard:usr_own": "dashboard:usr_own",
+        "dashboard:usr_foreign": "platform",
+        "dashboard:usr_root": "platform",
+        "dashboard:usr_deleted": "platform",
+        "dashboard:local-admin": "platform",
+        "cli": "cli",
+        "auth_disabled": "auth_disabled",
+        None: None,
+    }
+    issuer_of = {f"key_issued_{number}": issuer for number, issuer in enumerate(seen_by_tenant)}
+
+    async def seed():
+        async with world.session_factory() as session:
+            for name, tenant_id in (("own", tenant_a), ("foreign", tenant_b), ("root", None)):
+                role = "tenant_admin" if tenant_id else "admin"
+                session.add(DashboardUser(user_id=f"usr_{name}", username=name, role=role, tenant_id=tenant_id))
+            session.add_all(TenantApiKey(
+                key_id=key_id, tenant_id=tenant_a, name=key_id, key_prefix="rg_abcde", key_hash=hash_api_key(key_id), role="viewer",
+                status="active", revoked=False, issued_by_key_id=issuer) for key_id, issuer in issuer_of.items())
+            await session.commit()
+
+    asyncio.run(seed())
+    before = world.snapshot()
+    for caller, tenant, expected in (("tenant_admin", world.a, seen_by_tenant), ("admin", world.b, {issuer: issuer for issuer in seen_by_tenant})):
+        listed = _expect(world.call(caller, "GET", _path(world.a), tenant=tenant), 200)
+        shown = {item["key_id"]: item["issued_by_key_id"] for item in listed if item["key_id"] in issuer_of}
+        assert shown == {key_id: expected[issuer] for key_id, issuer in issuer_of.items()}, caller
+    assert world.diff(before) == {}
+    for key_id, issuer in issuer_of.items():
+        assert _expect(world.call("tenant_admin", "POST", _path(world.a, key_id)), 200)["issued_by_key_id"] == seen_by_tenant[issuer]
+        assert world.row(TenantApiKey, key_id=key_id).issued_by_key_id == issuer
+    issued = _expect(_issue(world, "tenant_admin", world.a, "viewer"), 200)
+    assert issued["issued_by_key_id"] == world.a.key_ids["tenant_admin"]
 
 
 # --- issue ----------------------------------------------------------------------------------------------------------
