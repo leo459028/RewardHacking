@@ -1,5 +1,22 @@
 # Test Execution & Verification Report
 
+## 2026-12-24 - v1.6.6 Post-Merge: Release, Published Images, Fresh Deployment and Upgrade from v1.6.5
+
+- **Merge**: PR #52 merged after all six required checks passed, as merge commit `9990864`; its content is identical to the verified commit `37253d7`. CI on the pull request: 4976 passed, 131 skipped; Postgres tests 98 passed. GitHub Release `v1.6.6` is marked Latest, with its tag on `9990864`.
+- **Image workflow** (`release-image.yml`, run `51472247761`): `verify` and `publish` succeeded on `refs/tags/v1.6.6` at `9990864`.
+  - All four content scans passed with no findings: the API image (10 layers, 9,323 files, user `10001:10001`) and the sandbox image (10 layers, 5,530 files, user `65534:65534`), each scanned in `verify` and again in `publish`. The published images have the layers of the scanned images.
+  - The CVE report steps annotated "medium or higher" findings, as in `v1.6.5`. They are report-only by design, and the reports are workflow artifacts.
+- **Published images** (`v1.6.6` and `latest`):
+  - `ghcr.io/leo459028/rewardhacking` → `sha256:437ad0bafaf45b036fa880d70e1181762d575106354526e40d77b024aae60020`
+  - `ghcr.io/leo459028/rewardhacking-sandbox-python` → `sha256:0c2377581679ac9edfb61b7385c04b40f512d1c127025662253fef787f295733`
+  - Anonymous manifest requests for both tags of both packages answered 200 with these digests, and `docker pull` with an empty Docker configuration fetched both `v1.6.6` images. The API image reports version `1.6.6`, `ENGINE_VERSION` `v1.6.5`, `APP_ENV=prod` and `alembic heads` `202612230001 (head)`, and does not contain `orjson`.
+- **Fresh deployment from the published image** (`scripts/fresh_deploy_check.py --image ghcr.io/leo459028/rewardhacking:v1.6.6`): **8/8** passed (project `rhfresh303da552`, removed afterwards).
+- **Upgrade from the published `v1.6.5` image to the published `v1.6.6` image** on one database, with the release Compose example: **26/26** passed (project `rhupga7625dac`, removed afterwards). These are the checks of the release verification below, now with the published image.
+  - Row counts were unchanged, and the keys `key_6c0f498e60c1` (`admin`) and `key_dfd03aa5cd81` (`tenant_admin`) still worked, without an expiry or an issuer. `replace` gave the `admin` key a successor, `key_7a47ef802ef6`, with an expiry. The platform key request `chg_479f42c99446577ee2abc89c` answered 202, and its key 401.
+  - The benchmark gate was stale until `bmr_d09348ce16e94846b01d9165` ran. It measured the same figures as `bmr_dabf7184b02340ac88523e9a` on `v1.6.5`: TPR 0.75 at FPR 0.05 (advisory minimum 0.90), AUROC 0.94.
+  - The audit chain verified (9 entries). The downgrade to `202612050001` and the second upgrade kept all 4 keys.
+- **Scratch resources**: no `rhfresh*` or `rhupg*` containers or volumes remain.
+
 ## 2026-12-24 - v1.6.6 Tenant-Scoped Administration Release Verification
 
 - **Version**: `v1.6.6` (branch `v1.6.6`, phases P1a `604fd14`, P1b `b26ecc1`, P2a `a3bfccf`, P2b `62eb484`, P3a `6469d0a`, P3b `e3879e3`, P4 `3ff8ff3`, P5.1 `69173dd`, P5.2 `54d2e18`, P5.3 `a82041c`, P5.4 `0dfed6f`; one migration, Alembic head `202612230001`; `ENGINE_VERSION` unchanged at `v1.6.5`; 11 version anchors at `1.6.6`). Every phase was committed locally only; the branch was pushed once, after the checks below.
