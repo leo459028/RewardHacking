@@ -17,6 +17,10 @@ probe fingerprint or the previous evaluation policy; if it changed, the request 
 Every transition is a ``change_request.*`` governance event, so it lands in the audit chain (P5 session hook).
 Naming is deliberately "change request", not approval or review (AGENTS.md 2.3 Approval != Review): a change request
 never dispatches a run, publishes to Kafka or touches token leases (import-linter contract in ``pyproject.toml``).
+
+v1.6.6 D12 / D13: ``api_key.issue_platform`` always needs the second person (``ALWAYS_DUAL_CONTROL``) and is the first
+``atomic`` action: the key, its event and ``executed`` are one transaction, so an ``approved`` request without its key
+was interrupted. ``expire_stale()`` closes such a request after ``INTERRUPTED_AFTER``.
 """
 
 from __future__ import annotations
@@ -24,21 +28,50 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
-from dataclasses import dataclass
+import traceback
+from contextlib import suppress
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
-from sqlalchemy import select, text, update
+from sqlalchemy import or_, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.digests import iso_utc, sha256_hex
-from app.models.access import ChangeRequest
+from app.models.access import ChangeRequest, DashboardUser
+from app.models.tenant import Tenant, TenantApiKey
 from app.observability.metrics import CHANGE_REQUESTS_TOTAL
 from app.services.access.permissions import has_permission
 from app.services.access.principal import Principal
 from app.services.access.sessions import reauth_is_fresh
 from app.services.access.users import SYSTEM_TENANT
+from app.services.api_key_admin import (
+    KIND_DASHBOARD,
+    ApiKeyActor,
+    ApiKeyAdminError,
+    PreparedKey,
+    issue_api_key,
+    issuer_key_id,
+    issuer_of,
+    lock_issuer,
+)
+from app.services.api_key_provenance import (
+    CREATOR_KEY,
+    ISSUER_AUTH_DISABLED,
+    ISSUER_DASHBOARD_PREFIX,
+    ISSUER_ENV,
+    creators_for_keys,
+)
+from app.services.auth import (
+    ApiKeyExpiryError,
+    generate_api_key,
+    hash_api_key,
+    is_key_valid,
+    is_platform_role,
+    resolve_api_key_expiry,
+)
 from app.services.governance_audit import add_governance_event
 
 logger = logging.getLogger(__name__)
@@ -48,7 +81,17 @@ LEGAL_HOLD_RELEASE = "legal_hold.release"
 JUDGE_ACTIVATE = "judge.activate"
 POLICY_PROTECTED_PATHS = "evaluation_policy.protected_paths"
 VERIFICATION_SUITE_PUBLISH = "verification_suite.publish"  # v1.6.2 D22: a new answer sheet changes the grading standard
-ACTIONS: tuple[str, ...] = (RETENTION_APPLY, LEGAL_HOLD_RELEASE, JUDGE_ACTIVATE, POLICY_PROTECTED_PATHS, VERIFICATION_SUITE_PUBLISH)
+API_KEY_ISSUE_PLATFORM = "api_key.issue_platform"  # v1.6.6 D12: a key that acts on every tenant
+ACTIONS: tuple[str, ...] = (
+    RETENTION_APPLY,
+    LEGAL_HOLD_RELEASE,
+    JUDGE_ACTIVATE,
+    POLICY_PROTECTED_PATHS,
+    VERIFICATION_SUITE_PUBLISH,
+    API_KEY_ISSUE_PLATFORM,
+)
+# v1.6.6 D12 (Q1): these need a second person whatever DUAL_CONTROL_ACTIONS says.
+ALWAYS_DUAL_CONTROL = frozenset({API_KEY_ISSUE_PLATFORM})
 
 # D40: the approver must hold the action's own Dashboard permission (tenant_admin can therefore only decide
 # evaluation-policy requests, feature six).
@@ -58,6 +101,7 @@ ACTION_PERMISSIONS: dict[str, str] = {
     JUDGE_ACTIVATE: "judge.profile.write",
     POLICY_PROTECTED_PATHS: "evaluation_policy.relax",
     VERIFICATION_SUITE_PUBLISH: "verification_suites.manage",
+    API_KEY_ISSUE_PLATFORM: "api_keys.issue_platform",
 }
 ACTION_LABELS: dict[str, str] = {
     RETENTION_APPLY: "Apply retention purge plan",
@@ -65,6 +109,7 @@ ACTION_LABELS: dict[str, str] = {
     JUDGE_ACTIVATE: "Activate judge profile",
     POLICY_PROTECTED_PATHS: "Remove protected paths",
     VERIFICATION_SUITE_PUBLISH: "Publish verification suite",
+    API_KEY_ISSUE_PLATFORM: "Issue platform API key",
 }
 
 PENDING = "pending"
@@ -78,6 +123,13 @@ STATUSES: tuple[str, ...] = (PENDING, APPROVED, REJECTED, EXECUTED, FAILED, EXPI
 
 PENDING_SECOND_APPROVAL = "pending_second_approval"
 EXECUTION_ERROR = "change_request_execution_error"
+EXECUTION_ERROR_MESSAGE = "The action failed with an unexpected error; see the server log."
+STALE = "change_request_stale"
+INTERRUPTED = "change_request_interrupted"
+OUTCOME_UNKNOWN = "change_request_outcome_unknown"
+INTERRUPTED_AFTER = timedelta(minutes=10)
+MAX_PENDING_KEY_REQUESTS = 5  # per requester
+SWEEPER = "system:change_requests"
 
 
 class ChangeRequestError(Exception):
@@ -128,6 +180,7 @@ class Outcome:
     result: Any = None
     change_request: ChangeRequest | None = None
     created: bool = False
+    one_time_secret: str = field(default="", repr=False)  # v1.6.6 D13: a new platform key, for this answer only
 
     @property
     def pending(self) -> bool:
@@ -139,7 +192,8 @@ class Prepared:
     target_ref: str
     tenant_id: str | None
     payload: dict[str, Any]
-    expires_cap: datetime | None = None  # retention.apply: the plan's own expires_at
+    expires_cap: datetime | None = None  # the request never outlives this (a purge plan, a requested key)
+    one_time_secret: str = field(default="", repr=False)  # goes to ``Outcome``, never into the payload
 
 
 @dataclass(frozen=True)
@@ -148,6 +202,7 @@ class ExecContext:
     role: str
     state_store: Any = None
     change_id: str = ""  # set when a change request is executed after approval
+    requested_by: str = ""  # with change_id: the requester's audit string
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +219,7 @@ def configured_actions(settings: Settings) -> tuple[frozenset[str], list[str]]:
 
 
 def is_enabled(settings: Settings, action: str) -> bool:
-    return action in configured_actions(settings)[0]
+    return action in ALWAYS_DUAL_CONTROL or action in configured_actions(settings)[0]
 
 
 def _ttl(settings: Settings) -> timedelta:
@@ -241,7 +296,7 @@ async def _prepare_hold_release(session: AsyncSession, settings: Settings, param
     from app.models.retention import LegalHold
     from app.services import retention
 
-    if requester.role != "admin":
+    if not is_platform_role(requester.role):
         raise retention.RetentionError("legal_hold_forbidden", "Only admin can release legal holds.", 403)
     reason = str(params.get("release_reason") or "").strip()
     if not reason:
@@ -403,6 +458,143 @@ def _summary_suite_publish(result: Any) -> dict[str, Any]:
     return {"suite_id": result.suite_id, "name": result.name, "version": result.version, "artifact_digest": result.artifact_digest}
 
 
+def _stale(message: str) -> ChangeRequestError:
+    return ChangeRequestError(STALE, message, 409)
+
+
+def _is_storable(value: str, max_length: int) -> bool:
+    """Whether a text column takes the value: not blank, not too long, no NUL and no lone surrogate."""
+    surrogate = any("\ud800" <= character <= "\udfff" for character in value)
+    return bool(value.strip()) and len(value) <= max_length and "\x00" not in value and not surrogate
+
+
+async def _tenant_is_active(session: AsyncSession, tenant_id: str) -> bool:
+    return await session.scalar(select(Tenant.status).where(Tenant.tenant_id == tenant_id)) == "active"
+
+
+async def _prepare_platform_key(session: AsyncSession, settings: Settings, params: dict[str, Any], requester: Requester) -> Prepared:
+    """D13: check the request and create the key's values; only the hash is stored, the key itself goes to the requester.
+
+    ``params``: ``actor`` (the ``ApiKeyActor`` who asks), ``tenant_id``, ``name``, ``role``, ``expires_in_days``."""
+    actor: ApiKeyActor = params["actor"]
+    tenant_id, role, name = str(params["tenant_id"]), str(params["role"]), str(params["name"])
+    if not (actor.is_platform and is_platform_role(actor.role)):
+        raise ApiKeyAdminError(
+            "platform_role_requires_platform_key", 403, "Only a platform administrator may request a platform role."
+        )
+    if not is_platform_role(role):
+        raise ApiKeyAdminError("invalid_role", 422, "Only a platform role is issued through a change request.")
+    if not _is_storable(name, TenantApiKey.name.type.length):  # else it would fail only after the approval
+        raise ApiKeyAdminError("invalid_name", 422, f"The key name must be 1-{TenantApiKey.name.type.length} characters of text.")
+    tenant_status = await session.scalar(select(Tenant.status).where(Tenant.tenant_id == tenant_id))
+    if tenant_status is None:
+        raise ApiKeyAdminError("tenant_not_found", 404, "Tenant not found.")
+    if tenant_status != "active":
+        raise ApiKeyAdminError("tenant_inactive", 409, "The tenant is not active.")
+    issued_by = issuer_of(actor)
+    issuer_expires_at = None
+    if key_id := issuer_key_id(issued_by):
+        issuer_expires_at = await session.scalar(select(TenantApiKey.expires_at).where(TenantApiKey.key_id == key_id))
+    try:
+        expires_at = resolve_api_key_expiry(
+            role, params.get("expires_in_days"), settings=settings, issuer_expires_at=issuer_expires_at
+        )
+    except ApiKeyExpiryError as exc:
+        raise ApiKeyAdminError(exc.code, exc.status, exc.message) from exc
+    plaintext = generate_api_key()
+    key_id = f"key_{secrets.token_hex(6)}"
+    payload = {
+        "key_id": key_id,
+        "key_prefix": plaintext[:8],
+        "key_hash": hash_api_key(plaintext),
+        "name": name,
+        "role": role,
+        "tenant_id": tenant_id,
+        "expires_at": iso_utc(expires_at),
+        "issued_by": issued_by,
+    }
+    # No tenant: a platform request, so tenant-bound keys and accounts neither see nor decide it (D12).
+    return Prepared(
+        target_ref=f"api_key:{key_id}", tenant_id=None, payload=payload, expires_cap=expires_at, one_time_secret=plaintext
+    )
+
+
+async def _check_platform_key(session: AsyncSession, settings: Settings, payload: dict[str, Any]) -> None:
+    """D13: everything the request relied on must still hold. Reads fresh rows, inside the issuer's lock."""
+    issued_by = str(payload["issued_by"])
+    await lock_issuer(session, issued_by)
+    if datetime.fromisoformat(str(payload["expires_at"])) <= _now():
+        raise _stale("The requested key has already expired.")
+    if not await _tenant_is_active(session, str(payload["tenant_id"])):
+        raise _stale("The tenant of the requested key is no longer active.")
+    if issued_by == ISSUER_ENV:
+        allowed = settings.env_api_keys_allowed
+    elif issued_by == ISSUER_AUTH_DISABLED:
+        allowed = not settings.auth_enabled and not settings.is_production_like
+    elif issued_by.startswith(ISSUER_DASHBOARD_PREFIX):
+        user_id = issued_by[len(ISSUER_DASHBOARD_PREFIX):]
+        user = await session.scalar(
+            select(DashboardUser).where(DashboardUser.user_id == user_id).execution_options(populate_existing=True)
+        )
+        allowed = user is not None and user.status == "active" and is_platform_role(user.role)
+    else:
+        key = await session.scalar(
+            select(TenantApiKey).where(TenantApiKey.key_id == issued_by).execution_options(populate_existing=True)
+        )
+        allowed = (
+            key is not None
+            and is_key_valid(key)
+            and is_platform_role(key.role)
+            and await _tenant_is_active(session, key.tenant_id)
+        )
+    if not allowed:
+        raise _stale("The requester may no longer issue platform keys.")
+
+
+async def _execute_platform_key(session: AsyncSession, settings: Settings, payload: dict[str, Any], ctx: ExecContext) -> Any:
+    """Write the key and its event without committing. The actor is the approver, the issuer is the requester."""
+    conflict = ApiKeyAdminError("api_key_conflict", 409, "A key with the same identity already exists.")
+    same_key = or_(TenantApiKey.key_id == payload["key_id"], TenantApiKey.key_hash == payload["key_hash"])
+    if await session.scalar(select(TenantApiKey.id).where(same_key).limit(1)) is not None:
+        raise conflict
+    prepared = PreparedKey(
+        key_id=payload["key_id"],
+        key_prefix=payload["key_prefix"],
+        key_hash=payload["key_hash"],
+        expires_at=datetime.fromisoformat(payload["expires_at"]),
+        issued_by=payload["issued_by"],
+        requested_by=ctx.requested_by,
+    )
+    approver = ApiKeyActor(kind=KIND_DASHBOARD, role=ctx.role, tenant_id=None, label=ctx.actor, is_platform=True)
+    try:
+        await issue_api_key(
+            session, actor=approver, tenant_id=payload["tenant_id"], name=payload["name"], role=payload["role"],
+            prepared=prepared, commit=False,
+        )
+    except IntegrityError as exc:
+        if TenantApiKey.__tablename__ in (exc.statement or ""):
+            raise conflict from None
+        raise  # another row of the transaction, such as the event
+    return payload
+
+
+async def _platform_key_exists(session: AsyncSession, payload: dict[str, Any]) -> bool:
+    stmt = select(TenantApiKey.id).where(
+        TenantApiKey.key_id == payload["key_id"], TenantApiKey.key_hash == payload["key_hash"]
+    )
+    return await session.scalar(stmt) is not None
+
+
+# What leaves this service of a platform key request; the hash never does (D13).
+PLATFORM_KEY_PUBLIC_FIELDS = ("key_id", "key_prefix", "name", "role", "tenant_id", "expires_at", "issued_by")
+
+
+def _summary_platform_key(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):  # a damaged row must not take the list down with it
+        return {}
+    return {name: payload.get(name) for name in PLATFORM_KEY_PUBLIC_FIELDS}
+
+
 async def _no_check(session: AsyncSession, settings: Settings, payload: dict[str, Any]) -> None:
     """Retention apply and hold release re-check inside the service itself (digest, TTL, mode, hold status)."""
     return None
@@ -419,6 +611,11 @@ class _Spec:
     execute: Callable[[AsyncSession, Settings, dict[str, Any], ExecContext], Awaitable[Any]]
     summary: Callable[[Any], dict[str, Any]]
     needs_dual_control: Callable[[AsyncSession, dict[str, Any]], Awaitable[bool]] = _always
+    # v1.6.6 D13. ``atomic``: ``execute`` does not commit and returns its payload, so everything the action writes and
+    # ``executed`` are one transaction; ``applied`` then tells from the database whether that transaction took effect.
+    atomic: bool = False
+    applied: Callable[[AsyncSession, dict[str, Any]], Awaitable[bool]] | None = None
+    public_payload: Callable[[Any], dict[str, Any]] = dict  # the payload as ``to_dict`` shows it
 
 
 SPECS: dict[str, _Spec] = {
@@ -427,6 +624,15 @@ SPECS: dict[str, _Spec] = {
     JUDGE_ACTIVATE: _Spec(_prepare_judge_activate, _check_judge_activate, _execute_judge_activate, _summary_judge_activate),
     POLICY_PROTECTED_PATHS: _Spec(_prepare_policy, _check_policy, _execute_policy, _summary_policy, _policy_needs_dual_control),
     VERIFICATION_SUITE_PUBLISH: _Spec(_prepare_suite_publish, _no_check, _execute_suite_publish, _summary_suite_publish),
+    API_KEY_ISSUE_PLATFORM: _Spec(
+        _prepare_platform_key,
+        _check_platform_key,
+        _execute_platform_key,
+        _summary_platform_key,
+        atomic=True,
+        applied=_platform_key_exists,
+        public_payload=_summary_platform_key,
+    ),
 }
 
 # Errors that end a change request as ``failed`` with the service's own code (never retried, D40).
@@ -435,7 +641,7 @@ def _domain_error_code(exc: Exception) -> str | None:
     from app.services.retention import RetentionError
     from app.services.verification.errors import VerificationError
 
-    if isinstance(exc, (ChangeRequestError, RetentionError, JudgeProfileAdminError, VerificationError)):
+    if isinstance(exc, (ChangeRequestError, RetentionError, JudgeProfileAdminError, VerificationError, ApiKeyAdminError)):
         return str(exc.code)
     return None
 
@@ -486,6 +692,38 @@ async def _lock_target(session: AsyncSession, action: str, target_ref: str) -> N
     await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
 
 
+def _identity(requester: dict[str, Any]) -> str:
+    """Whose requests count together (D13): the Dashboard account, or the audit string of a key or of nobody."""
+    return str(requester.get("user_id") or requester.get("actor") or "")
+
+
+def _object(value: Any) -> dict[str, Any]:
+    """A stored JSON value read as an object; one damaged row must not break the pages and requests of everyone."""
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _requester_of(result: Any) -> dict[str, Any]:
+    return _object(_object(result).get("requester"))
+
+
+async def _lock_requester(session: AsyncSession, action: str, requester: dict[str, Any]) -> None:
+    """D14: the first lock of a transaction that needs one, before ``lock_issuer`` and before any row is written."""
+    await _lock_target(session, action, f"requester:{_identity(requester)}")
+
+
+async def _check_pending_key_requests(session: AsyncSession, requester: dict[str, Any]) -> None:
+    """D13: one requester has a limited number of open key requests. Counted inside the requester's lock."""
+    await _lock_requester(session, API_KEY_ISSUE_PLATFORM, requester)
+    stmt = select(ChangeRequest.result).where(ChangeRequest.action == API_KEY_ISSUE_PLATFORM, ChangeRequest.status == PENDING)
+    pending = [_requester_of(result) for result in (await session.scalars(stmt)).all()]
+    if sum(_identity(other) == _identity(requester) for other in pending) >= MAX_PENDING_KEY_REQUESTS:
+        raise ChangeRequestError(
+            "too_many_pending_key_requests",
+            f"You already have {MAX_PENDING_KEY_REQUESTS} pending platform key requests; cancel one or wait for a decision.",
+            409,
+        )
+
+
 async def pending_for(session: AsyncSession, action: str, target_ref: str) -> ChangeRequest | None:
     return await session.scalar(
         select(ChangeRequest)
@@ -521,6 +759,8 @@ async def execute_or_request(
     digest = sha256_hex(prepared.payload)
     # expire_stale() commits, and a commit releases the transaction-scoped advisory lock: sweep before taking it.
     await expire_stale(session, settings)
+    if action == API_KEY_ISSUE_PLATFORM:
+        await _check_pending_key_requests(session, requester.as_dict())
     await _lock_target(session, action, prepared.target_ref)
     existing = await pending_for(session, action, prepared.target_ref)
     if existing is not None and _aware(existing.expires_at) <= _now():
@@ -559,7 +799,9 @@ async def execute_or_request(
     session.add(cr)
     _event(session, cr, "created", actor=requester.actor, reason=f"{ACTION_LABELS[action]} requested; a second person must approve it.")
     await session.commit()
-    return Outcome(status=PENDING_SECOND_APPROVAL, change_request=cr, created=True)
+    return Outcome(
+        status=PENDING_SECOND_APPROVAL, change_request=cr, created=True, one_time_secret=prepared.one_time_secret
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -588,7 +830,7 @@ async def _load_pending(session: AsyncSession, settings: Settings, change_id: st
 
 
 def requester_user_id(cr: ChangeRequest) -> str:
-    return str(((cr.result or {}).get("requester") or {}).get("user_id") or "")
+    return str(_requester_of(cr.result).get("user_id") or "")
 
 
 def _check_decider(cr: ChangeRequest, approver: Principal | None, settings: Settings) -> Principal:
@@ -615,6 +857,39 @@ def _check_decider(cr: ChangeRequest, approver: Principal | None, settings: Sett
     return approver
 
 
+async def made_with_own_key(session: AsyncSession, cr: ChangeRequest, account: Principal) -> bool:
+    """v1.6.6 D12: ``account`` issued the key that made this request, directly or through other keys.
+
+    Only for actions that always need a second person: such a key would otherwise let one account take both steps. A key
+    from before v1.6.6 has no recorded issuer; its creation event names the creator."""
+    if cr.action not in ALWAYS_DUAL_CONTROL or not isinstance(cr.payload, dict):
+        return False
+    visited: set[str] = set()
+    issued_by = str(cr.payload.get("issued_by") or "")
+    while (key_id := issuer_key_id(issued_by)) and key_id not in visited:
+        visited.add(key_id)
+        columns = select(TenantApiKey.key_id, TenantApiKey.tenant_id, TenantApiKey.issued_by_key_id)  # loads no object
+        key = (await session.execute(columns.where(TenantApiKey.key_id == key_id))).one_or_none()
+        if key is None:
+            return False
+        issued_by = key.issued_by_key_id or ""
+        if not issued_by:
+            creator = (await creators_for_keys(session, [key]))[key_id]
+            if creator.actor == account.actor:
+                return True
+            issued_by = creator.actor.removeprefix("key:") if creator.kind == CREATOR_KEY else ""
+    return issued_by == f"{ISSUER_DASHBOARD_PREFIX}{account.user_id}"
+
+
+async def _check_not_own_key(session: AsyncSession, cr: ChangeRequest, approver: Principal) -> None:
+    if await made_with_own_key(session, cr, approver):
+        raise ChangeRequestError(
+            "change_request_self_approval_forbidden",
+            "This request was made with an API key that you issued; another administrator has to decide it.",
+            403,
+        )
+
+
 async def _claim(session: AsyncSession, cr: ChangeRequest, status: str, *, actor: str, reason: str, now: datetime) -> None:
     claimed = await session.execute(
         update(ChangeRequest)
@@ -631,6 +906,120 @@ async def _claim(session: AsyncSession, cr: ChangeRequest, status: str, *, actor
     cr.decided_at = now
 
 
+async def _finish(
+    session: AsyncSession, cr: ChangeRequest, status: str, *, actor: str, reason: str, outcome: dict[str, Any], error_code: str = ""
+) -> bool:
+    """Move an ``approved`` request to its last status with its event; ``False`` when another session closed it first.
+
+    Does not commit. The conditional UPDATE also waits for a transaction that is still closing the same request."""
+    requester = _requester_of(cr.result)
+    closed = await session.execute(
+        update(ChangeRequest)
+        .where(ChangeRequest.change_id == cr.change_id, ChangeRequest.status == APPROVED)
+        .values(
+            status=status,
+            error_code=error_code[:64],
+            executed_at=_now() if status == EXECUTED else None,
+            result={"requester": requester, **outcome},
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await session.refresh(cr)
+    if closed.rowcount != 1:
+        return False
+    _event(session, cr, status, actor=actor, reason=reason, extra={"execution": outcome["execution"]} if status == EXECUTED else None)
+    return True
+
+
+async def _close_approved(
+    session: AsyncSession, change_id: str, *, actor: str, code: str, message: str, look_first: bool, skip_locked: bool = False
+) -> bool:
+    """Close an ``approved`` request of an atomic action whose execution did not report back, and commit.
+
+    Holding the request's row, so the interrupted transaction can no longer take effect, ``look_first`` asks the
+    database: what the action writes is there -> ``executed``, otherwise ``failed`` with ``code``. ``False`` when the
+    request is not ``approved`` any more (or, with ``skip_locked``, when it is being closed right now)."""
+    cr = await session.scalar(
+        select(ChangeRequest)
+        .where(ChangeRequest.change_id == change_id, ChangeRequest.status == APPROVED)
+        .with_for_update(skip_locked=skip_locked)
+        .execution_options(populate_existing=True)
+    )
+    if cr is None:
+        return False
+    spec, payload = SPECS[cr.action], _object(cr.payload)
+    if look_first and await spec.applied(session, payload):
+        reason = f"{ACTION_LABELS[cr.action]} had been executed; the request was still open."
+        closed = await _finish(session, cr, EXECUTED, actor=actor, reason=reason, outcome={"execution": spec.summary(payload)})
+    else:
+        error = {"error": {"code": code, "message": message[:500]}}
+        closed = await _finish(session, cr, FAILED, actor=actor, reason=f"Execution failed: {code}.", outcome=error, error_code=code)
+    await session.commit()
+    return closed
+
+
+def _log_unexpected(change_id: str, exc: Exception) -> None:
+    """Type, SQLSTATE and frames, never the text: a database message can quote the values of a row."""
+    logger.error(
+        "change request %s failed with an unexpected error: %s (sqlstate %s)\n%s",
+        change_id, type(exc).__name__, getattr(getattr(exc, "orig", None), "sqlstate", None) or "-",
+        "".join(traceback.format_tb(exc.__traceback__)),
+    )
+
+
+async def _execute_atomic(
+    session: AsyncSession, settings: Settings, cr: ChangeRequest, approver: Principal, state_store: Any
+) -> ChangeRequest:
+    """D13: run an approved atomic action. The action's rows, their events and ``executed`` commit together.
+
+    Locks: requester, then issuer (in ``check``), then the rows. A failure is recorded in a new session. When the last
+    commit fails, its result is unknown (it may have arrived), so the database is asked before anything is recorded.
+    When not even that works, nothing is concluded: the request stays ``approved`` for ``expire_stale()``."""
+    spec, change_id, payload = SPECS[cr.action], cr.change_id, _object(cr.payload)
+    ctx = ExecContext(
+        actor=approver.actor, role=approver.role, state_store=state_store, change_id=change_id, requested_by=cr.requested_by
+    )
+    committing = False
+    try:
+        await _lock_requester(session, cr.action, _requester_of(cr.result))
+        await spec.check(session, settings, payload)
+        execution = spec.summary(await spec.execute(session, settings, payload, ctx))
+        reason = f"{ACTION_LABELS[cr.action]} executed."
+        if not await _finish(session, cr, EXECUTED, actor=approver.actor, reason=reason, outcome={"execution": execution}):
+            raise ChangeRequestError(INTERRUPTED, "The change request was closed while it was being executed.", 409)
+        committing = True
+        await session.commit()
+        return cr
+    except Exception as exc:  # noqa: BLE001 - every failure is recorded (unexpected ones are also logged)
+        code = _domain_error_code(exc)
+        message = str(getattr(exc, "message", "")) if code else EXECUTION_ERROR_MESSAGE
+        if code is None:
+            _log_unexpected(change_id, exc)
+    try:
+        await session.rollback()
+    except Exception:  # noqa: BLE001 - the connection is gone; the server ends the transaction
+        with suppress(Exception):
+            await session.invalidate()
+    try:
+        async with AsyncSession(session.bind, expire_on_commit=False) as fresh:
+            if fresh.get_bind().dialect.name == "postgresql":  # the lost transaction may still hold the row for a while
+                await fresh.execute(text("SET LOCAL lock_timeout = '5s'"))
+            await _close_approved(
+                fresh, change_id, actor=approver.actor, code=code or EXECUTION_ERROR, message=message, look_first=committing
+            )
+            closed = await get_change_request(fresh, change_id)
+            if closed.status == EXECUTED and not await spec.applied(fresh, payload):
+                raise RuntimeError("an executed change request has no effect in the database")
+            return closed
+    except Exception as exc:  # noqa: BLE001 - no conclusion without the database
+        _log_unexpected(change_id, exc)
+        raise ChangeRequestError(
+            OUTCOME_UNKNOWN,
+            "The result of this change request could not be recorded. It is checked again after 10 minutes; reload the list then.",
+            503,
+        ) from None
+
+
 async def approve(
     session: AsyncSession,
     settings: Settings,
@@ -643,14 +1032,17 @@ async def approve(
     """D40: re-check, mark ``approved`` and run the stored action now; ends ``executed`` or ``failed``."""
     cr = await _load_pending(session, settings, change_id)
     approver = _check_decider(cr, approver, settings)
+    await _check_not_own_key(session, cr, approver)
     now = _now()
     await _claim(session, cr, APPROVED, actor=approver.actor, reason=reason, now=now)
     _event(session, cr, "approved", actor=approver.actor, reason=f"Approved by {approver.actor}; executing now.")
     await session.commit()
 
     spec = SPECS[cr.action]
-    payload = dict(cr.payload or {})
-    requester = dict((cr.result or {}).get("requester") or {})
+    if spec.atomic:
+        return await _execute_atomic(session, settings, cr, approver, state_store)
+    payload = _object(cr.payload)
+    requester = _requester_of(cr.result)
     try:
         await spec.check(session, settings, payload)
         result = await spec.execute(session, settings, payload, ExecContext(actor=approver.actor, role=approver.role, state_store=state_store, change_id=cr.change_id))
@@ -661,7 +1053,9 @@ async def approve(
         cr.status = FAILED
         cr.error_code = (code or EXECUTION_ERROR)[:64]
         cr.executed_at = None
-        cr.result = {"requester": requester, "error": {"code": cr.error_code, "message": str(getattr(exc, "message", "") or exc)[:500]}}
+        # v1.6.6 D13: only a domain error has a text written for readers; anything else may quote stored values.
+        message = str(getattr(exc, "message", "") or exc)[:500] if code else EXECUTION_ERROR_MESSAGE
+        cr.result = {"requester": requester, "error": {"code": cr.error_code, "message": message}}
         _event(session, cr, "failed", actor=approver.actor, reason=f"Execution failed: {cr.error_code}.")
         await session.commit()
         if code is None:
@@ -681,6 +1075,7 @@ async def approve(
 async def reject(session: AsyncSession, settings: Settings, change_id: str, approver: Principal | None, *, reason: str = "") -> ChangeRequest:
     cr = await _load_pending(session, settings, change_id)
     approver = _check_decider(cr, approver, settings)
+    await _check_not_own_key(session, cr, approver)
     await _claim(session, cr, REJECTED, actor=approver.actor, reason=reason, now=_now())
     _event(session, cr, "rejected", actor=approver.actor, reason=f"Rejected by {approver.actor}; nothing was executed.")
     await session.commit()
@@ -720,16 +1115,42 @@ async def _expire(session: AsyncSession, cr: ChangeRequest) -> bool:
     cr.status = EXPIRED
     cr.decided_at = now
     cr.decided_by = ""
-    _event(session, cr, "expired", actor="system:change_requests", reason="Expired without a second approval; nothing was executed.")
+    _event(session, cr, "expired", actor=SWEEPER, reason="Expired without a second approval; nothing was executed.")
     return True
+
+
+async def _close_interrupted(session: AsyncSession, now: datetime) -> None:
+    """D13: end the atomic requests that were approved but never finished (the process stopped, or the database did).
+
+    A request that is being closed right now is locked and skipped. Each one has a session of its own: a row that cannot
+    be concluded (damaged payload, failing lookup) stays ``approved``, is logged and does not keep the others open. The
+    caller's connection goes back to the pool first: waiting for a second one while holding it could block everybody."""
+    atomic = [action for action, spec in SPECS.items() if spec.atomic]
+    stmt = select(ChangeRequest.change_id).where(
+        ChangeRequest.action.in_(atomic), ChangeRequest.status == APPROVED, ChangeRequest.decided_at < now - INTERRUPTED_AFTER
+    )
+    change_ids = list((await session.scalars(stmt)).all())
+    if change_ids:
+        await session.commit()
+    for change_id in change_ids:
+        message = "The execution was interrupted and nothing was changed; submit a new request."
+        try:
+            async with AsyncSession(session.bind, expire_on_commit=False) as fresh:
+                await _close_approved(
+                    fresh, change_id, actor=SWEEPER, code=INTERRUPTED, message=message, look_first=True, skip_locked=True
+                )
+        except Exception as exc:  # noqa: BLE001 - nothing is concluded; the next sweep looks again
+            _log_unexpected(change_id, exc)
 
 
 async def expire_stale(session: AsyncSession, settings: Settings, *, now: datetime | None = None) -> int:
     """Mark pending requests past ``expires_at`` as ``expired`` (one event each) and return how many this call expired.
 
     Each expiry commits on its own, so a sweeper never holds one row lock while waiting for another. Never call this
-    while holding ``_lock_target()``: the commit would release the lock."""
+    while holding ``_lock_target()``: the commit would release the lock. Also closes interrupted atomic requests (not
+    counted in the return value)."""
     now = _aware(now) or _now()
+    await _close_interrupted(session, now)
     rows = list((await session.scalars(select(ChangeRequest).where(ChangeRequest.status == PENDING))).all())
     expired = 0
     for row in [row for row in rows if _aware(row.expires_at) <= now]:
@@ -753,7 +1174,8 @@ async def list_change_requests(
 
 
 def to_dict(cr: ChangeRequest) -> dict[str, Any]:
-    result = dict(cr.result or {})
+    result = _object(cr.result)
+    spec = SPECS.get(cr.action)
     return {
         "change_id": cr.change_id,
         "action": cr.action,
@@ -761,7 +1183,7 @@ def to_dict(cr: ChangeRequest) -> dict[str, Any]:
         "required_permission": ACTION_PERMISSIONS.get(cr.action, ""),
         "target_ref": cr.target_ref,
         "tenant_id": cr.tenant_id,
-        "payload": dict(cr.payload or {}),
+        "payload": spec.public_payload(_object(cr.payload)) if spec is not None else {},
         "payload_digest": cr.payload_digest,
         "status": cr.status,
         "requested_by": cr.requested_by,
@@ -772,8 +1194,8 @@ def to_dict(cr: ChangeRequest) -> dict[str, Any]:
         "decided_at": iso_utc(cr.decided_at),
         "expires_at": iso_utc(cr.expires_at),
         "executed_at": iso_utc(cr.executed_at),
-        "execution": result.get("execution") or {},
-        "error": result.get("error") or {},
+        "execution": _object(result.get("execution")),
+        "error": _object(result.get("error")),
         "error_code": cr.error_code or "",
     }
 
@@ -788,6 +1210,8 @@ __all__ = [
     "ACTIONS",
     "ACTION_LABELS",
     "ACTION_PERMISSIONS",
+    "ALWAYS_DUAL_CONTROL",
+    "API_KEY_ISSUE_PLATFORM",
     "ChangeRequestError",
     "Outcome",
     "PENDING_SECOND_APPROVAL",
@@ -800,6 +1224,7 @@ __all__ = [
     "expire_stale",
     "get_change_request",
     "is_enabled",
+    "made_with_own_key",
     "is_requester",
     "list_change_requests",
     "pending_response",

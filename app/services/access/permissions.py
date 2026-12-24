@@ -42,7 +42,7 @@ PERMISSIONS: dict[str, frozenset[str]] = {
     "judge.view": frozenset({ADMIN, TENANT_ADMIN, REVIEWER, AUDITOR}),  # API: reviewer view; platform page (D22)
     "retention.view": frozenset({ADMIN, OPERATOR, AUDITOR}),  # API: purges are operator / admin
     "finops.export": frozenset({ADMIN, TENANT_ADMIN, AUDITOR}),  # API export: admin, finops_admin, tenant_admin
-    "api_keys.view": frozenset({ADMIN, AUDITOR}),  # API: listing keys is admin only
+    "api_keys.view": frozenset({ADMIN, TENANT_ADMIN, AUDITOR}),  # API: tenant_admin, admin (v1.6.6 D7)
     # runs and pre-execution approvals (API: operator, admin)
     "runs.submit": _ADMIN_OPERATOR,  # Playground
     "approvals.decide": _ADMIN_OPERATOR,
@@ -61,7 +61,8 @@ PERMISSIONS: dict[str, frozenset[str]] = {
     "control_plane.manage": _ADMIN,  # workflows, tools, MCP servers
     "tenants.manage": _ADMIN,
     "tenants.disable": _ADMIN,
-    "api_keys.manage": _ADMIN,
+    "api_keys.manage": _ADMIN_TENANT_ADMIN,  # v1.6.6 D7: own tenant, delegable roles only (api_key_admin decides)
+    "api_keys.issue_platform": _ADMIN,  # v1.6.6 D12: approve a requested platform key; never open to a tenant role
     # evaluation policy and judges
     "evaluation_policy.write": _ADMIN_TENANT_ADMIN,  # add protected paths
     "evaluation_policy.relax": _ADMIN_TENANT_ADMIN,  # remove protected paths (step-up; dual control from P6)
@@ -111,6 +112,7 @@ STEP_UP_PERMISSIONS = frozenset(
         "evaluation_policy.relax",
         "users.manage",
         "api_keys.manage",
+        "api_keys.issue_platform",
         "tenants.disable",
         "pricing.import_apply",
         "change_requests.decide",

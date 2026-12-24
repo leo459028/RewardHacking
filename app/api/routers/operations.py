@@ -20,13 +20,15 @@ from app.schemas.audit import (
     ReleaseGateRecord,
 )
 from app.services.audit_log import observability_summary
-from app.services.auth import AuthContext, auth_error, get_auth_context, require_role
+from app.services.auth import AuthContext, auth_error, get_auth_context, is_platform, require_role
 from app.services.operations import (
+    OperationsCheck,
     compute_operations_readiness,
     get_release_gate,
     list_operations_evidence,
     list_release_gate_items,
     list_release_gates,
+    mask_checks_for,
     persist_operations_evidence,
     persist_release_gate,
 )
@@ -35,14 +37,19 @@ from app.services.run_state import RunStateStore
 router = APIRouter(prefix="/v1", tags=["operations"])
 
 
-def _evidence_record(evidence) -> OperationsEvidenceRecord:
+def _actor_for(auth_context: AuthContext, actor: str) -> str:
+    """v1.6.6 D15: a caller outside the platform reads ``platform`` instead of the key or account."""
+    return actor if is_platform(auth_context) or not actor else "platform"
+
+
+def _evidence_record(evidence, auth_context: AuthContext) -> OperationsEvidenceRecord:
     return OperationsEvidenceRecord(
         evidence_type=evidence.evidence_type,
         status=evidence.status,
         summary=evidence.summary,
         reference_url=evidence.reference_url,
-        metadata=evidence.metadata_payload,
-        created_by=evidence.created_by,
+        metadata=evidence.metadata_payload if is_platform(auth_context) else {},  # free-form (v1.6.6 D15)
+        created_by=_actor_for(auth_context, evidence.created_by),
         created_at=evidence.created_at,
     )
 
@@ -57,8 +64,8 @@ def _check_record(check) -> OperationsCheckRecord:
     )
 
 
-def _gate_item_record(item) -> ReleaseGateItemRecord:
-    return ReleaseGateItemRecord(
+def _stored_check(item) -> OperationsCheck:
+    return OperationsCheck(
         check_key=item.check_key,
         status=item.status,
         title=item.title,
@@ -67,17 +74,28 @@ def _gate_item_record(item) -> ReleaseGateItemRecord:
     )
 
 
-async def _gate_record(session: AsyncSession, gate) -> ReleaseGateRecord:
+def _gate_item_record(check: OperationsCheck) -> ReleaseGateItemRecord:
+    return ReleaseGateItemRecord(
+        check_key=check.check_key,
+        status=check.status,
+        title=check.title,
+        detail=check.detail,
+        metadata=check.metadata,
+    )
+
+
+async def _gate_record(session: AsyncSession, gate, auth_context: AuthContext) -> ReleaseGateRecord:
     items = await list_release_gate_items(session, gate.gate_id)
+    checks = mask_checks_for(is_platform(auth_context), [_stored_check(item) for item in items])
     return ReleaseGateRecord(
         gate_id=gate.gate_id,
         release_version=gate.release_version,
         status=gate.status,
         summary=gate.summary,
-        created_by=gate.created_by,
+        created_by=_actor_for(auth_context, gate.created_by),
         trace_id=gate.trace_id,
         created_at=gate.created_at,
-        items=[_gate_item_record(item) for item in items],
+        items=[_gate_item_record(check) for check in checks],
     )
 
 
@@ -92,7 +110,7 @@ async def get_operations_readiness(
     return OperationsReadinessResponse(
         status=readiness.status,
         summary=readiness.summary,
-        checks=[_check_record(check) for check in readiness.checks],
+        checks=[_check_record(check) for check in mask_checks_for(is_platform(auth_context), readiness.checks)],
     )
 
 
@@ -114,7 +132,7 @@ async def post_operations_evidence(
         metadata=payload.metadata,
         created_by=_actor(auth_context),
     )
-    return _evidence_record(evidence)
+    return _evidence_record(evidence, auth_context)
 
 
 @router.get("/operations/evidence", response_model=list[OperationsEvidenceRecord])
@@ -125,7 +143,7 @@ async def get_operations_evidence(
 ):
     require_role(auth_context, "viewer", "operator", "admin")
     evidence = await list_operations_evidence(session, evidence_type=evidence_type)
-    return [_evidence_record(item) for item in evidence]
+    return [_evidence_record(item, auth_context) for item in evidence]
 
 
 @router.post("/operations/release-gates", response_model=ReleaseGateRecord)
@@ -145,7 +163,7 @@ async def post_release_gate(
         trace_id=_trace_id(request),
         readiness=readiness,
     )
-    return await _gate_record(session, gate)
+    return await _gate_record(session, gate, auth_context)
 
 
 @router.get("/operations/release-gates", response_model=list[ReleaseGateRecord])
@@ -155,7 +173,7 @@ async def get_release_gates(
 ):
     require_role(auth_context, "viewer", "operator", "admin")
     gates = await list_release_gates(session)
-    return [await _gate_record(session, gate) for gate in gates]
+    return [await _gate_record(session, gate, auth_context) for gate in gates]
 
 
 @router.get("/operations/release-gates/{gate_id}", response_model=ReleaseGateRecord)
@@ -168,7 +186,7 @@ async def get_release_gate_by_id(
     gate = await get_release_gate(session, gate_id)
     if gate is None:
         raise HTTPException(status_code=404, detail="Release gate not found.")
-    return await _gate_record(session, gate)
+    return await _gate_record(session, gate, auth_context)
 
 
 @router.get("/observability/summary")

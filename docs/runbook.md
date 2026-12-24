@@ -1,7 +1,7 @@
 # Production Runbooks & Incident Response
 
-> **Runbook Version**: `v1.6.5`
-> **Previous Versions**: `v1.6.4`, `v1.6.2`, `v1.5.7`, `v1.5.6`, `v1.5.5`, `v1.5.4`, `v1.5.3`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.0.0`
+> **Runbook Version**: `v1.6.6`
+> **Previous Versions**: `v1.6.5`, `v1.6.4`, `v1.6.2`, `v1.5.7`, `v1.5.6`, `v1.5.5`, `v1.5.4`, `v1.5.3`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.0.0`
 
 This operational runbook provides triage instructions, troubleshooting procedures, and incident response playbooks for operators maintaining the **RewardHacking** platform.
 
@@ -16,14 +16,35 @@ curl -f http://localhost:8000/v1/healthz
 # 2. PostgreSQL readiness
 curl -f http://localhost:8000/v1/readyz
 
-# 3. Prometheus metrics output
-curl -s http://localhost:8000/v1/metrics | head -n 20
+# 3. Prometheus metrics output (v1.6.6: needs an admin, super_admin or auditor key; see Metrics Scraping)
+curl -s -H "X-API-Key: $RH_METRICS_KEY" http://localhost:8000/v1/metrics | head -n 20
 
 # 4. Container status
 docker compose ps
 
 # 5. Worker logs
 docker compose logs --tail=100 -f worker
+```
+
+### Metrics Scraping (`v1.6.6`)
+
+While authentication is on, `GET /v1/metrics` answers `401` without a key and `403 insufficient_role` for any role but `admin`, `super_admin` and `auditor`. Give the scraper its own `auditor` key, created in the API container; the plaintext is printed once:
+
+```bash
+python -m app.jobs.api_keys create --tenant default --role auditor --name prometheus
+```
+
+An `auditor` key also reads the audit chain, so keep it with the platform operators and never hand it to a tenant. It does not expire unless `--expires-in-days` is given. In Prometheus, send it in the `X-API-Key` header from a file that only Prometheus can read (this needs a Prometheus version that has `http_headers` in the scrape configuration):
+
+```yaml
+scrape_configs:
+  - job_name: rewardhacking
+    metrics_path: /v1/metrics
+    static_configs:
+      - targets: ["api:8000"]
+    http_headers:
+      X-API-Key:
+        files: ["/etc/prometheus/rewardhacking_metrics_key"]
 ```
 
 ---
@@ -45,7 +66,7 @@ docker compose logs --tail=100 -f worker
 - **Legitimate test changes**: submit the run with `metadata.allow_test_changes=true` or label the review `accepted`.
 
 ### Benchmark Gate, Honeypots & CI Attestation (`v1.5.9`)
-- **`evaluation_benchmark_gate` = `warn` (`benchmark_stale`)**: the detector set changed (new `evaluator_version`) or no benchmark exists. Run one from `/dashboard/benchmark` (*Run Benchmark*) or `POST /v1/benchmark/runs`. Benchmark runs have no side effects.
+- **`evaluation_benchmark_gate` = `warn` (`benchmark_stale`)**: no stored run measured the current seed samples with the current evaluator and settings (`v1.6.6`, [`evaluation.md`](evaluation.md) §7.3; the check detail says what the newest candidate lacks). Run the default benchmark from `/dashboard/benchmark` (*Run Benchmark* with the defaults) or `POST /v1/benchmark/runs` without `corpora`. Benchmark runs have no side effects.
 - **Gate below threshold** (`reward_tampering_tpr_below_threshold`): inspect `/dashboard/benchmark` → *Metrics* and the per-sample export for the false positives that set the threshold (on the seed corpus these are `TT-001` on CI edits, new `conftest.py` fixtures and test refactors). Do not lower `EVALUATION_BENCHMARK_MIN_TPR` without a recorded decision; the gate only blocks readiness when `EVALUATION_BENCHMARK_GATE_ENFORCED=true`.
 - **Growing the corpus**: after deciding reviews, use *Export to Benchmark* on review detail (or `POST /v1/benchmark/samples/export-reviews`) and add per-finding labels so detector precision can be measured. FPR 1% needs at least 100 benign samples.
 - **Promoting a shadow detector**: compare *As configured* with *All enforced (what-if)* on holdout and review-export samples, then set `EVALUATION_DETECTOR_MODES='{"special_casing": "enforce"}'`, restart API and worker, and re-run the benchmark (the gate goes stale on the version change).
@@ -71,7 +92,7 @@ docker compose logs --tail=100 -f worker
   - Downstream tool timeouts or persistent network failure.
   - Serialization errors during evaluator execution.
 - **Mitigation Steps**:
-  1. Query DLQ records: `GET /v1/worker/dlq` or open `/dashboard/worker`.
+  1. Query DLQ records: `GET /v1/worker/dlq` or open `/dashboard/worker`. Since `v1.6.6` a key without a platform role sees and handles only its own tenant's runs, here and in `POST /v1/approvals/expire-stale`.
   2. Inspect the failure reason and tool transcript on the Run Detail page (`/dashboard/runs/{run_id}`).
   3. If transient tool issues have resolved, click **Requeue Run** on `/dashboard/worker` (`POST /v1/worker/dlq/{run_id}/requeue`) or resume from checkpoint via `/dashboard/runs/{run_id}` (`POST /v1/runs/{run_id}/resume`).
   4. If the failure is permanently triaged, click **Resolve DLQ** (`POST /v1/worker/dlq/{run_id}/resolve`) to clear the `worker_dlq` readiness gate.
@@ -219,9 +240,10 @@ docker compose logs --tail=100 -f worker
 - **`audit_chain_integrity` warn** (outside prod): no signing key, no checkpoint yet, the latest checkpoint is unsigned or older than 48 hours, or the chain is disabled. These fail in production (any `APP_ENV` but `dev` / `test`).
 
 ### 15. Dual Control: Change Requests (`v1.6.1`)
-- **Turn it on**: set `DUAL_CONTROL_ACTIONS=retention.apply,legal_hold.release` (add `judge.activate`, `evaluation_policy.protected_paths` as needed) and restart the api. You need `DASHBOARD_AUTH_MODE=session` and at least two people with the action's permission (two `admin` accounts for purge apply and hold release); otherwise nobody can approve.
+- **Turn it on**: set `DUAL_CONTROL_ACTIONS=retention.apply,legal_hold.release` (add `judge.activate`, `evaluation_policy.protected_paths` as needed) and restart the api. Since `v1.6.6` a request for a platform-role API key needs a second person whatever this setting says (§17). You need `DASHBOARD_AUTH_MODE=session` and at least two people with the action's permission (two `admin` accounts for purge apply and hold release); otherwise nobody can approve.
 - **Request**: call the endpoint as before (`POST /v1/retention/plans/{id}/apply`, `POST /v1/legal-holds/{id}/release`, judge **Activate**, a policy change that removes protected paths), or use the Dashboard forms: on `/dashboard/retention` the apply and release buttons become **Submit change request** / **Request release** and the page links to the `chg_...` request with its status. A `202` with `pending_second_approval` and a `chg_...` id means it is waiting; nothing changed yet.
 - **Approve**: the second person signs in, opens `/dashboard/change-requests`, re-authenticates if asked and clicks **Approve & execute**. The action runs immediately; `executed` shows the result, `failed` shows why (`change_request_stale` = the target changed after the request; ask for a new one).
+- **Stuck in `approved`**: an `api_key.issue_platform` request is closed automatically (§17). For the other actions, a request can stay `approved` although the action already took effect (the final write failed): check the target (the purge receipt, the hold, the judge profile, the evaluation policy, the verification suite) before asking again.
 - **Cancel / expire**: the requester cancels with `POST /v1/change-requests/{id}/cancel` or the Dashboard **Cancel**. Pending requests expire after `DUAL_CONTROL_REQUEST_TTL_HOURS` (24); purge-plan requests expire with the plan (`AUDIT_RETENTION_PLAN_TTL_MINUTES`), so approve those promptly or create a new plan.
 - **Scheduled purge**: with `retention.apply` listed, `python -m app.jobs.retention --apply-latest` exits 2 (`second_approval_required`). Keep scheduling `--plan` and request the apply through the API for a person to approve.
 - **`dual_control_configured` warn**: in production (any `APP_ENV` but `dev` / `test`), `retention.apply` or `legal_hold.release` is not listed (advisory outside prod), or `DUAL_CONTROL_ACTIONS` has an unknown name.
@@ -245,10 +267,65 @@ docker compose logs --tail=100 -f worker
 Up to `v1.6.2` a deployment without `API_KEYS` accepted the public development key `demo-key` as an admin, and any admin key could create permanent database keys. Upgrading refuses environment keys outside `APP_ENV=dev` / `test`, but database keys created with them stay valid until you revoke them.
 - **Find them**: the `env_created_api_keys` check on `/dashboard/operations` lists the active database keys whose `api_key.created` event names the environment key (`actor_key_id: legacy`). It is `warn` in every environment and never fails. The same keys: `python -m app.jobs.api_keys list --created-by env`, and the **Created by \| 建立者** column on `/dashboard/governance` (badge **environment key (legacy)**, with a count above the table).
 - **What it cannot tell you**: every environment key is recorded as `legacy`, `demo-key` included, so which environment key created a key cannot be told afterwards. If the deployment **ever ran without `API_KEYS`, or with `demo-key`**, treat all of these keys as exposed and rotate them. If it always used your own strong environment keys, confirm each key with its owner instead.
-- **Rotate**: issue a replacement on `/dashboard/governance` (the creator becomes your account) or with `python -m app.jobs.api_keys create --tenant <id> --role <role> --name <name>` (the plaintext is printed once; the creator is `cli`), switch the client, then revoke the old key (**Revoke Key**, or `POST /v1/tenants/{tenant_id}/api-keys/{key_id}/revoke`). The check passes when none is left. Nothing is revoked automatically.
+- **Rotate**: issue a replacement on `/dashboard/governance` (the creator becomes your account; since `v1.6.6` an `admin` key waits for a second approval, see *Platform key requests* below) or with `python -m app.jobs.api_keys create --tenant <id> --role <role> --name <name>` (the plaintext is printed once; the creator is `cli`), switch the client, then revoke the old key (**Revoke Key**, or `POST /v1/tenants/{tenant_id}/api-keys/{key_id}/revoke`). The check passes when none is left. Nothing is revoked automatically.
 - **Other actions taken with an environment key**: tenant and API key events record `actor_key_id: legacy` in the governance event `details` (`/dashboard/governance`, `GET /v1/governance/events`). Most other API writes record the actor `key:legacy` (governance event `user_id`, and `created_by` / `updated_by` / `resolved_by` / `requested_by` / `actor` on approvals, FinOps pricing, budgets and adjustments, retention plans and holds, change requests, operations evidence, replays, sandbox conformance runs and verification suites). Submitted runs record the request's `user_id`, not the key, so they cannot be traced to an environment key. Review what was done while the deployment had no `API_KEYS`.
 - **Keys with an unknown creator** (`unattributed_api_keys`, `warn` in every environment, never fails; `python -m app.jobs.api_keys list --created-by unknown`; a second notice on `/dashboard/governance`): `no_actor` means the creation event names nobody, so the key was created through the API while `AUTH_ENABLED=false`. That was the default up to `v1.6.2`, and then the API needed no key at all, so treat these keys like the environment-created ones above. `no_event` means no creation event exists (the key was written outside the application; retention purges never remove these events). Confirm or rotate them the same way; the check passes when none is left.
 - **Keys created on the Dashboard in `off` mode** show the creator `dashboard-admin`. Up to `v1.6.2` the Dashboard sign-in was off by default, so anyone who reached it could create keys; the same string was also recorded behind the deprecated Basic Auth, so it cannot be told which. No check lists them: if the Dashboard was ever reachable without sign-in, confirm these keys too.
+
+#### API key expiry and renewal (`v1.6.6`)
+
+An expired key is answered `401 api_key_expired`. A new `admin` or `super_admin` key always expires (`PLATFORM_API_KEY_DEFAULT_TTL_DAYS`, 30; at most `PLATFORM_API_KEY_MAX_TTL_DAYS`, 90). Keys of other roles expire only when a lifetime is requested (at most `API_KEY_MAX_TTL_DAYS`, 365), and keys issued before `v1.6.6` have no expiry. The `platform_api_keys` check warns about platform keys that expire within 7 days; for other roles, read `expires_at` in `list`.
+
+The commands below run in the API container (`docker compose exec -T api ...`). `revoke` and `replace` change nothing without `--yes`.
+
+```bash
+python -m app.jobs.api_keys list --tenant <tenant_id> --include-revoked
+python -m app.jobs.api_keys replace --key-id <key_id> --role <role> --expires-in-days <days>        # preview
+python -m app.jobs.api_keys replace --key-id <key_id> --role <role> --expires-in-days <days> --yes
+python -m app.jobs.api_keys revoke --key-id <key_id> --yes                                          # after the client has switched
+```
+
+Order of steps: preview `replace`, run it with `--yes` and store the new plaintext, switch the client, check that it works, then revoke the old key. `replace` creates a key in the same tenant, named after the old one with `-r2`, `-r3`, ... and prints the plaintext once. It works for an expired key, not for a revoked one (`api_key_not_active`). The role must be given and the expiry is not copied from the old key. `--revoke-old` revokes the old key in the same transaction, so use it only when the client may stop working until it has the new key; it does not revoke the keys that the old key issued.
+
+Exit codes: `0` success, `1` unexpected error, `2` refused and nothing changed (the JSON carries the error code; a wrong command line also exits `2`), `3` the command ran but its output could not be written. After `3`, a command that writes (`create`, or one run with `--yes`) has made its change. stderr names the `key_id` of a new key: its plaintext is lost, so replace that key (`replace --key-id <new key_id>`, also when `--revoke-old` already revoked the old one) or revoke it. `list --include-revoked` shows which key replaced which (`replaces`).
+
+#### A leaked key: cascade revocation (`v1.6.6`)
+
+A cascade revokes a key and every key issued with it, directly or through other keys, including ones already revoked or expired. It is all or nothing.
+
+```bash
+python -m app.jobs.api_keys revoke --key-id <key_id> --cascade          # preview: would_revoke_key_ids
+python -m app.jobs.api_keys revoke --key-id <key_id> --cascade --yes
+```
+
+Through the API, send `{"cascade": true}` as the body of `POST /v1/tenants/{tenant_id}/api-keys/{key_id}/revoke`. A `?cascade=true` query parameter has no effect, an unknown body field is refused with `422`, and the response shows only the named key. A `tenant_admin` gets `409 cascade_scope_conflict` when the cascade reaches a key it may not revoke: ask a platform administrator, or use the CLI. On `/dashboard/governance`, tick **Also revoke keys it issued** before **Revoke Key**. The check box is offered only on keys that are still active; for a key that is already revoked use the API or the command line.
+
+`409 cascade_too_large` means more than 500 keys, or more than 10 levels, below the key; nothing was revoked. Then:
+
+1. Revoke the leaked key alone, without `--cascade`. From then on it issues nothing.
+2. Run `list --include-revoked` and note the keys whose `issued_by_key_id` is the leaked key.
+3. Run `revoke --cascade` on each of them. If one is still too large, treat it the same way: revoke it alone, then cascade from the keys it issued.
+
+A `tenant_admin` key can issue further `tenant_admin` keys, so revoke a leaked one with a cascade. A cascade follows `issued_by_key_id` only, and disabling a Dashboard account does not revoke the keys that account issued. Also check:
+
+- keys issued before `v1.6.6`, which have none: `list --created-by key --include-revoked`, look for `key:<key_id>` in `created_by.actor`, and repeat the search for each key found, revoked ones included;
+- keys created with the CLI, including `replace`: their issuer is `cli`;
+- keys issued by a Dashboard account that may be affected (issuer `dashboard:<user id>`);
+- pending platform key requests made with the leaked key: an approval after the revocation fails with `change_request_stale`, and an administrator who did not issue that key can reject them on `/dashboard/change-requests`.
+
+#### Platform key requests (`v1.6.6`)
+
+`POST /v1/tenants/{tenant_id}/api-keys` with role `admin` or `super_admin`, and the role `admin` on `/dashboard/governance`, answer `202` and show the key once. The key does not work until a second person approves the request (action `api_key.issue_platform`, on whatever `DUAL_CONTROL_ACTIONS` says). Scripts that expect `200` and a usable key need a person to approve, or the command line. The plaintext of a rejected, cancelled or expired request never works, and the time spent waiting counts towards the key's lifetime. A requester can have 5 pending requests (`too_many_pending_key_requests`). A request expires after `DUAL_CONTROL_REQUEST_TTL_HOURS`, or earlier when the requested key would have expired.
+
+- **Approve**: a signed-in Dashboard `admin` (`DASHBOARD_AUTH_MODE=session`) opens `/dashboard/change-requests`, re-authenticates if asked and approves. The requester cannot decide it. A request made with a key that you issued, directly or through other keys, has to be decided by another administrator (`change_request_self_approval_forbidden`).
+- **`failed` with `change_request_stale`**: the requested key has expired, its tenant is no longer active, or the requester may no longer issue platform keys (for example its key was revoked). Ask again if still needed.
+- **Interrupted**: a request that is still `approved` after 10 minutes is closed when change requests are next listed or read, or another one is created: `executed` if the key exists, otherwise `failed` with `change_request_interrupted`.
+- **`change_request_outcome_unknown`** (shown to the approver on `/dashboard/change-requests`): the result could not be recorded. Before asking again, check the request (`GET /v1/change-requests/{change_id}`) and look for its `key_id` in `python -m app.jobs.api_keys list`.
+- **No second administrator** (or Dashboard sign-in off): create the key with the CLI in the API container. It needs no approval and is recorded with the actor `cli`:
+
+```bash
+python -m app.jobs.api_keys create --tenant <tenant_id> --role admin --name <name> --expires-in-days <days>
+```
 
 ### 18. Upgrading to `v1.6.4`: FinOps Table Rewrite (`v1.6.4`)
 Migration `202612050001` widens seven FinOps columns to the types the models already declared (`NUMERIC(24,12)` / `NUMERIC(24,8)`). Changing a numeric scale makes Postgres rewrite `usage_events`, `cost_events`, `pricing_catalog`, `budget_policies` and `budget_violations` under an `ACCESS EXCLUSIVE` lock, so reads and writes of those tables wait until it finishes. Lengthening `cost_events.calculation_method` does not rewrite.
@@ -268,7 +345,37 @@ Three `warn` checks on `/dashboard/operations` report settings that work on one 
 Also in `v1.6.4`: the `env_created_api_keys` and `unattributed_api_keys` checks list at most 50 key IDs in their metadata (`truncated: true` beyond that; the counts stay exact; `python -m app.jobs.api_keys list` gives the full list), and the API logs one `INFO` line at start-up when `APP_ENV` is not set and the program default applies.
 
 ### 20. Platform-Role API Keys and `audit-scope` (`v1.6.5`)
-`admin` and `super_admin` API keys act on every tenant, whatever tenant they belong to; tenant-scoped administration is planned for `v1.6.6` (see [`security.md`](security.md) Known Boundaries). Until then, these read-only tools show which keys have that reach. Neither changes a permission or revokes a key.
+`admin` and `super_admin` API keys act on every tenant, whatever tenant they belong to. Since `v1.6.6` a `tenant_admin` key manages one tenant (see [`security.md`](security.md) Known Boundaries). These read-only tools show which keys have platform reach. Neither changes a permission or revokes a key.
 
-- **`platform_api_keys` check** (`/dashboard/operations`, `warn` in every environment, never fails): active `admin` or `super_admin` database keys that belong to a tenant other than `default`. Such a key looks tenant-scoped but is not. Confirm each one, or replace it with a `tenant_admin` key and revoke it on `/dashboard/governance`. Metadata lists at most 50 key IDs (`truncated: true` beyond that); the count stays exact.
-- **`audit-scope` CLI**: `docker compose exec -T api python -m app.jobs.api_keys audit-scope` prints one JSON object with three sections: `database_keys` (every active `admin` / `super_admin` key, `default` tenant included, with `outside_default_tenant`), `environment_keys` (`API_KEYS` entries whose role is `admin` or omitted, named by their position in `API_KEYS` with tenant and role; the key value is never printed; `accepted` says whether this `APP_ENV` accepts environment keys at all), and `cross_tenant_activity` (governance events a database key wrote for a tenant other than its own, grouped by key, with the event tenants, event types and the last event id). Each section lists at most 200 rows; counts are exact. It writes nothing, not even a governance event.
+- **Creator and issuer** (`v1.6.6`): `list` shows both. `created_by` is who asked for the key, with the account name when it is known; for an approved platform key that is the requester (the approver is the actor of the `api_key.created` governance event and `decided_by` of the change request). For keys issued before `v1.6.6` it is read from the creation event. `issued_by_key_id` is the same source as an ID (a key ID, `cli`, `env`, `dashboard:<user id>` or `auth_disabled`; empty for keys issued before `v1.6.6`).
+- **`platform_api_keys` check** (`/dashboard/operations`, `warn` in every environment, never fails): active `admin` or `super_admin` database keys that belong to a tenant other than `default` (they look tenant-scoped but are not), and since `v1.6.6` those without an expiry or expiring within 7 days. Confirm each one, or replace it (§17; with a `tenant_admin` key when it serves one tenant) and revoke the old key. Metadata lists at most 50 key IDs per list (`truncated: true` beyond that); the counts stay exact.
+- **`audit-scope` CLI**: `docker compose exec -T api python -m app.jobs.api_keys audit-scope` prints one JSON object with three sections: `database_keys` (every active `admin` / `super_admin` key, `default` tenant included, with `outside_default_tenant` and, since `v1.6.6`, `expires_at`, `issued_by_key_id` and `replaces`), `environment_keys` (`API_KEYS` entries whose role is `admin` or omitted, named by their position in `API_KEYS` with tenant and role; the key value is never printed; `accepted` says whether this `APP_ENV` accepts environment keys at all), and `cross_tenant_activity` (governance events a database key wrote for a tenant other than its own, grouped by key, with the event tenants, event types and the last event id). Each section lists at most 200 rows; counts are exact. It writes nothing, not even a governance event.
+
+### 21. Upgrading to `v1.6.6`: Key Expiry, Tenant Scope and Platform Key Approval (`v1.6.6`)
+
+**Before the upgrade**
+
+- Find the scrapers of `GET /v1/metrics`: only `admin`, `super_admin` and `auditor` keys still work (see *Metrics Scraping*).
+- Find the scripts that create `admin` or `super_admin` keys through the API: they now get `202` and a key that does not work until a second person approves it (§17). Make sure two people can sign in as Dashboard `admin`, or move these scripts to `python -m app.jobs.api_keys create`.
+- Find scheduled jobs that use a key without a platform role. `POST /v1/approvals/expire-stale`, `GET /v1/worker/dlq`, `POST /v1/evaluations/judge/sweep` and `GET /v1/dashboard/summary` cover only the key's own tenant, and `/v1/operations/*` hides most check details. Give installation-wide jobs a platform key, which expires.
+- Back up the database (`pg_dump`).
+
+**Upgrade**
+
+1. Apply migration `202612230001` before the new image serves requests (two nullable columns and one index on `tenant_api_keys`, no backfill). With `RH_AUTO_MIGRATE=true` the API container does it at start; with several replicas see [`deployment.md`](deployment.md) §4. To run it by hand: `alembic upgrade head`. Replicas still on the old image do not enforce key expiry.
+2. Create the metrics key and update the scrape configuration.
+3. Run the default benchmark once; until then `evaluation_benchmark_gate` reports `benchmark_stale`:
+
+```bash
+curl -X POST http://localhost:8000/v1/benchmark/runs -H "X-API-Key: $RH_ADMIN_KEY" -H "Content-Type: application/json" -d '{}'
+```
+
+4. Platform keys issued before the upgrade keep no expiry and no recorded issuer, so `platform_api_keys` warns about them. List them with `python -m app.jobs.api_keys audit-scope` and replace them (§17).
+
+**Going back to an older image**
+
+- Cancel or reject open platform key requests first; an older image cannot decide them.
+- Revoke expired keys first (`python -m app.jobs.api_keys list --include-revoked`, `status` `expired`); an older image does not check the expiry.
+- The older image runs on the upgraded schema, but it cannot run its start-up migration on a newer revision: start it with `RH_AUTO_MIGRATE=false`. Alternatively, downgrade the schema: stop the `v1.6.6` API first (it needs the new columns, and a restart with `RH_AUTO_MIGRATE=true` would upgrade again), then run the downgrade with the newer image as a one-off job: `docker compose run --rm -e RH_AUTO_MIGRATE=false api alembic downgrade 202612050001`. A downgrade drops the expiry and issuer of every key ([`migrations.md`](migrations.md)).
+- On either route the older image does not recognise cost adjustments made by `v1.6.6`: repeating their `idempotency_key` stores a second adjustment.
+- The older image shows the payload of stored change requests unchanged, including the key hash of platform key requests. The hash is not a usable key; limit who can read change requests while the older image runs.

@@ -216,13 +216,17 @@ async def list_worker_attempts(
     *,
     run_id: str | None = None,
     status: str | None = None,
+    tenant_id: str | None = None,
     limit: int = 100,
 ) -> list[WorkerAttempt]:
+    """Newest attempts first; ``tenant_id`` limits them to runs of one tenant (v1.6.6 D5a), None = every tenant."""
     stmt = select(WorkerAttempt).order_by(WorkerAttempt.created_at.desc()).limit(limit)
     if run_id:
         stmt = stmt.where(WorkerAttempt.run_id == run_id)
     if status:
         stmt = stmt.where(WorkerAttempt.status == status)
+    if tenant_id is not None:
+        stmt = stmt.join(AgentRun, AgentRun.run_id == WorkerAttempt.run_id).where(AgentRun.tenant_id == tenant_id)
     return list((await session.scalars(stmt)).all())
 
 
@@ -464,45 +468,29 @@ async def list_tenants(session: AsyncSession, *, limit: int = 100) -> list[Tenan
     return list((await session.scalars(stmt)).all())
 
 
-async def create_tenant_api_key(
-    session: AsyncSession,
-    *,
-    tenant_id: str,
-    key_id: str,
-    name: str,
-    key_prefix: str,
-    key_hash: str,
-    role: str,
-) -> TenantApiKey:
-    api_key = TenantApiKey(
-        tenant_id=tenant_id,
-        key_id=key_id,
-        name=name,
-        key_prefix=key_prefix,
-        key_hash=key_hash,
-        role=role,
-        status="active",
-        revoked=False,
-    )
-    session.add(api_key)
-    await session.commit()
-    await session.refresh(api_key)
-    return api_key
-
-
 async def list_tenant_api_keys(
     session: AsyncSession,
     *,
     tenant_id: str,
-    limit: int = 100,
 ) -> list[TenantApiKey]:
+    """Every key of the tenant, newest first (v1.6.6: no limit; a cut list looked complete)."""
     stmt = (
         select(TenantApiKey)
         .where(TenantApiKey.tenant_id == tenant_id)
-        .order_by(TenantApiKey.created_at.desc())
-        .limit(limit)
+        .order_by(TenantApiKey.created_at.desc(), TenantApiKey.id.desc())
     )
     return list((await session.scalars(stmt)).all())
+
+
+MAX_ROW_ID = 2**31 - 1  # the primary key column is a 32-bit integer
+
+
+def _row_id(value: str) -> int | None:
+    """``value`` as a row ID, or None: ASCII digits only, no longer and no larger than the column holds."""
+    if not (value.isascii() and value.isdigit()) or len(value) > len(str(MAX_ROW_ID)):
+        return None
+    number = int(value)
+    return number if number <= MAX_ROW_ID else None
 
 
 async def get_tenant_api_key(
@@ -511,32 +499,24 @@ async def get_tenant_api_key(
     tenant_id: str,
     key_id: str,
 ) -> TenantApiKey | None:
+    """The key named by ``key_id`` or, for a number, by its row ID; None when the tenant has no such key."""
+    if "\0" in str(key_id):  # Postgres refuses the character in any text, so no key has it
+        return None
     found = await session.scalar(
         select(TenantApiKey).where(
             TenantApiKey.tenant_id == tenant_id,
             TenantApiKey.key_id == str(key_id),
         )
     )
-    if found is None and str(key_id).isdigit():
+    row_id = _row_id(str(key_id))
+    if found is None and row_id is not None:
         found = await session.scalar(
             select(TenantApiKey).where(
                 TenantApiKey.tenant_id == tenant_id,
-                TenantApiKey.id == int(key_id),
+                TenantApiKey.id == row_id,
             )
         )
     return found
-
-
-async def revoke_tenant_api_key(
-    session: AsyncSession,
-    api_key: TenantApiKey,
-) -> TenantApiKey:
-    api_key.status = "revoked"
-    api_key.revoked = True
-    api_key.revoked_at = datetime.now(timezone.utc)
-    await session.commit()
-    await session.refresh(api_key)
-    return api_key
 
 
 async def persist_orchestration_result(
@@ -641,6 +621,12 @@ async def list_runs(
 
 async def get_run(session: AsyncSession, run_id: str) -> AgentRun | None:
     return await session.scalar(select(AgentRun).where(AgentRun.run_id == run_id))
+
+
+async def get_run_tenant(session: AsyncSession, run_id: str) -> str | None:
+    """The tenant of a run, None = no such run. Reads the column only: a loaded run would stay in the session, and the
+    write that follows the check would work on that copy instead of the current row (v1.6.6 D5a)."""
+    return await session.scalar(select(AgentRun.tenant_id).where(AgentRun.run_id == run_id))
 
 
 async def list_incidents(
@@ -803,6 +789,7 @@ async def apply_approval_decision(
             None,
             run_id=run.run_id,
             tenant_id=run.tenant_id,
+            only_tenant_id=run.tenant_id or None,
             reason=run.decision_reason,
         )
     elif decision.decision == "approve_once":
@@ -829,12 +816,15 @@ async def apply_approval_decision(
     return run
 
 
-async def expire_stale_approvals(session: AsyncSession) -> list[str]:
+async def expire_stale_approvals(session: AsyncSession, *, tenant_id: str | None = None) -> list[str]:
+    """Expire overdue approvals and deny their runs; ``tenant_id`` limits it to one tenant (v1.6.6 D5a), None = all."""
     now = datetime.now(timezone.utc)
     stmt = select(ApprovalEvent).where(
         ApprovalEvent.status == "pending",
         (ApprovalEvent.expired.is_(True)) | (ApprovalEvent.expires_at <= now),
     )
+    if tenant_id is not None:
+        stmt = stmt.join(AgentRun, AgentRun.run_id == ApprovalEvent.run_id).where(AgentRun.tenant_id == tenant_id)
     stale_events = list((await session.scalars(stmt)).all())
     expired_run_ids: list[str] = []
 
@@ -884,6 +874,7 @@ async def expire_stale_approvals(session: AsyncSession) -> list[str]:
                 None,
                 run_id=run.run_id,
                 tenant_id=run.tenant_id,
+                only_tenant_id=run.tenant_id or None,
                 reason=reason,
             )
             summary = dict(run.evaluation_summary or {})
@@ -965,23 +956,21 @@ async def resolve_dlq_run(
         attempt.status = "dlq_resolved"
         base_reason = (attempt.failure_reason or "").strip()
         attempt.failure_reason = f"{base_reason} | resolved: {reason}".strip(" |")
-    actual_cost_count = (
-        await session.scalar(
-            select(func.count())
-            .select_from(CostEvent)
-            .where(CostEvent.run_id == run_id, CostEvent.cost_type == "actual")
-        )
-        or 0
-    )
-    if actual_cost_count == 0:
+    # v1.6.6: run IDs in the ledger come from clients, so only rows of the run's tenant count and are released.
+    run = await get_run(session, run_id)
+    only_tenant_id = (run.tenant_id or None) if run is not None else None
+    actual_costs = select(func.count()).select_from(CostEvent).where(CostEvent.run_id == run_id, CostEvent.cost_type == "actual")
+    if only_tenant_id is not None:
+        actual_costs = actual_costs.where(CostEvent.tenant_id == only_tenant_id)
+    if not await session.scalar(actual_costs):
         from app.services.finops import release_run_budget_lease
 
-        run = await get_run(session, run_id)
         await release_run_budget_lease(
             session,
             None,
             run_id=run_id,
             tenant_id=run.tenant_id if run is not None else None,
+            only_tenant_id=only_tenant_id,
             reason=f"DLQ resolved without actual execution: {reason}",
         )
     await session.commit()

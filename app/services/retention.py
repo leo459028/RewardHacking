@@ -40,6 +40,7 @@ from app.models.retention import LegalHold, RetentionPurge, RetentionTombstone
 from app.models.sandbox import SandboxJob, VerificationRun
 from app.models.tool_execution import ToolExecution
 from app.models.worker_attempt import WorkerAttempt
+from app.services.auth import is_platform_role
 from app.services.governance_audit import persist_governance_event
 
 RETENTION_POLICY_VERSION = "v1.6.0"
@@ -762,7 +763,7 @@ async def create_hold(
 async def release_hold(
     session: AsyncSession, hold_id: str, *, actor: str, actor_role: str, release_reason: str
 ) -> LegalHold:
-    if actor_role != "admin":
+    if not is_platform_role(actor_role):
         raise RetentionError("legal_hold_forbidden", "Only admin can release legal holds.", 403)
     release_reason = (release_reason or "").strip()
     if not release_reason:

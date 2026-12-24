@@ -1,8 +1,10 @@
 """Who created each database API key (v1.6.3 plan D6).
 
-``TenantApiKey`` has no ``created_by`` column, and v1.6.3 adds no migration, so the creator is read back from the
-``api_key.created`` governance events. Those events sit in the audit chain and are never rewritten; this module only
-reads them. The parsing is deterministic:
+v1.6.6 D11: a key issued since v1.6.6 has its issuer in ``issued_by_key_id``: a ``key_id``, or ``env``, ``cli``,
+``dashboard:<usr_id>`` or ``auth_disabled``. That column decides; the event only adds its ID and the Dashboard username.
+
+Older keys have ``NULL`` there, so their creator is read back from the ``api_key.created`` governance events. Those
+events sit in the audit chain and are never rewritten; this module only reads them. The parsing is deterministic:
 
 * the event for a key is the earliest ``api_key.created`` event of the key's tenant whose ``details.key_id`` names
   the key, or (API events written before v1.6.3, which carried the id only in the text) whose ``reason`` is exactly
@@ -31,10 +33,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.governance_event import GovernanceEvent
 from app.models.tenant import TenantApiKey
+from app.services.auth import PLATFORM_ROLES, is_key_valid
 
 API_KEY_CREATED = "api_key.created"
 ENV_ACTOR_KEY_ID = "legacy"
 CLI_ACTOR = "cli"
+
+# v1.6.6 D11: the values of ``TenantApiKey.issued_by_key_id`` that are not a ``key_id``.
+ISSUER_ENV = "env"
+ISSUER_CLI = "cli"
+ISSUER_AUTH_DISABLED = "auth_disabled"
+ISSUER_DASHBOARD_PREFIX = "dashboard:"
 
 CREATOR_ENV = "env"
 CREATOR_KEY = "key"
@@ -94,30 +103,59 @@ def event_key_id(event: GovernanceEvent) -> str | None:
     return match.group(1) if match else None
 
 
+def _environment(event_id: int | None) -> KeyCreator:
+    return KeyCreator(kind=CREATOR_ENV, label=ENV_LABEL, actor="key:legacy", event_id=event_id)
+
+
+def _no_actor(event_id: int | None) -> KeyCreator:
+    return KeyCreator(
+        kind=CREATOR_UNKNOWN,
+        label="unknown",
+        event_id=event_id,
+        detail="the creation event records no actor (created while AUTH_ENABLED=false)",
+        reason=UNKNOWN_NO_ACTOR_REASON,
+    )
+
+
+def creator_from_issuer(issuer: str, event: GovernanceEvent | None) -> KeyCreator:
+    """v1.6.6 D11: the creator from ``issued_by_key_id``; ``event`` is the key's creation event, if there is one."""
+    event_id = event.id if event is not None else None
+    if issuer == ISSUER_ENV:
+        return _environment(event_id)
+    if issuer == ISSUER_AUTH_DISABLED:
+        return _no_actor(event_id)
+    if issuer == ISSUER_CLI:
+        return KeyCreator(kind=CREATOR_CLI, label="cli", actor=CLI_ACTOR, event_id=event_id)
+    if issuer.startswith(ISSUER_DASHBOARD_PREFIX):
+        recorded = creator_from_event(event) if event is not None else None
+        name = recorded.actor if recorded is not None and recorded.kind == CREATOR_USER else issuer
+        details = event.details if event is not None and isinstance(event.details, dict) else {}
+        requested_by = details.get("requested_by")
+        if requested_by not in (None, ""):  # v1.6.6 D13: the actor of this event is the approver, not the creator
+            is_user = isinstance(requested_by, str) and re.fullmatch(r"user:[a-z0-9][a-z0-9._@-]{1,63}", requested_by)
+            name = requested_by if is_user else issuer
+        return KeyCreator(kind=CREATOR_USER, label=name, actor=name, event_id=event_id)
+    return KeyCreator(kind=CREATOR_KEY, label=f"key:{issuer}", actor=f"key:{issuer}", event_id=event_id)
+
+
 def creator_from_event(event: GovernanceEvent) -> KeyCreator:
     details = event.details if isinstance(event.details, dict) else {}
     actor_key_id = details.get("actor_key_id")
     actor_key_id = actor_key_id if isinstance(actor_key_id, str) else ""
     user_id = (event.user_id or "").strip()
     if actor_key_id == ENV_ACTOR_KEY_ID:
-        return KeyCreator(kind=CREATOR_ENV, label=ENV_LABEL, actor="key:legacy", event_id=event.id)
+        return _environment(event.id)
     if actor_key_id:
         return KeyCreator(kind=CREATOR_KEY, label=f"key:{actor_key_id}", actor=f"key:{actor_key_id}", event_id=event.id)
     if user_id == CLI_ACTOR:
         return KeyCreator(kind=CREATOR_CLI, label="cli", actor=CLI_ACTOR, event_id=event.id)
     if user_id:
         return KeyCreator(kind=CREATOR_USER, label=user_id, actor=user_id, event_id=event.id)
-    return KeyCreator(
-        kind=CREATOR_UNKNOWN,
-        label="unknown",
-        event_id=event.id,
-        detail="the creation event records no actor (created while AUTH_ENABLED=false)",
-        reason=UNKNOWN_NO_ACTOR_REASON,
-    )
+    return _no_actor(event.id)
 
 
 def attribute_keys(keys: Iterable[TenantApiKey], events: Iterable[GovernanceEvent]) -> dict[str, KeyCreator]:
-    """Pure attribution: ``{key_id: KeyCreator}`` for every key, from the given events (any order)."""
+    """Pure attribution: ``{key_id: KeyCreator}`` for every key, from its issuer or the given events (any order)."""
     first_event: dict[tuple[str, str], GovernanceEvent] = {}
     for event in sorted(events, key=lambda item: (item.id is None, item.id or 0)):
         if event.event_type != API_KEY_CREATED:
@@ -129,7 +167,10 @@ def attribute_keys(keys: Iterable[TenantApiKey], events: Iterable[GovernanceEven
     result: dict[str, KeyCreator] = {}
     for key in keys:
         event = first_event.get((key.tenant_id, key.key_id))
-        result[key.key_id] = creator_from_event(event) if event is not None else UNKNOWN_NO_EVENT
+        if key.issued_by_key_id:
+            result[key.key_id] = creator_from_issuer(key.issued_by_key_id, event)
+        else:
+            result[key.key_id] = creator_from_event(event) if event is not None else UNKNOWN_NO_EVENT
     return result
 
 
@@ -148,7 +189,7 @@ async def creators_for_keys(session: AsyncSession, keys: Sequence[TenantApiKey])
 
 
 def is_active(key: TenantApiKey) -> bool:
-    return key.status == "active" and not key.revoked
+    return is_key_valid(key)  # v1.6.6 D10: an expired key is not active
 
 
 async def list_keys_with_creators(
@@ -191,7 +232,6 @@ async def active_unattributed_keys(
 # --- v1.6.5 D8: platform-scope audit (read-only) -------------------------------------------------------------------
 # ``admin`` and ``super_admin`` keys act on every tenant (Gap 18; the role change is v1.6.6). Nothing here changes a
 # permission or writes a row: the CLI ``audit-scope`` and the Operations check ``platform_api_keys`` only list them.
-PLATFORM_ROLES: tuple[str, ...] = ("admin", "super_admin")
 DEFAULT_TENANT = "default"
 AUDIT_SCOPE_ROWS = 200
 
@@ -308,5 +348,5 @@ async def audit_scope(session: AsyncSession, *, env_api_keys: str, env_api_keys_
             "truncated": len(activity) > AUDIT_SCOPE_ROWS,
             "keys": activity[:AUDIT_SCOPE_ROWS],
         },
-        "notice": "Read-only: nothing was changed. admin keys act on every tenant until v1.6.6 (docs/security.md).",
+        "notice": "Read-only: nothing was changed. Platform keys (admin, super_admin) act on every tenant; every other key only on its own (docs/security.md).",
     }

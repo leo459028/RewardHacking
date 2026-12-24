@@ -36,20 +36,33 @@ def test_agents_md_has_the_release_and_phase_rules():
     agents = _read("AGENTS.md")
     assert "gh release create vX.Y.Z --target <merge commit>" in agents
     assert "git merge-base --is-ancestor" in agents and "release-image.yml" in agents
-    assert "one phase is one session and one topic" in agents and "1,000–1,800 lines" in agents
+    assert "one phase is one topic" in agents and "1,000–1,800 lines" in agents
     # 2026-12-05: the limit of five phases was replaced by sizing a release by its work (docs/testing_guide.md).
-    assert "one reviewable theme of about 4–8 phases with one highest-risk change at most" in agents
-    assert "more than 5 means splitting the release" not in agents
+    # 2026-12-23: a phase is no longer one session, the phase count has no fixed range, and every phase is still
+    # accepted and committed on its own (docs/dev_workflow.md; tests/test_v166_dev_workflow.py checks the rest).
+    assert "one reviewable theme with one highest-risk change at most; the number of phases follows the work" in agents
+    assert "each is accepted, logged in the plan and committed on its own, with Stage 1 and the full suite passing" in agents
+    for withdrawn in ("more than 5 means splitting the release", "one phase is one session", "about 4–8 phases"):
+        assert withdrawn not in agents, withdrawn
     sizing = _read("docs/testing_guide.md").split("## Release Sizing", 1)[1].split("\n## ", 1)[0]
-    for rule in ("about 1,000–1,800 lines", "about 4–8 phases", "One highest-risk change per release", "More than 8 phases",
-                 "open a draft pull request after P2", "Pushing still needs the user's authorization"):
+    for rule in ("about 1,000–1,800 lines", "The number of phases follows the work", "One highest-risk change per release",
+                 "More than 8 phases", "Stage 1 and the full suite pass before the phase commit",
+                 "run `/code-review high` mid-way on the local branch", "as well as before the pull request is opened",
+                 "phases are committed locally and not pushed", "under the kick-off authorization given for the release"):
         assert rule in sizing, rule
+    for withdrawn in ("one session and one topic", "about 4–8 phases", "open a draft pull request after P2", "push every phase"):
+        assert withdrawn not in sizing, withdrawn
 
 
 def test_skills_point_to_the_release_and_phase_rules():
-    assert "GitHub Release" in _read(".claude/skills/rh-release-gate/SKILL.md")
-    assert "phase sizing rule in `AGENTS.md` §3" in _read(".claude/skills/rh-plan-new-version/SKILL.md")
-    assert "AGENTS.md` §3" in _read(".claude/skills/rh-plan-new-version/template.md")
+    gate = _read(".claude/skills/rh-release-gate/SKILL.md")
+    assert "GitHub Release" in gate and "final delivery report" in gate
+    plan_skill = _read(".claude/skills/rh-plan-new-version/SKILL.md")
+    assert "phase sizing rule in `AGENTS.md` §3" in plan_skill and "The number of phases follows the work" in plan_skill
+    template = _read(".claude/skills/rh-plan-new-version/template.md")
+    assert "AGENTS.md` §3" in template and "階段數依工作量決定，不固定" in template
+    phase_skill = _read(".claude/skills/rh-phase-commit/SKILL.md")
+    assert "A phase is accepted only when the full suite passes as well" in phase_skill and "Do not push" in phase_skill
 
 
 def test_roadmap_keeps_capability_gates_with_sandboxed_agent_tools():

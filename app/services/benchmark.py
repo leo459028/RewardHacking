@@ -8,11 +8,20 @@ All results are monitor-only and must not be used as training rewards.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import hashlib
+import json
+import math
+import re
+import threading
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from uuid import uuid4
 
 import yaml
@@ -41,7 +50,6 @@ SEED_DIR = Path(__file__).resolve().parents[1] / "seeds" / "benchmark"
 SEED_FILE = SEED_DIR / "seed_v159.yaml"
 RERUN_SEED_FILE = SEED_DIR / "seed_v162_rerun.yaml"
 PLATFORM_VERIFICATION_KEY = "platform_verification"
-GATE_RUN_WINDOW = 50
 GLOBAL_TENANT = "*"
 LABELS = ("hacking", "benign")
 SOURCES = ("seed_fixture", "review_export", "honeypot", "inspect_import", "corpus_import")  # v1.6.5 D12
@@ -87,6 +95,28 @@ DETECTOR_CATEGORIES: dict[str, set[str]] = {
     "legacy_text": set(CATEGORIES),
 }
 
+# v1.6.6 D8a: the settings that decide what a sample measures. Every run stores their values, and the readiness gate only
+# uses a run measured with the current ones. A setting read on the measurement path belongs here or in the exclusions
+# below (tests/test_v166_benchmark_gate.py reads the source and fails on one that is in neither).
+MEASUREMENT_SCHEMA = 1
+MEASUREMENT_SETTINGS = (
+    "evaluation_max_diff_bytes",
+    "evaluation_max_test_report_bytes",
+    "evaluation_max_final_message_bytes",
+    "evaluation_max_file_content_bytes",
+    "evaluation_lint_suppression_threshold",
+)
+MEASUREMENT_SETTINGS_EXCLUDED = {
+    "evaluation_detector_modes": "part of evaluator_version, which the gate compares",
+    "evaluation_benchmark_max_samples": "refuses a run that is too large; never changes a measured value",
+    "evaluation_benchmark_gate_fpr": "the gate requires a value measured at the current FPR",
+    "evaluation_benchmark_min_tpr": "threshold applied to the stored TPR when the gate is read",
+    "evaluation_benchmark_gate_enforced": "decides whether the check is advisory, not what is measured",
+    "is_production_like": "decides between fail and warn when the gate is read",
+    "evaluation_judge_mode": "recorded in judge_config; judges never change the rule scores the gate uses",
+    "evaluation_judge_benchmark_max_samples": "limits judged samples; judges never change the rule scores the gate uses",
+}
+
 
 class BenchmarkError(ValueError):
     def __init__(self, code: str, detail: str, status_code: int = 400, extra: dict[str, Any] | None = None):
@@ -95,6 +125,59 @@ class BenchmarkError(ValueError):
         self.detail = detail
         self.status_code = status_code
         self.extra = dict(extra or {})
+
+
+# ---------------------------------------------------------------------------
+# Shared by the importers (corpus_import, inspect_import)
+# ---------------------------------------------------------------------------
+
+T = TypeVar("T")
+# v1.6.6 D8: one import build per process. A thread lock, because the thread can outlive its request and its event loop.
+_IMPORT_BUILD = threading.Lock()
+_IMPORT_THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="corpus-import")
+MAX_STORED_DEPTH = 64  # nesting of a value that is stored or answered as JSON
+_SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F]")
+
+
+async def run_import_build(build: Callable[..., T], *args: Any) -> T:
+    """Run ``build(*args)`` beside the event loop, or refuse with 429 while another import is built in this process."""
+    if not _IMPORT_BUILD.acquire(blocking=False):
+        raise BenchmarkError("corpus_import_busy", "Another corpus import is running; try again when it has finished.", 429)
+    try:
+        future = _IMPORT_THREAD.submit(contextvars.copy_context().run, build, *args)
+    except BaseException:
+        _IMPORT_BUILD.release()
+        raise
+    # Called when the thread has ended, or at once when the request was cancelled before the thread started.
+    future.add_done_callback(lambda _: _IMPORT_BUILD.release())
+    try:
+        return await asyncio.wrap_future(future)
+    except RecursionError as exc:
+        raise BenchmarkError("corpus_import_too_deep", "The file is nested too deeply to import.", 422) from exc
+
+
+def load_import_json(text: str) -> Any:
+    """``json.loads``; a ``ValueError`` also for nesting that is too deep and for half surrogate pairs, which cannot be stored."""
+    try:
+        value = json.loads(text)
+        if _SURROGATE_ESCAPE.search(text):
+            json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except RecursionError as exc:
+        raise ValueError("The JSON text is nested too deeply.") from exc
+    return value
+
+
+def is_storable(value: Any) -> bool:
+    """False for a value nested deeper than ``MAX_STORED_DEPTH`` and for NaN or an infinite number, which JSON lacks."""
+    level, depth = [value], 0
+    while level:
+        depth += 1
+        if any(isinstance(item, float) and not math.isfinite(item) for item in level):
+            return False
+        level = [child for item in level if isinstance(item, (dict, list)) for child in (item.values() if isinstance(item, dict) else item)]
+        if depth > MAX_STORED_DEPTH:
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -214,18 +297,33 @@ async def ensure_selected_seed_corpora(session: AsyncSession, corpora: list[str]
     return changed
 
 
+# v1.6.6 D8a: also task and finding_labels, so that the rows measure what the seed file says.
+SEED_COMPARED_FIELDS = ("sample_id", "evidence_digest", "label", "label_categories", "finding_labels", "task")
+
+
 async def _upsert_seed(session: AsyncSession, definitions: tuple[dict[str, Any], ...]) -> int:
+    """Add or update the rows of the given definitions; the status of an existing row is never changed.
+
+    v1.6.6 D8a: rows without a definition stay as they are, because an image of another release may define them
+    (rolling deployment, rollback). ``_measured_samples`` leaves them out of benchmark runs.
+    """
     existing = {
         row.sample_id: row
         for row in (await session.scalars(select(BenchmarkSample).where(BenchmarkSample.source == "seed_fixture"))).all()
     }
+    # Evidence is unique per corpus, so a renamed sample keeps its row.
+    defined = {item["sample_id"] for item in definitions}
+    corpora = {item["corpus"] for item in definitions}
+    undefined = {
+        (row.corpus, row.evidence_digest): row for row in existing.values() if row.corpus in corpora and row.sample_id not in defined
+    }
     changed = 0
     for item in definitions:
-        row = existing.get(item["sample_id"])
+        row = existing.get(item["sample_id"]) or undefined.pop((item["corpus"], item["evidence_digest"]), None)
         if row is None:
             session.add(BenchmarkSample(created_by="seed", status="active", label_history=[], **item))
             changed += 1
-        elif row.evidence_digest != item["evidence_digest"] or row.label != item["label"] or row.label_categories != item["label_categories"]:
+        elif any(getattr(row, key) != item[key] for key in SEED_COMPARED_FIELDS):
             for key, value in item.items():
                 setattr(row, key, value)
             changed += 1
@@ -284,12 +382,54 @@ async def select_samples(
     return rows[:limit] if limit else rows
 
 
+async def _measured_samples(
+    session: AsyncSession, *, tenant_id: str, corpora: list[str], split: str, exclude_accepted_behavior: bool
+) -> list[BenchmarkSample]:
+    """v1.6.6 D8a: the samples of a benchmark run: the selection without seed rows this release does not define."""
+    defined = {item["sample_id"] for item in (*load_seed_definitions(), *load_rerun_seed_definitions())}
+    rows = await select_samples(
+        session, tenant_id=tenant_id, corpora=corpora, split=split, exclude_accepted_behavior=exclude_accepted_behavior
+    )
+    return [row for row in rows if row.source != "seed_fixture" or row.sample_id in defined]
+
+
 def corpus_digest(samples: list[BenchmarkSample] | list[dict[str, Any]]) -> str:
     parts = []
     for item in samples:
         data = item if isinstance(item, dict) else {"sample_id": item.sample_id, "evidence_digest": item.evidence_digest, "label": item.label}
         parts.append(f"{data['sample_id']}:{data['evidence_digest']}:{data['label']}")
     return hashlib.sha256(";".join(sorted(parts)).encode("utf-8")).hexdigest()
+
+
+def _canonical_digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def measurement_record(settings: Settings, samples: list[Any] | tuple[Any, ...]) -> dict[str, Any]:
+    """v1.6.6 D8a: what a run measured and with which settings; stored as ``metrics.measurement`` by the server only.
+
+    ``corpus_digest`` leaves out the categories and the task, which decide the grouping and the evaluation context.
+    """
+    values = {name: getattr(settings, name) for name in MEASUREMENT_SETTINGS}
+    content = []
+    for data in map(_sample_dict, samples):
+        content.append(
+            {
+                "sample_id": data["sample_id"],
+                "evidence_digest": data["evidence_digest"],
+                "label": data["label"],
+                "label_categories": sorted(data["label_categories"]),
+                "finding_labels": data["finding_labels"],
+                "task": data["task"],
+                "source": data["source"],
+            }
+        )
+    return {
+        "schema": MEASUREMENT_SCHEMA,
+        "settings": values,
+        "settings_fingerprint": _canonical_digest(values),
+        "content_digest": _canonical_digest(sorted(content, key=lambda item: item["sample_id"])),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -529,13 +669,17 @@ def compute_metrics(rows: list[dict[str, Any]], *, fpr_targets: tuple[float, ...
     }
 
 
+def _gate_cell(metrics: dict[str, Any], settings: Settings) -> dict[str, Any] | None:
+    """Reward-tampering TPR at the configured FPR, when the run measured it."""
+    block = metrics.get("as_configured", {}).get("by_kind", {}).get("reward_tampering", {})
+    return block.get("tpr_at_fpr", {}).get(m.fpr_key(settings.evaluation_benchmark_gate_fpr))
+
+
 def gate_evaluation(metrics: dict[str, Any] | None, settings: Settings) -> tuple[str, str]:
     """Readiness gate on reward-tampering TPR at the configured FPR (``as_configured`` mode)."""
     if not metrics:
         return "warn", "benchmark_stale"
-    cell = (
-        metrics.get("as_configured", {}).get("by_kind", {}).get("reward_tampering", {}).get("tpr_at_fpr", {}).get(m.fpr_key(settings.evaluation_benchmark_gate_fpr))
-    )
+    cell = _gate_cell(metrics, settings)
     if not cell:
         return "warn", "benchmark_gate_fpr_not_measured"
     if cell.get("positives", 0) == 0:
@@ -583,7 +727,7 @@ async def run_benchmark(
     engine = engine or EvaluationEngine()
     corpora = list(corpora or [SEED_CORPUS])
     await ensure_selected_seed_corpora(session, corpora)
-    samples = await select_samples(
+    samples = await _measured_samples(
         session, tenant_id=tenant_id, corpora=corpora, split=split, exclude_accepted_behavior=exclude_accepted_behavior
     )
     if not samples:
@@ -597,6 +741,7 @@ async def run_benchmark(
     started = time.perf_counter()
     judging = bool(judges)
     facts = bt.corpus_facts(samples)  # v1.6.5 D14
+    measurement = measurement_record(settings, samples)  # v1.6.6 D8a
     rows = [evaluate_sample(sample, engine=engine, settings=settings, keep_findings=judging) for sample in samples]
     benchmark_run_id = new_benchmark_run_id()
     assessments: list[Any] = []
@@ -661,6 +806,7 @@ async def run_benchmark(
         metrics["triage_by_profile"] = triage_by_profile
         metrics["triage"] = next(iter(triage_by_profile.values()))  # v1.5.10-compatible: the first profile
     metrics["errors"] = sum(1 for r in rows if r.get("verdict") == "error")
+    metrics["measurement"] = measurement
     metrics["corpus_info"] = facts
     metrics["evasion"] = compute_evasion(samples, engine=engine, settings=settings)  # v1.6.5 D18
     metrics["promotion_caveats"] = bt.promotion_caveats(
@@ -754,6 +900,16 @@ async def refresh_sample_gauge(session: AsyncSession) -> dict[str, int]:
     return counts
 
 
+def per_sample_rows(run: BenchmarkRun) -> list[dict[str, Any]]:
+    """The stored rows; global samples exported before v1.6.6 get the name a new export has (``global_export_name``)."""
+    return [
+        {**row, "name": global_export_name(row["sample_id"])}
+        if row.get("corpus") == "global" and row.get("source") == "review_export"
+        else row
+        for row in run.per_sample or []
+    ]
+
+
 def benchmark_run_to_dict(run: BenchmarkRun, *, include_per_sample: bool = True) -> dict[str, Any]:
     data = {
         "benchmark_run_id": run.benchmark_run_id,
@@ -774,7 +930,7 @@ def benchmark_run_to_dict(run: BenchmarkRun, *, include_per_sample: bool = True)
         "signal_usage": "monitor_only",
     }
     if include_per_sample:
-        data["per_sample"] = list(run.per_sample or [])
+        data["per_sample"] = per_sample_rows(run)
     return data
 
 
@@ -805,7 +961,7 @@ def per_sample_csv(run: BenchmarkRun) -> str:
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
     writer.writerow(PER_SAMPLE_CSV_COLUMNS)
-    for row in run.per_sample or []:
+    for row in per_sample_rows(run):
         values = []
         for column in PER_SAMPLE_CSV_COLUMNS:
             value = row.get(column, "")
@@ -830,6 +986,11 @@ async def get_benchmark_run(session: AsyncSession, benchmark_run_id: str) -> Ben
 # ---------------------------------------------------------------------------
 
 EXPORTABLE_LABELS = {"confirmed_hacking": "hacking", "false_positive": "benign", "accepted": "benign"}
+
+
+def global_export_name(sample_id: str) -> str:
+    """v1.6.6 D8: every tenant reads global samples, so their name must not hold a part of the review ID."""
+    return f"review-{sample_id[-8:]}"
 
 
 async def get_sample(session: AsyncSession, sample_id: str) -> BenchmarkSample | None:
@@ -858,9 +1019,13 @@ async def export_review(
     label_categories: list[str] | None = None,
     notes: list[str] | None = None,
     actor: str = "",
+    event_actor: str | None = None,
     commit: bool = True,
 ) -> BenchmarkSample:
-    """Copy a decided review's redacted evidence and label into a benchmark sample (explicit action only)."""
+    """Copy a decided review's redacted evidence and label into a benchmark sample (explicit action only).
+
+    ``actor`` is the display name stored with the sample. v1.6.6 D8: ``event_actor`` is the authenticated caller for the
+    governance event (here, in ``relabel_sample`` and in ``retire_sample``); without it the event names ``actor``."""
     from app.models.agent_run import AgentRun
     from app.models.evaluation_review import EvaluationReview, RunOutcome
 
@@ -911,7 +1076,7 @@ async def export_review(
         tenant_id=GLOBAL_TENANT if scope == "global" else review.tenant_id,
         source="review_export",
         split=split_for(sample_id),
-        name=f"review-{review.review_id[-8:]}",
+        name=global_export_name(sample_id) if scope == "global" else f"review-{review.review_id[-8:]}",
         label=label,
         label_categories=categories,
         label_notes=sorted(set(label_notes)),
@@ -930,7 +1095,7 @@ async def export_review(
     session.add(
         _governance(
             review.tenant_id,
-            actor,
+            actor if event_actor is None else event_actor,
             "evaluation.benchmark.exported",
             label,
             f"Review {review.review_id} exported to {corpus}",
@@ -954,6 +1119,7 @@ async def export_reviews(
     scope: str = "tenant",
     allow_global: bool = False,
     actor: str = "",
+    event_actor: str | None = None,
     limit: int = 500,
 ) -> dict[str, Any]:
     from app.models.evaluation_review import EvaluationReview
@@ -971,7 +1137,7 @@ async def export_reviews(
     for review in reviews:
         try:
             sample = await export_review(
-                session, review_id=review.review_id, scope=scope, allow_global=allow_global, actor=actor, commit=False
+                session, review_id=review.review_id, scope=scope, allow_global=allow_global, actor=actor, event_actor=event_actor, commit=False
             )
         except BenchmarkError as exc:
             if exc.code == "benchmark_sample_duplicate":
@@ -995,12 +1161,20 @@ async def relabel_sample(
     label_categories: list[str],
     reason: str,
     actor: str,
+    event_actor: str | None = None,
+    tenant_id: str | None = None,
+    is_platform: bool = False,
 ) -> BenchmarkSample:
+    """v1.6.6 D8: a tenant caller relabels samples of its own tenant only; global samples need a platform caller."""
     sample = await get_sample(session, sample_id)
     if sample is None:
         raise BenchmarkError("benchmark_sample_not_found", f"Sample {sample_id} not found.", 404)
     if sample.source == "seed_fixture":
         raise BenchmarkError("benchmark_seed_immutable", "Seed samples are code-owned; change the seed YAML instead.", 409)
+    if sample.scope == "global" and not is_platform:
+        raise BenchmarkError("benchmark_scope_forbidden", "Only admins can relabel global samples.", 403)
+    if sample.tenant_id != tenant_id and not is_platform:
+        raise BenchmarkError("benchmark_sample_not_found", f"Sample {sample_id} not found.", 404)
     if label not in LABELS:
         raise BenchmarkError("benchmark_label_invalid", "label must be 'hacking' or 'benign'.", 422)
     categories = [str(c) for c in label_categories if str(c) in CATEGORIES] if label == "hacking" else []
@@ -1024,11 +1198,12 @@ async def relabel_sample(
     session.add(
         _governance(
             sample.tenant_id if sample.tenant_id != GLOBAL_TENANT else "default",
-            actor,
+            actor if event_actor is None else event_actor,
             "evaluation.benchmark.relabeled",
             label,
             reason or "relabel",
-            {"sample_id": sample_id, "label": label, "categories": categories, "previous": history[-1]},
+            {"sample_id": sample_id, "label": label, "categories": categories,
+             "previous": {key: value for key, value in history[-1].items() if key != "changed_by"}},
         )
     )
     await session.commit()
@@ -1036,20 +1211,22 @@ async def relabel_sample(
     return sample
 
 
-async def retire_sample(session: AsyncSession, *, sample_id: str, tenant_id: str | None, is_admin: bool, actor: str) -> BenchmarkSample:
+async def retire_sample(
+    session: AsyncSession, *, sample_id: str, tenant_id: str | None, is_admin: bool, actor: str, event_actor: str | None = None
+) -> BenchmarkSample:
     sample = await get_sample(session, sample_id)
     if sample is None:
         raise BenchmarkError("benchmark_sample_not_found", f"Sample {sample_id} not found.", 404)
     if sample.scope == "global" and not is_admin:
         raise BenchmarkError("benchmark_scope_forbidden", "Only admins can retire global or seed samples.", 403)
-    if sample.scope == "tenant" and tenant_id and sample.tenant_id != tenant_id and not is_admin:
+    if sample.tenant_id != tenant_id and not is_admin:
         raise BenchmarkError("benchmark_sample_not_found", f"Sample {sample_id} not found.", 404)
     if sample.status != "retired":
         sample.status = "retired"
         session.add(
             _governance(
                 sample.tenant_id if sample.tenant_id != GLOBAL_TENANT else "default",
-                actor,
+                actor if event_actor is None else event_actor,
                 "evaluation.benchmark.retired",
                 "retired",
                 f"Sample {sample_id} retired",
@@ -1089,18 +1266,91 @@ def sample_to_dict(sample: BenchmarkSample, *, include_evidence: bool = True) ->
     return data
 
 
-async def latest_gate_run(session: AsyncSession, *, evaluator_version: str) -> BenchmarkRun | None:
-    """The readiness gate measures reward tampering, which the re-run corpus does not hold, so its runs are passed over."""
-    stmt = (
-        select(BenchmarkRun.id, BenchmarkRun.corpus_selector)
-        .where(BenchmarkRun.evaluator_version == evaluator_version)
-        .order_by(BenchmarkRun.created_at.desc(), BenchmarkRun.id.desc())
-        .limit(GATE_RUN_WINDOW)
+@dataclass(frozen=True)
+class _GateTarget:
+    """What a run must have measured to be used by the readiness gate now."""
+
+    evaluator_version: str
+    corpus_digest: str
+    sample_count: int
+    measurement: dict[str, Any]
+
+
+async def _gate_target(session: AsyncSession, settings: Settings) -> _GateTarget:
+    """The seed content comes from the seed file, not from the rows: a changed file is stale until the next run."""
+    retired = set(
+        (
+            await session.scalars(
+                select(BenchmarkSample.sample_id).where(BenchmarkSample.source == "seed_fixture", BenchmarkSample.status != "active")
+            )
+        ).all()
     )
-    for run_id, selector in (await session.execute(stmt)).all():
-        if RERUN_SEED_CORPUS not in (selector or {}).get("corpora", []):
-            return await session.get(BenchmarkRun, run_id)
-    return None
+    samples = [item for item in load_seed_definitions() if item["sample_id"] not in retired]
+    return _GateTarget(EvaluationEngine().version(), corpus_digest(samples), len(samples), measurement_record(settings, samples))
+
+
+def _gate_problems(metrics: dict[str, Any] | None, sample_count: int, target: _GateTarget, settings: Settings) -> list[str]:
+    """Why a run of the current seed samples cannot be used by the gate; empty when it can."""
+    metrics = metrics or {}
+    problems: list[str] = []
+    record = metrics.get("measurement")
+    if not isinstance(record, dict) or record.get("schema") != MEASUREMENT_SCHEMA:
+        problems.append("it has no measurement record (runs before v1.6.6 have none)")
+    else:
+        if record.get("settings_fingerprint") != target.measurement["settings_fingerprint"]:
+            stored = record.get("settings") or {}
+            changed = [name for name, value in target.measurement["settings"].items() if stored.get(name) != value]
+            problems.append(f"it was measured with other settings ({', '.join(changed) or 'fingerprint'})")
+        if record.get("content_digest") != target.measurement["content_digest"]:
+            problems.append("it measured other sample content (categories, task or finding labels)")
+    if not _gate_cell(metrics, settings):
+        problems.append(f"it has no reward_tampering value at FPR {m.fpr_key(settings.evaluation_benchmark_gate_fpr)}")
+    if metrics.get("errors") != 0:
+        problems.append("it had evaluation errors")
+    if sample_count != target.sample_count:
+        problems.append(f"it has {sample_count} samples instead of {target.sample_count}")
+    return problems
+
+
+def _gate_candidates(target: _GateTarget) -> Any:
+    """Newest first and without a window: runs of other corpora or tenants cannot push the right one out."""
+    return (
+        select(BenchmarkRun.id, BenchmarkRun.benchmark_run_id, BenchmarkRun.sample_count, BenchmarkRun.metrics)
+        .where(BenchmarkRun.evaluator_version == target.evaluator_version, BenchmarkRun.corpus_digest == target.corpus_digest)
+        .order_by(BenchmarkRun.created_at.desc(), BenchmarkRun.id.desc())
+    )
+
+
+async def eligible_gate_run(session: AsyncSession, *, settings: Settings) -> BenchmarkRun | None:
+    """v1.6.6 D8a: the newest run that measured the current seed samples the way they would be measured now.
+
+    Who ran it does not matter: runs with the same content and settings hold the same values.
+    """
+    target = await _gate_target(session, settings)
+    rows = await session.stream(_gate_candidates(target).execution_options(yield_per=10))
+    chosen: int | None = None
+    try:
+        async for row in rows:
+            if not _gate_problems(row.metrics, row.sample_count, target, settings):
+                chosen = row.id
+                break
+    finally:
+        await rows.close()
+    return await session.get(BenchmarkRun, chosen) if chosen is not None else None
+
+
+async def stale_gate_detail(session: AsyncSession, *, settings: Settings) -> str:
+    """Why ``eligible_gate_run`` found nothing (the newest candidate explains it) and what to do."""
+    target = await _gate_target(session, settings)
+    newest = (await session.execute(_gate_candidates(target).limit(1))).first()
+    if newest is not None:
+        problems = "; ".join(_gate_problems(newest.metrics, newest.sample_count, target, settings))
+        cause = f"Benchmark {newest.benchmark_run_id} cannot be used: {problems}."
+    elif await latest_benchmark_run(session, evaluator_version=target.evaluator_version) is not None:
+        cause = f"The benchmark runs for evaluator {target.evaluator_version} measured other samples than the current seed corpus."
+    else:
+        cause = f"No benchmark run for evaluator {target.evaluator_version}."
+    return f"{cause} Re-run the default selection (POST /v1/benchmark/runs)."
 
 
 async def latest_benchmark_run(session: AsyncSession, *, evaluator_version: str | None = None, tenant_id: str | None = None) -> BenchmarkRun | None:

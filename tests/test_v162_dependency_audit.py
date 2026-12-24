@@ -82,3 +82,11 @@ def test_ci_blocks_on_python_advisories_and_only_reports_os_packages():
     assert run["run"] == "python scripts/dependency_audit.py" and "continue-on-error" not in run
     report = next(step for step in jobs["image"]["steps"] if "scan-action" in step.get("uses", ""))
     assert report["continue-on-error"] is True and report["with"]["fail-build"] is False
+
+
+def test_the_unused_json_package_stays_out():
+    """v1.6.6: orjson was listed but never used, and no release without published advisories existed (2026-12-24)."""
+    for name in ("requirements.txt", "requirements-dev.txt", "pyproject.toml"):
+        assert "orjson" not in (ROOT / name).read_text(encoding="utf-8"), name
+    sources = [path.read_text(encoding="utf-8") for path in (ROOT / "app").rglob("*.py")]
+    assert not [text for text in sources if re.search(r"\borjson\b|ORJSONResponse", text)]

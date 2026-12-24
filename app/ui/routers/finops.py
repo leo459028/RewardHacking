@@ -43,6 +43,7 @@ from app.schemas.finops import (
     CostAdjustmentCreateRequest,
     PricingCatalogUpdateRequest,
 )
+from app.services.finops.pricing import _price_visible_to
 from app.services.pricing_import import apply_pricing_seed, dry_run_pricing_seed, load_pricing_seed
 from app.services.run_state import RunStateStore
 from app.ui.security import (
@@ -51,6 +52,7 @@ from app.ui.security import (
     ensure_permission,
     ensure_tenant_access,
     needs,
+    principal_of,
     scoped_tenant,
 )
 from app.ui.routes import dashboard_auth, templates
@@ -85,7 +87,9 @@ async def dashboard_costs(
         mcp_server_id=mcp_server_id or None,
     )
     leases = await list_tenant_token_leases(session, state_store, tenant_id=selected_tenant)
-    pricing = await list_pricing_items(session)
+    # v1.6.6 D5b: the rule of the API price lists; platform users see the whole catalog, whichever tenant they selected.
+    price_tenant = None if principal_of(request).is_platform else selected_tenant
+    pricing = [item for item in await list_pricing_items(session) if _price_visible_to(item, price_tenant)]
     violations = await list_budget_violations(
         session,
         tenant_id=selected_tenant,

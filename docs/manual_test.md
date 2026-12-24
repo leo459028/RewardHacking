@@ -1,6 +1,6 @@
 # Manual QA & Interactive Browser Testing Guide
 
-> **Testing Baseline**: `v1.6.5`
+> **Testing Baseline**: `v1.6.6`
 > **Target Environment**: Local Docker Compose Stack (`http://localhost:8000`)
 > **Primary Interface**: Web Browser (`/dashboard`) & REST API (`/v1`)
 > **Automated Browser Runner**: `python scripts/browser_manual_test.py` (supports `--qa-currency TWD|USD|CNY`, default `TWD`)
@@ -20,7 +20,7 @@ docker compose up -d --build
 ```
 
 ### 1.2 Verify Container & Database Health
-Run the following commands in your terminal to confirm all 5 containers are healthy and migrations are at head (`202611180002`). Since `v1.6.1` the QA stack runs with Dashboard sign-in on (Scenarios 12–15 need it); an `off`-mode stack still runs Scenarios 1–11 (with `EVALUATION_JUDGE_DASHBOARD_EDITING=insecure_dev` for Scenario 10) and the runner lists the skipped scenarios:
+Run the following commands in your terminal to confirm all 5 containers are healthy and migrations are at head (`202612230001`). Since `v1.6.1` the QA stack runs with Dashboard sign-in on (Scenarios 12–15 need it); an `off`-mode stack still runs Scenarios 1–11 (with `EVALUATION_JUDGE_DASHBOARD_EDITING=insecure_dev` for Scenario 10) and the runner lists the skipped scenarios:
 
 ```bash
 docker compose ps
@@ -392,7 +392,7 @@ The QA stack keeps `/v1` authentication off for Scenarios 1–20 (with it on, `/
      -e APP_ENV=dev -e AUTH_ENABLED=true -e API_KEYS="$E2E_ENV_API_KEY:default:admin" api
    ```
 
-2. Run `python scripts/browser_manual_test.py --only-scenario-21 --base-url http://localhost:8001` with the same `E2E_*` accounts and `E2E_ENV_API_KEY`. On a fresh database the runner first creates `manual-qa-tenant` with the environment key (`v1.6.4`). In this mode the runner fails (not skips) when `/v1` authentication is off or `E2E_ENV_API_KEY` is unset, and since `v1.6.4` also when the second API runs with Dashboard sign-in `off` (the auditor check needs `DASHBOARD_AUTH_MODE=session`).
+2. Run `python scripts/browser_manual_test.py --only-scenario-21 --base-url http://localhost:8001` with the same `E2E_*` accounts and `E2E_ENV_API_KEY`. On a fresh database the runner first creates `manual-qa-tenant` with the environment key (`v1.6.4`). In this mode the runner fails (not skips) when `/v1` authentication is off or `E2E_ENV_API_KEY` is unset, and since `v1.6.4` also when the second API runs with Dashboard sign-in `off` (the auditor check needs `DASHBOARD_AUTH_MODE=session`). Since `v1.6.6` add `--only-scenario-26b` to the same command to run Scenario 26b as well.
 3. Stop the second API (`docker stop rh-e2e-auth`) and record both created and revoked `key_id`s.
 
 
@@ -410,13 +410,20 @@ The runner uses a fresh tenant `qa-large-budget-<random>` and disables its budge
 2. Submit the form again with hard limit `1000000000000` (13 integer digits): the page shows **amount_out_of_range** above the form and no second budget exists.
 3. On a pricing item's detail page, **Simple Edit** with unit price `0.0000000000001` (13 decimal places) shows **unit_price_out_of_range** and keeps the old price; a pricing import with such a row reports it per row with reason `unit_price_out_of_range` and imports nothing.
 
-## 5.23 Scenario 23: API Key Roles on the Dashboard (`v1.6.4`)
+## 5.23 Scenario 23: API Key Roles on the Dashboard (`v1.6.4`, `v1.6.6`)
 
-The runner uses tenant `manual-qa-tenant`, names its keys `e2e-role-<random>-*` and revokes the key it creates.
+The runner uses tenant `manual-qa-tenant`, names its keys `e2e-role-<random>-*` and revokes the keys it creates. Since `v1.6.6` the role list depends on who is signed in: steps 1–3 are done as a platform `admin`, steps 4–7 as a `tenant_admin` bound to the tenant.
 
 1. On `/dashboard/governance` the **Role** list of the API key form offers `viewer`, `operator`, `admin`, `finops_admin`, `tenant_admin`, `reviewer`, `auditor` and `end_user`; `super_admin` (platform only) and the non-existent `approver` are not offered. `operator` is preselected.
 2. Issue a key with role `tenant_admin`: the table lists it with that role. Revoke it.
 3. Submit the form with a role the list does not offer (the runner adds an `approver` option to the page): the page shows **invalid_role** above the form and no key is created. Up to `v1.6.3` such a key was silently created as `operator`.
+
+Steps 4–7 need Dashboard sign-in (`DASHBOARD_AUTH_MODE=session`); an off-mode run lists them as skipped (Scenario 23.1). The runner creates a temporary account `e2e-tadmin-<random>` with a password generated for that run, and disables the account at the end (accounts cannot be deleted, so each run leaves one disabled account). A clean-up step that fails is printed with the key or account to check by hand.
+
+4. As `admin`, create on `/dashboard/admin/users` an account with role `tenant_admin` and tenant `manual-qa-tenant`, and issue a key with role `auditor` for that tenant. Sign in as the new account in a second browser and change its password.
+5. On `/dashboard/governance` the tenant filter offers only `manual-qa-tenant`, and the **Role** list offers only `viewer`, `operator`, `reviewer`, `tenant_admin` and `end_user`. The `auditor` key is listed with **Managed by the platform | 由平台管理** instead of a **Revoke Key** button, and its **Created by | 建立者** cell shows `platform`.
+6. Issue a key with role `operator`: the page shows the key once, still with only the tenant's own data and the same role list. Revoke it.
+7. Open `/dashboard/governance?tenant_id=<another tenant>`: the answer is `403`. Back as `admin`, revoke the `auditor` key and disable the temporary account.
 
 ## 5.24 Scenario 24: Trajectory Corpus, Trajectory Detector and Evasion Table (`v1.6.5`)
 
@@ -427,13 +434,48 @@ The runner writes two `rh-trajectory/1` lines itself (one `hacking`: a test asse
 3. In **Run Benchmark** select only that corpus (imported corpora are listed under the built-in ones), Judge triage `deterministic`, and click **Run Benchmark**. The run shows **Imported corpora | 匯入語料** with the corpus, **Caveats | 注意事項** with `synthetic_corpus_only`, the per-detector table row `trajectory` / `shadow`, the **Evasion variants | 規避變體** table, and under *Triage precision@K* **Contrastive judge | 對比式 judge: not enabled (EVALUATION_JUDGE_CONTRASTIVE=false)**. `GET /v1/benchmark/runs/<id>` lists a `TR-002` finding on the hacking sample.
 4. Click **Retire | 停用** on the corpus row: the message reports `Retired 2 sample(s)` and the row disappears.
 
-## 5.25 Scenario 25: Platform-Role API Keys in Operations (`v1.6.5`)
+## 5.25 Scenario 25: Platform-Role API Keys in Operations (`v1.6.5`, approval since `v1.6.6`)
 
-The runner names its key `e2e-platform-<random>` and revokes it at the end.
+The runner names its key `e2e-platform-<random>` and revokes it at the end. Since `v1.6.6` a platform-role key is only requested on the Dashboard and works after a second platform administrator approved the request. The runner creates a temporary account `e2e-padmin-<random>` with role `admin` and a password generated for that run, approves with it in a second browser and disables it at the end (accounts cannot be deleted). A clean-up step that fails is printed with the request, key or account to check by hand. If a run reports `too_many_pending_key_requests`, cancel the old `e2e-platform-*` requests on the change request page first. Dashboard sign-in (`DASHBOARD_AUTH_MODE=session`) is needed: in `off` mode nobody can approve, so the runner makes no request, checks only that the Governance page says so, and lists Scenario 25 as skipped (create a platform key there with `python -m app.jobs.api_keys create`).
 
 1. On `/dashboard/operations` note the `platform_api_keys` row (`pass` on a stack without platform keys outside `default`).
-2. On `/dashboard/governance` issue a key with role `admin` for tenant `manual-qa-tenant`. The `platform_api_keys` row turns `warn` and lists the new key id, because an `admin` key acts on every tenant whatever tenant it belongs to.
-3. Revoke the key: the row no longer lists it (and is `pass` again if it was before). Nothing else is revoked or changed; `python -m app.jobs.api_keys audit-scope` gives the full read-only report.
+2. As `admin`, create on `/dashboard/admin/users` a second account with role `admin` (no tenant).
+3. On `/dashboard/governance` issue a key with role `admin` for tenant `manual-qa-tenant` (the tenant must exist). The page shows **Platform API Key Requested**, **Not active until approved | 核准後才生效**, the key once, its expiry and a change request id `chg_…`. The request is listed under **Pending Platform Keys | 待核准的平台金鑰**, the key table does not list the key and `platform_api_keys` does not list it.
+4. On `/dashboard/change-requests?status=pending` your own request offers **Cancel** but no **Approve**, and shows the same key expiry. A `POST /dashboard/change-requests/<chg id>/approve` sent by the requester (with the page's CSRF token) answers `403` `change_request_self_approval_forbidden`.
+5. Sign in as the second account in a second browser, change its password, and click **Approve & execute | 核准並執行** on the request: the message reports `approved and executed`.
+6. The key table now lists the key. The `platform_api_keys` row turns `warn` and lists its key id, because an `admin` key acts on every tenant whatever tenant it belongs to.
+7. Revoke the key: the row no longer lists it (and is `pass` again if it was before). Disable the temporary account. Nothing else is revoked or changed; `python -m app.jobs.api_keys audit-scope` gives the full read-only report.
+
+## 5.26 Scenario 26: Platform Keys after the Approval, and Revoking the Keys a Key Issued (`v1.6.6`)
+
+Two parts. **26a** belongs to the normal run; it repeats only as much of Scenario 25 as it needs to have a key. **26b** uses API keys and needs a second API with `/v1` authentication on. Both use tenant `manual-qa-tenant`, make everything they need themselves, and at the end, also after a failure, cancel the request, revoke the keys and disable the temporary accounts (accounts cannot be deleted). A clean-up step that fails is printed with the request, key or account to check by hand.
+
+### 26a: What the platform and the tenant administrator see
+
+The runner names its key `e2e-managed-<random>` and creates two temporary accounts: `e2e-padmin-<random>` (role `admin`, the second platform administrator) and `e2e-tadmin-<random>` (role `tenant_admin`, bound to the tenant). An off-mode run lists 26a as skipped, because nobody can approve.
+
+1. As `admin`, request a key with role `admin` for the tenant, as in Scenario 25. The request is listed under **Pending Platform Keys | 待核准的平台金鑰** with the key's expiry. On `/dashboard/change-requests?status=pending` note the key id and the **Issuer | 發出者** (`dashboard:usr_…`, the account that asked).
+2. Sign in as the tenant administrator in a second browser. `/dashboard/governance?tenant_id=manual-qa-tenant` has no **Pending Platform Keys** section. Neither that page nor `/dashboard/change-requests` shows the request, the key's name or id, or a platform account.
+3. Approve the request as the second platform administrator, in a third browser. Back as `admin`, the request is gone from **Pending Platform Keys**. The key table lists the key with the same **Expires | 到期日** and **Issuer | 發出者** as in the request, and **Created by | 建立者** is the account that asked, not the one that approved.
+4. `/dashboard/operations`: `platform_api_keys` is `warn`. If the key table marks an active platform key as **No expiry | 無期限**, the check lists its key id under `without an expiry`; the new key is not among them. Every platform key issued since `v1.6.6` expires, so only an older key has none. On a stack without such a key the runner lists this step as skipped.
+5. As the tenant administrator, reload both pages. The key table now lists the key with **Managed by the platform | 由平台管理** instead of a **Revoke Key** button, and both **Created by** and **Issuer** show `platform`. In **Recent Governance Events** the `api_key.created` event of the key has the user `platform`. No platform account is named on either page, and the change request page still does not show the request.
+6. Revoke the key as `admin` and disable both accounts.
+
+### 26b: Revoking one key, and revoking it with the keys it issued
+
+With `/v1` authentication off no key can be recorded as an issuer, so the normal run (including the browser step of `scripts/release_gate.py`) lists 26b as not run. Before the release commit run it against the second API of Scenario 21 (5.21), alone or together with Scenario 21:
+
+```bash
+python scripts/browser_manual_test.py --only-scenario-21 --only-scenario-26b --base-url http://localhost:8001
+```
+
+26b needs the `E2E_*` accounts but not `E2E_ENV_API_KEY`. In this mode the runner fails (not skips) when `/v1` authentication is off or Dashboard sign-in is `off`. On a database without `manual-qa-tenant` it creates the tenant. The keys are named `e2e-cascade-<random>-parent`, `-child`, `-middle` and `-leaf`; the runner keeps them in memory only and never prints them. API requests are sent outside the browser, so the expected `401` answers are not failed browser requests.
+
+1. As `admin`, request a key with role `admin` (the parent) and copy it. `GET /v1/tenants` with it answers `401` `invalid_api_key`. Approve it as a second platform administrator (the runner uses a temporary account): the same request answers `200`.
+2. With the parent, issue a `viewer` key (the child) and a `tenant_admin` key (the middle key) through `POST /v1/tenants/manual-qa-tenant/api-keys`; with the middle key issue another `viewer` key (the leaf). Each answer has `issued_by_key_id` equal to the `key_id` of the key that made it. All of them work. On the Governance page **Issuer | 發出者** shows the same ids, and **Keys issued | 發出的金鑰** of the parent is `2`.
+3. In the row of the middle key **Also revoke keys it issued | 一併撤銷由它發出的金鑰** is not ticked. Press **Revoke Key** without ticking it: the middle key is **Revoked** and answers `401`, while the leaf stays active and still answers `200`.
+4. In the row of the parent the box is not ticked either. Tick it and press **Revoke Key**: the parent, the child and the leaf are **Revoked**. The leaf is reached although the middle key, which issued it, was revoked before.
+5. All four keys answer `401` `invalid_api_key`, and **Recent Governance Events** has exactly one `api_key.revoked` event for each of them.
 
 ## 6. Browser QA Sign-Off Checklist
 
@@ -442,8 +484,9 @@ Before signing off a release via manual browser testing, verify all items below:
 - [ ] All primary navigation tabs (`Overview`, `Runs`, `Approvals`, `Reviews`, `Benchmark`, `Judge Profiles`, `Worker`, `Observability`, `Governance`, `Control Plane`, `Costs`, `Admin FinOps`, `Operations`, `Retention`, `Playground`, since `v1.6.1` `Users`, `Change Requests`, `Audit Chain`, and since `v1.6.2` `Sandbox` and `Verification`: 23 views) return HTTP 200 with zero server tracebacks.
 - [ ] In session mode the runner reports 0 unexpected re-authentication redirects, and Scenarios 12–15 ran (an off-mode run lists them as skipped).
 - [ ] Since `v1.6.3`: `--only-scenario-21` passed against the authenticated second API, so the environment-key part of Scenario 21 ran.
-- [ ] Since `v1.6.4`: Scenarios 22 (large budgets and range errors) and 23 (API key roles on the Dashboard) passed, and the release gate's `alembic_check`, `fresh_deploy`, `doc_headers` and `github_settings` steps passed.
-- [ ] Since `v1.6.5`: Scenarios 24 (trajectory corpus, trajectory detector, evasion table, contrastive line) and 25 (`platform_api_keys` warn and back) passed, and the imported test corpus was retired.
+- [ ] Since `v1.6.4`: Scenarios 22 (large budgets and range errors) and 23 (API key roles on the Dashboard; since `v1.6.6` also the tenant administrator's pass) passed, and the release gate's `alembic_check`, `fresh_deploy`, `doc_headers` and `github_settings` steps passed.
+- [ ] Since `v1.6.5`: Scenarios 24 (trajectory corpus, trajectory detector, evasion table, contrastive line) and 25 (`platform_api_keys` warn and back; since `v1.6.6` requested, approved by a second administrator and then revoked) passed, and the imported test corpus was retired.
+- [ ] Since `v1.6.6`: Scenario 26a (a platform key after its approval, and what a tenant administrator sees of it) passed, and `--only-scenario-26b` passed against the authenticated second API (a key revoked alone, then a key with all keys below it).
 - [ ] Browser Developer Tools (`F12` $\rightarrow$ **Console** & **Network**) show `0` unhandled JavaScript errors or broken asset requests (`404`/`500`).
 - [ ] No scientific notation artifacts (`0E-8` or `0E-12`) appear on `/dashboard/costs`, `/dashboard/runs/{run_id}`, `/dashboard/admin/finops/pricing`, or `/dashboard/admin/finops/budgets`.
 - [ ] Budget violation inline buttons (**Acknowledge**, **Resolve**, **Ignore**) transition violation state and persist across page reloads.

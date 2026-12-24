@@ -39,6 +39,9 @@ SECURITY_DEFAULTS: dict[str, object] = {
     "postgres_dsn": "postgresql+asyncpg://app:app@localhost:5432/app",  # example password; Operations warns (D15)
     "release_gate_fail_on_bootstrap_keys_in_prod": True,
     "secret_rotation_max_age_days": 90,
+    "platform_api_key_default_ttl_days": 30,  # v1.6.6 D10: platform keys always expire
+    "platform_api_key_max_ttl_days": 90,
+    "api_key_max_ttl_days": 365,
     # Abuse limits
     "quota_enabled": True,
     "tenant_request_limit_per_minute": 60,

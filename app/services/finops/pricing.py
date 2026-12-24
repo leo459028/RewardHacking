@@ -379,6 +379,22 @@ async def get_pricing_item(session: AsyncSession, pricing_id: str) -> PricingCat
     return await session.scalar(select(PricingCatalog).where(PricingCatalog.pricing_id == pricing_id))
 
 
+def _is_tenant_price(item: PricingCatalog) -> bool:
+    """A price agreed for one tenant (``scope_id``), not a price of the installation."""
+    return item.scope_type in {"tenant_override", "contract"} or item.is_tenant_override
+
+
+def _price_visible_to(item: PricingCatalog, tenant_id: str | None) -> bool:
+    """v1.6.6 D5b: may a catalog reader of ``tenant_id`` see this row; ``None`` reads the whole catalog.
+
+    A row that names a tenant is for that tenant only, whatever its type. A tenant price without a ``scope_id`` belongs
+    to nobody in particular, so a tenant does not see it.
+    """
+    if tenant_id is None:
+        return True
+    return item.scope_id == tenant_id if item.scope_id else not _is_tenant_price(item)
+
+
 async def _lookup_pricing(session: AsyncSession, usage: UsageEvent) -> PricingCatalog | None:
     if usage.provider == "internal":
         await ensure_default_pricing(session)
@@ -389,7 +405,8 @@ async def _lookup_pricing(session: AsyncSession, usage: UsageEvent) -> PricingCa
                 PricingCatalog.is_active.is_(True),
             )
         )
-        if explicit is not None:
+        # v1.6.6 D5b: the ID comes from the caller. Another tenant's price counts as an unknown ID: normal lookup below.
+        if explicit is not None and explicit.scope_id in {"", usage.tenant_id}:
             return explicit
 
     usage_token_type = _token_type_for_usage(usage)

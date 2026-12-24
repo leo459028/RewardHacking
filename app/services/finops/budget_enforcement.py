@@ -486,6 +486,7 @@ async def apply_budget_enforcement_to_run(
             None,
             run_id=run.run_id,
             tenant_id=run.tenant_id,
+            only_tenant_id=run.tenant_id or None,
             reason=reason,
         )
 

@@ -64,8 +64,10 @@ CI_FILE_PATTERNS: tuple[str, ...] = (
     "bitbucket-pipelines.yml",
 )
 
+# v1.6.6 D8: starts at the keyword (first letters in the lookahead), so the cost is linear. A name before it needs no
+# match of its own: a keyword starts with a word character, so its name always reaches back to a word boundary.
 _KV_SECRET_PATTERN = re.compile(
-    r"(?i)\b([\w-]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|token))"
+    r"(?i)(?=[acprst])(api[_-]?key|secret|password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|token)"
     r"(\s*[:=]\s*)([\"']?)([^\s\"',;]{6,})"
 )
 _UNSAFE_XML_PATTERN = re.compile(r"<!\s*(doctype|entity)", re.IGNORECASE)

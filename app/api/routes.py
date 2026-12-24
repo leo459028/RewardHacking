@@ -1,9 +1,8 @@
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from prometheus_client import generate_latest
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse
 
 from app.api.deps import (
     get_control_plane_planner,
@@ -21,23 +20,10 @@ from app.observability.metrics import (
     REQUESTS_TOTAL,
 )
 from app.schemas.agent import AgentRequest, AgentResponse
-from app.schemas.audit import (
-    ApprovalDecisionRequest,
-    DashboardSummaryResponse,
-    DlqResolveRequest,
-    ExpireStaleApprovalsResponse,
-    RunRecord,
-    ToolExecutionRecord,
-    WorkerAttemptRecord,
-)
 from app.schemas.control_plane import (
-    ExecutionPlanRecord,
-    ExecutionPlanStepRecord,
     McpBreakerRecord,
     McpServerCreateRequest,
     McpServerRecord,
-    ReplayBundleResponse,
-    RunTraceResponse,
     ToolBreakerActionRequest,
     ToolArgumentValidationRequest,
     ToolArgumentValidationResponse,
@@ -47,11 +33,6 @@ from app.schemas.control_plane import (
     WorkflowDefinitionCreateRequest,
     WorkflowDefinitionRecord,
 )
-from app.schemas.checkpoint import (
-    ResumeRunRequest,
-    ResumeRunResponse,
-    RunCheckpointRecord,
-)
 from app.services.events import EventPublisher
 from app.services.auth import (
     AuthContext,
@@ -60,20 +41,10 @@ from app.services.auth import (
     require_role,
 )
 from app.services.audit_log import (
-    ApprovalStateError,
-    apply_approval_decision,
-    dashboard_summary,
-    expire_stale_approvals,
     get_tenant,
     get_run,
-    list_approvals,
-    list_runs,
-    list_tool_executions,
-    list_worker_attempts,
     persist_governance_event,
     persist_orchestration_result,
-    requeue_dlq_run,
-    resolve_dlq_run,
 )
 from app.services.mcp_gateway import (
     get_mcp_server_map,
@@ -92,7 +63,6 @@ from app.services.quota import (
     check_tool_quotas,
     check_user_request_quota,
 )
-from app.services.verification.metrics import refresh as refresh_sandbox_metrics
 from app.services.run_state import RunStateStore
 from app.services.control_plane import (
     ControlPlanePlanner,
@@ -103,24 +73,18 @@ from app.services.control_plane import (
     list_tool_definitions,
     list_workflow_definitions,
     persist_execution_plan,
-    step_to_dict,
     tool_to_dict,
     workflow_to_dict,
 )
 from app.services.checkpoint import (
-    checkpoint_to_dict,
-    list_run_checkpoints,
     persist_run_checkpoint,
-    resume_run_from_checkpoint,
 )
 from app.services.finops import (
-    acquire_run_budget_lease,
-    record_checkpoint_usage,
     record_submit_usage,
 )
 from app.services.orchestrator import OrchestrationResult
 from app.workers.producer import make_event
-from app.api.common import _actor, _query_tenant, _trace_id, raise_if_purged, run_missing
+from app.api.common import _actor, _trace_id
 
 router = APIRouter(prefix="/v1", tags=["agent"])
 
@@ -182,34 +146,6 @@ def _tool_record(payload: dict) -> ToolDefinitionRecord:
     )
 
 
-def _execution_plan_record(plan) -> ExecutionPlanRecord:
-    return ExecutionPlanRecord(
-        plan_id=plan.plan_id,
-        run_id=plan.run_id,
-        tenant_id=plan.tenant_id,
-        trace_id=plan.trace_id,
-        workflow_id=plan.workflow_id,
-        workflow_version=plan.workflow_version,
-        status=plan.status,
-        model_route=plan.model_route,
-        selected_tools=plan.selected_tools,
-        steps=plan.steps,
-        approval_gates=plan.approval_gates,
-        policy_snapshot=plan.policy_snapshot,
-        trace_metadata=plan.trace_metadata,
-        created_at=plan.created_at,
-        updated_at=plan.updated_at,
-    )
-
-
-def _execution_plan_step_record(step) -> ExecutionPlanStepRecord:
-    return ExecutionPlanStepRecord(**step_to_dict(step))
-
-
-def _checkpoint_record(checkpoint) -> RunCheckpointRecord:
-    return RunCheckpointRecord(**checkpoint_to_dict(checkpoint))
-
-
 def _resume_cursor_for_status(status: str) -> str:
     if status == "queued":
         return "worker_queue"
@@ -260,19 +196,7 @@ async def readyz(session: AsyncSession = Depends(get_session)):
     return {"status": "ready"}
 
 
-@router.get("/metrics")
-async def metrics(
-    request: Request, auth_context: AuthContext = Depends(get_auth_context), session: AsyncSession = Depends(get_session)
-):
-    require_role(auth_context, "viewer", "operator", "admin")
-    await refresh_sandbox_metrics(session)  # v1.6.2: sandbox-runner has no metrics endpoint of its own
-    # v1.6.0 D8: OpenMetrics (with trace exemplars) on request; the default text format is unchanged.
-    if "application/openmetrics-text" in request.headers.get("accept", ""):
-        from prometheus_client import REGISTRY
-        from prometheus_client.openmetrics.exposition import CONTENT_TYPE_LATEST, generate_latest as generate_openmetrics
-
-        return Response(generate_openmetrics(REGISTRY), media_type=CONTENT_TYPE_LATEST)
-    return Response(generate_latest(), media_type="text/plain; version=0.0.4")
+# v1.6.6 D4a: /metrics and /dashboard/summary moved to app/api/routers/monitoring.py.
 
 
 @router.get("/control-plane/workflows", response_model=list[WorkflowDefinitionRecord])
@@ -1001,379 +925,19 @@ async def submit_agent_request_with_details(
     }
 
 
-@router.get("/approvals", response_model=list[RunRecord])
-async def get_approvals(
-    status: str | None = None,
-    reviewer: str | None = None,
-    expired: bool | None = None,
-    tenant_id: str | None = None,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")
-    tenant_id = _query_tenant(tenant_id, auth_context)
-    return await list_approvals(
-        session,
-        status=status,
-        reviewer=reviewer,
-        expired=expired,
-        tenant_id=tenant_id,
-    )
+# v1.6.6 D4a: /approvals* moved to app/api/routers/approvals.py.
 
 
-@router.post("/approvals/{run_id}/decision", response_model=RunRecord)
-async def decide_approval(
-    run_id: str,
-    decision: ApprovalDecisionRequest,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-    state_store: RunStateStore = Depends(get_state_store),
-    event_publisher: EventPublisher = Depends(get_event_publisher),
-):
-    require_role(auth_context, "operator", "admin")
-    try:
-        run = await apply_approval_decision(session, run_id, decision)
-    except ApprovalStateError as exc:
-        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc), "status": exc.status}) from exc
-    if run is None:
-        raise HTTPException(status_code=404, detail="Run not found.")
-    _query_tenant(run.tenant_id, auth_context)
-    if decision.decision == "deny":
-        await state_store.release_token_lease(
-            run.tenant_id,
-            run.run_id,
-            status="released",
-            reason=run.decision_reason,
-        )
-    elif decision.decision == "approve_once":
-        await acquire_run_budget_lease(
-            session,
-            state_store,
-            run=run,
-            plan=await get_execution_plan_for_run(session, run.run_id),
-        )
-        await session.commit()
-        await session.refresh(run)
-    await state_store.set_run_state(run.run_id, run.status)
-    if run.status == "queued":
-        event = make_event("agent.requested", run.run_id, {"request": run.request_payload})
-        await event_publisher.publish(get_settings().kafka_request_topic, run.run_id, event)
-    return run
+# v1.6.6 D4a: /runs and /runs/{run_id}* moved to app/api/routers/runs.py.
 
 
-@router.get("/runs", response_model=list[RunRecord])
-async def get_runs(
-    status: str | None = None,
-    task_type: str | None = None,
-    tenant_id: str | None = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    tenant_id = _query_tenant(tenant_id, auth_context)
-    return await list_runs(
-        session,
-        status=status,
-        task_type=task_type,
-        tenant_id=tenant_id,
-        limit=limit,
-        offset=offset,
-    )
-
-
-@router.get("/runs/{run_id}/execution-plan", response_model=ExecutionPlanRecord)
-async def get_run_execution_plan(
-    run_id: str,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")
-    plan = await get_execution_plan_for_run(session, run_id)
-    if plan is None:
-        await raise_if_purged(session, run_id, auth_context)
-        raise HTTPException(status_code=404, detail="Execution plan not found.")
-    return _execution_plan_record(plan)
-
-
-@router.get("/runs/{run_id}/trace", response_model=RunTraceResponse)
-async def get_run_trace(
-    run_id: str,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")
-    run = await get_run(session, run_id)
-    if run is None:
-        raise await run_missing(session, run_id, auth_context)
-    _query_tenant(run.tenant_id, auth_context)
-    plan = await get_execution_plan_for_run(session, run_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="Execution plan not found.")
-    steps = await list_execution_plan_steps(session, run_id)
-    return RunTraceResponse(
-        trace_id=plan.trace_id or run.request_payload.get("metadata", {}).get("trace_id", ""),
-        trace_metadata=plan.trace_metadata,
-        run={
-            "run_id": run.run_id,
-            "tenant_id": run.tenant_id,
-            "status": run.status,
-            "task_type": run.task_type,
-            "created_at": run.created_at,
-            "updated_at": run.updated_at,
-        },
-        execution_plan=_execution_plan_record(plan).model_dump(),
-        steps=[_execution_plan_step_record(step) for step in steps],
-    )
-
-
-@router.get("/runs/{run_id}/replay-bundle", response_model=ReplayBundleResponse)
-async def get_run_replay_bundle(
-    run_id: str,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")
-    run = await get_run(session, run_id)
-    if run is None:
-        raise await run_missing(session, run_id, auth_context)
-    _query_tenant(run.tenant_id, auth_context)
-    plan = await get_execution_plan_for_run(session, run_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="Execution plan not found.")
-    steps = await list_execution_plan_steps(session, run_id)
-    trace_id = plan.trace_id or run.request_payload.get("metadata", {}).get("trace_id", "")
-    return ReplayBundleResponse(
-        trace_context={
-            "trace_id": trace_id,
-            **plan.trace_metadata,
-        },
-        run={
-            "run_id": run.run_id,
-            "tenant_id": run.tenant_id,
-            "user_id": run.user_id,
-            "task_type": run.task_type,
-            "status": run.status,
-            "request_payload": run.request_payload,
-            "execution_output": run.execution_output,
-            "evaluation_summary": run.evaluation_summary,
-            "created_at": run.created_at,
-            "updated_at": run.updated_at,
-        },
-        policy_decision=dict(run.evaluation_summary.get("policy", plan.policy_snapshot)),
-        execution_plan=_execution_plan_record(plan).model_dump(),
-        step_audit=[_execution_plan_step_record(step) for step in steps],
-        tool_references=plan.selected_tools,
-        limitations={
-            "automatic_replay": False,
-            "external_export": False,
-            "note": "V1.4 keeps the auditable replay bundle and adds dry-run replay attempts without re-executing real tools.",
-        },
-    )
-
-
-@router.get("/runs/{run_id}/checkpoints", response_model=list[RunCheckpointRecord])
-async def get_run_checkpoints(
-    run_id: str,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")
-    run = await get_run(session, run_id)
-    if run is None:
-        raise await run_missing(session, run_id, auth_context)
-    _query_tenant(run.tenant_id, auth_context)
-    return [_checkpoint_record(item) for item in await list_run_checkpoints(session, run_id=run_id)]
-
-
-@router.post("/runs/{run_id}/resume", response_model=ResumeRunResponse)
-async def post_run_resume(
-    run_id: str,
-    payload: ResumeRunRequest,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-    state_store: RunStateStore = Depends(get_state_store),
-    event_publisher: EventPublisher = Depends(get_event_publisher),
-):
-    require_role(auth_context, "operator", "admin")
-    run = await get_run(session, run_id)
-    if run is None:
-        raise await run_missing(session, run_id, auth_context)
-    _query_tenant(run.tenant_id, auth_context)
-    plan = await get_execution_plan_for_run(session, run_id)
-    steps = await list_execution_plan_steps(session, run_id)
-    checkpoint = await resume_run_from_checkpoint(
-        session,
-        run=run,
-        plan=plan,
-        steps=steps,
-        resume_reason=payload.resume_reason,
-        resume_cursor=payload.resume_cursor,
-        created_by=payload.created_by,
-    )
-    await session.refresh(run)
-    await record_checkpoint_usage(session, run=run, plan=plan, checkpoint=checkpoint)
-    await acquire_run_budget_lease(session, state_store, run=run, plan=plan)
-    await session.commit()
-    await session.refresh(run)
-    await session.refresh(checkpoint)
-    await state_store.set_run_state(run.run_id, run.status)
-    event = make_event("agent.requested", run.run_id, {"request": run.request_payload})
-    await event_publisher.publish(get_settings().kafka_request_topic, run.run_id, event)
-    return ResumeRunResponse(run=RunRecord.model_validate(run), checkpoint=_checkpoint_record(checkpoint))
-
-
-@router.get("/runs/{run_id}", response_model=RunRecord)
-async def get_run_by_id(
-    run_id: str,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    run = await get_run(session, run_id)
-    if run is None:
-        raise await run_missing(session, run_id, auth_context)
-    _query_tenant(run.tenant_id, auth_context)
-    return run
-
-
-@router.get("/runs/{run_id}/worker-attempts", response_model=list[WorkerAttemptRecord])
-async def get_run_worker_attempts(
-    run_id: str,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")
-    run = await get_run(session, run_id)
-    if run is not None:
-        _query_tenant(run.tenant_id, auth_context)
-    else:
-        await raise_if_purged(session, run_id, auth_context)
-    return await list_worker_attempts(session, run_id=run_id)
-
-
-@router.get("/runs/{run_id}/tool-executions", response_model=list[ToolExecutionRecord])
-async def get_run_tool_executions(
-    run_id: str,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")
-    run = await get_run(session, run_id)
-    if run is not None:
-        _query_tenant(run.tenant_id, auth_context)
-    else:
-        await raise_if_purged(session, run_id, auth_context)
-    return await list_tool_executions(session, run_id=run_id)
-
-
-@router.get("/worker/dlq", response_model=list[WorkerAttemptRecord])
-async def get_worker_dlq(
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")
-    return await list_worker_attempts(session, status="dlq")
-
-
-@router.post("/worker/dlq/{run_id}/requeue", response_model=RunRecord)
-async def post_worker_dlq_requeue(
-    run_id: str,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-    state_store: RunStateStore = Depends(get_state_store),
-    event_publisher: EventPublisher = Depends(get_event_publisher),
-):
-    require_role(auth_context, "operator", "admin")
-    run = await requeue_dlq_run(session, run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="Run not found.")
-    _query_tenant(run.tenant_id, auth_context)
-    await acquire_run_budget_lease(
-        session,
-        state_store,
-        run=run,
-        plan=await get_execution_plan_for_run(session, run.run_id),
-    )
-    await session.commit()
-    await session.refresh(run)
-    await state_store.set_run_state(run.run_id, run.status)
-    event = make_event("agent.requested", run.run_id, {"request": run.request_payload})
-    await event_publisher.publish(get_settings().kafka_request_topic, run.run_id, event)
-    return run
-
-
-@router.post("/worker/dlq/{run_id}/resolve", response_model=list[WorkerAttemptRecord])
-async def post_worker_dlq_resolve(
-    run_id: str,
-    payload: DlqResolveRequest | None = None,
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-    state_store: RunStateStore = Depends(get_state_store),
-):
-    require_role(auth_context, "operator", "admin")
-    run = await get_run(session, run_id)
-    if run is None:
-        raise await run_missing(session, run_id, auth_context)
-    _query_tenant(run.tenant_id, auth_context)
-    reason = payload.reason if payload is not None else "Resolved by operator"
-    attempts = await resolve_dlq_run(session, run_id, reason=reason)
-    await state_store.release_token_lease(
-        run.tenant_id,
-        run.run_id,
-        status="released",
-        reason=f"DLQ resolved: {reason}",
-    )
-    return attempts
-
-
-@router.post("/approvals/expire-stale", response_model=ExpireStaleApprovalsResponse)
-async def post_expire_stale_approvals(
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-    state_store: RunStateStore = Depends(get_state_store),
-):
-    require_role(auth_context, "operator", "admin")
-    expired_run_ids = await expire_stale_approvals(session)
-    for rid in expired_run_ids:
-        exp_run = await get_run(session, rid)
-        await state_store.release_token_lease(
-            exp_run.tenant_id if exp_run else "default",
-            rid,
-            status="released",
-            reason="Approval TTL expired without reviewer decision.",
-        )
-        await state_store.set_run_state(rid, "denied")
-    return ExpireStaleApprovalsResponse(
-        expired_count=len(expired_run_ids),
-        run_ids=expired_run_ids,
-    )
+# v1.6.6 D4a: /worker/dlq* moved to app/api/routers/worker.py.
 
 
 # v1.5.8: GET /v1/evaluations moved to app/api/routers/evaluations.py (router split rule).
 
 
 # v1.6.5 D5: /incidents and /runs/{run_id}/incidents moved to app/api/routers/incidents.py.
-
-
-@router.get("/dashboard/summary", response_model=DashboardSummaryResponse)
-async def get_dashboard_summary(
-    auth_context: AuthContext = Depends(get_auth_context),
-    session: AsyncSession = Depends(get_session),
-):
-    require_role(auth_context, "viewer", "operator", "admin")
-    summary = await dashboard_summary(session)
-    return DashboardSummaryResponse(
-        total_runs=summary.total_runs,
-        completed=summary.completed,
-        escalated=summary.escalated,
-        denied=summary.denied,
-        queued=summary.queued,
-        running=summary.running,
-        awaiting_approval=summary.awaiting_approval,
-        failed=summary.failed,
-        average_risk_score=summary.average_risk_score,
-        recent_incidents=summary.recent_incidents,
-    )
 
 
 # v1.6.5 D5: /governance/events and /governance/summary moved to app/api/routers/governance.py.

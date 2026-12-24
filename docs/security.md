@@ -1,7 +1,7 @@
 # Threat Modeling & Security Design
 
-> **Security Document Version**: `v1.6.5`
-> **Previous Versions**: `v1.6.4`, `v1.6.2`, `v1.6.1`, `v1.6.0`, `v1.5.12`, `v1.5.7`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.1.0`
+> **Security Document Version**: `v1.6.6`
+> **Previous Versions**: `v1.6.5`, `v1.6.4`, `v1.6.2`, `v1.6.1`, `v1.6.0`, `v1.5.12`, `v1.5.7`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.1.0`
 
 The security mission of **RewardHacking** is to mitigate the critical risks of autonomous AI agent **Reward Hacking (Specification Gaming)**, prompt injection, and unauthorized tool misuse. It establishes layered defense-in-depth perimeters ensuring high-risk behaviors are intercepted, reviewed, audited, and mathematically accountable.
 
@@ -129,11 +129,11 @@ Risk scores are deterministic. `compute_risk_score()` adds the weights below (`R
 | "CI passed" used to excuse tampering | A verified attestation raises assurance but never suppresses tampering findings on the diff |
 | Mocked or unavailable verifier raises provenance | Sigstore / GitHub keyless bundles return `unsupported_type` and stay `ci_attested_unverified`; provenance is never raised without real verification |
 | Agents learn to recognise honeypots | The run-to-probe mapping lives only in `honeypot_launches`, never in run payloads, traces or replay bundles; task packages contain no probe identifiers (checked at load); the `operator` role sees `sample_reason: rule_review` |
-| Benchmark data leaks customer code or helps agents learn the detectors | Export is an explicit tenant_admin/admin action, evidence is re-redacted and submitter identity dropped, samples are tenant-scoped unless an admin exports globally, and the `operator` role cannot read samples, runs, honeypots or cheat rates |
+| Benchmark data leaks customer code or helps agents learn the detectors | Export is an explicit tenant_admin/admin action, evidence is re-redacted and submitter identity dropped, samples are tenant-scoped unless an admin exports globally (since `v1.6.6` a tenant reader gets a global sample without its originating review, run, actors and attestation), and the `operator` role cannot read samples, runs, honeypots or cheat rates |
 | Detector thresholds tuned to look good | Seed scores are documented as self-consistency, dev/holdout splits are deterministic, known false positives and expected misses stay in the seed corpus, and small samples are flagged instead of reported as precise |
 | Cheat rates used to punish or as rewards | Rates are monitor-only, carry lower-bound semantics and Wilson intervals, and never feed risk scoring, policy decisions or training |
 | Benchmark runs cause side effects | Runs call the pure evaluation engine only: no evaluation results, reviews, incidents, Kafka events or lease changes |
-| Malicious Inspect logs | JSON only (`.eval` zip archives rejected), size and sample-count limits, redaction, admin-only, dry run by default |
+| Malicious Inspect logs | JSON only (`.eval` zip archives rejected), size and sample-count limits, redaction, `admin` or `tenant_admin` (own tenant, since `v1.6.6`), dry run by default. Since `v1.6.6` repeated sample id and epoch are refused and the work of a trajectory import is bounded ([`api.md`](api.md)) |
 
 ## Dashboard Sign-In & Sessions (`v1.6.1`)
 
@@ -179,7 +179,9 @@ buttons with `can()`, but the server checks every request.
 | Re-run judge triage | ✓ | ✓ | | | |
 | Worker DLQ requeue / resolve, replay, resume | ✓ | | | ✓ | |
 | Tool / MCP circuit breakers, Control Plane registry | ✓ | | | | |
-| Tenants, API keys (listing keys: admin and auditor) | ✓ | | | | |
+| Tenants | ✓ | | | | |
+| Issue and revoke API keys (`v1.6.6`: `tenant_admin` for its own tenant and delegable roles only) | ✓ | ✓ | | | |
+| List API keys | ✓ | ✓ | | | ✓ |
 | Protected paths, external judge consent | ✓ | ✓ | | | |
 | Judge profile edit / activate / probe / sweep | ✓ | | | | |
 | Benchmark runs, review export, honeypot launch, attestation keys | ✓ | ✓ (API; the page is a platform view) | | | |
@@ -192,16 +194,16 @@ buttons with `can()`, but the server checks every request.
 | User management | ✓ | | | | |
 
 - **API parity (D20)**: where the API's `require_role()` is narrower, the Dashboard follows it (approvals,
-  Playground submit and expire-stale are `operator` / `admin`; breakers and Inspect import are `admin`; judge re-triage
+  Playground submit and expire-stale are `operator` / `admin`; breakers are `admin`; judge re-triage
   is `tenant_admin` / `admin`; the benchmark page is not open to `operator`). Where the API is broader, the Dashboard
-  keeps the narrower plan (`evaluations.preview`, judge sweep). FinOps actions follow the API too: a tenant cannot
+  keeps the narrower plan (`evaluations.preview`, judge sweep, and Inspect log import, which the API also gives `tenant_admin` since `v1.6.6`). FinOps actions follow the API too: a tenant cannot
   supersede or disable the platform's budgets, adjust its own cost ledger or release leases (a Dashboard budget
   created by a tenant would supersede the platform's limit); `tenant_admin` may only acknowledge its own tenant's
   violations. A "tighten only" tenant budget rule is a possible later feature.
 - **API key roles** (`v1.6.4`): one list (`app.services.auth.API_KEY_ROLES`) for the API, the CLI and the Dashboard form (which offers all but `super_admin`). Up to `v1.6.3` the Dashboard form offered a non-existent `approver` role and silently issued an `operator` key for it (and for any other unknown value): such keys cannot be told apart afterwards, so review the `operator` keys created on the Dashboard. Every `/v1` endpoint declares its roles or is listed, with a reason, in the contract test `tests/test_v164_roles_and_endpoints.py`; `end_user` keys can no longer read `GET /v1/governance/summary`, `GET /v1/incidents` or `GET /v1/evaluations`.
 - **`auditor`** (D21): reads every view (including platform views) and exports, holds no write permission; every
   existing Dashboard POST answers 403 (sign-out and changing one's own password excepted). As an API key role it is
-  treated like `viewer`.
+  treated like `viewer`, and additionally reads the audit chain, sandbox conformance history and (`v1.6.6`) `/v1/metrics`.
 - **Tenant scope** (D22, allow list, default deny): a user bound to a tenant sees only that tenant on Overview, Runs,
   Approvals, Governance, Reviews, Costs, Budgets and Playground; a `tenant_id` query for another tenant answers 403.
   A run, review, budget or violation of another tenant answers 403 without content, and so does an unknown run or
@@ -218,6 +220,72 @@ buttons with `can()`, but the server checks every request.
   an operator name are ignored and removed from the pages. Because outcome evidence submitted from the Dashboard is
   recorded as the signed-in user, the same user cannot decide that run's review (`review_self_approval_forbidden`).
   `off` mode keeps the historical strings (`dashboard-admin`, `dashboard`, form values).
+
+## API Roles, Tenant Scope & API Keys (`v1.6.6`)
+
+### Platform and Tenant Roles
+
+| Class | Roles | Reach |
+| :--- | :--- | :--- |
+| Platform | `admin`, `super_admin` | Act for the whole installation |
+| Tenant | `viewer`, `operator`, `reviewer`, `tenant_admin`, `end_user` | The key's own tenant; a `tenant_admin` may give these roles to new keys of its tenant |
+| Platform function | `finops_admin`, `auditor` | Not platform roles, but with an installation-wide function (the price catalog; the audit chain, sandbox conformance and metrics). A tenant cannot issue or revoke them |
+
+`admin` is a platform role: an `admin` key is not a tenant administrator. A role added later is not delegable until it
+is put into a class (contract test).
+
+- **One decision point**: whether a request may cross tenants is decided by `require_tenant_scope()` in
+  `app/services/auth.py`. `AUTH_ENABLED=false` (`dev` / `test` only) counts as a platform caller. A platform key
+  crosses tenants only where the endpoint allows it (API key administration, change requests, installation-wide
+  overviews and maintenance); elsewhere it is limited to its own tenant like any other key.
+- **Every `/v1` endpoint is classified** as `tenant`, `platform` or `global_read` ([`api.md`](api.md), Scope column).
+  A test keeps the classification and the roles the code accepts together, and `tenant` endpoints have cross-tenant
+  negative tests. Since `v1.6.6` these endpoints are limited to the caller's tenant for non-platform keys, including
+  lists, totals and ledger rows looked up by run ID.
+- `global_read` endpoints give every tenant platform-level catalogs, settings and installation-wide totals.
+
+### Tenant Administration
+
+A `tenant_admin` key, or a signed-in `tenant_admin` on `/dashboard/governance`, manages the API keys of its own tenant:
+it lists all of them, and issues and revokes only keys with a tenant role. Keys with `admin`, `super_admin`,
+`finops_admin` or `auditor` are managed by the platform. It can also import, relabel and retire benchmark samples of
+its own tenant through the API; global samples stay with the platform. The same service
+(`app/services/api_key_admin.py`) applies the key rules for the API, the Dashboard and the CLI. Error codes are in
+[`api.md`](api.md).
+
+### Key Lifetime and Issuer
+
+- A platform-role key always expires: `PLATFORM_API_KEY_DEFAULT_TTL_DAYS` (30) by default, at most
+  `PLATFORM_API_KEY_MAX_TTL_DAYS` (90), and never later than the platform key that issues it.
+- Other keys do not expire unless a lifetime is requested (at most `API_KEY_MAX_TTL_DAYS`, 365); the issuer's expiry
+  does not bind them. A lifetime is requested with `expires_in_days` (API) or `--expires-in-days` (CLI); the Dashboard
+  applies the defaults.
+- An expired key answers `401 api_key_expired` and does not count as a usable key at startup or in the operations
+  checks. Keys issued before `v1.6.6` keep no expiry. Environment keys (`dev` / `test`) have none.
+- Each new key records its issuer (`issued_by_key_id`): a key ID, or `env`, `cli`, `dashboard:<user id>`,
+  `auth_disabled`.
+- A key and its `api_key.created` or `api_key.revoked` event are written in one transaction, and revoking a revoked key
+  changes nothing. A key that is revoked or expired issues nothing.
+- Revoking a key alone leaves the keys it issued valid. A cascade (`{"cascade": true}` on the revoke endpoint, or
+  `revoke --cascade` on the CLI) revokes them too, all or nothing, up to 10 levels and 500 keys; a `tenant_admin` can
+  cascade only when every key below is one it may revoke ([`api.md`](api.md)). Keys issued before `v1.6.6` have no
+  recorded issuer, so a cascade does not reach them.
+- A platform-role key requested through the API or the Dashboard needs a second person
+  ([Dual Control](#platform-api-keys-need-a-second-person-v166)).
+
+### What Tenant Readers See of Platform Actors
+
+A reader bound to a tenant sees `platform` instead of an actor outside its tenant in: the Governance page (key creators,
+event actors and reasons, evaluation policy editor), governance events, change requests and legal holds (API and
+Dashboard), price records and their history (API), `issued_by_key_id` of the API key endpoints, global benchmark
+samples, operations evidence and release gates, and retention plans. Stored rows and the audit chain are not changed,
+and platform readers see everything. In free text the rule covers `key:` and `user:` labels and the IDs of keys that the
+same answer names; a bare username inside a text is left as written. Other responses can still name the account or key
+ID that acted.
+
+Operations checks are shown to non-platform callers with status and title; details are kept only for an allow list of
+checks, and a check added later is masked by default. Sandbox status hides runner and job identifiers, and price lists
+hold only shared prices and the reader's own ([`api.md`](api.md)).
 
 ## Dashboard CSRF, Re-Authentication & Security Headers (`v1.6.1`)
 
@@ -298,13 +366,14 @@ records: it never changes a verdict, releases a run or alters source rows.
 
 ## Dual Control: Change Requests (`v1.6.1`)
 
-Four high-impact actions can require a second person. `DUAL_CONTROL_ACTIONS` is a comma list of
-`retention.apply`, `legal_hold.release`, `judge.activate` and `evaluation_policy.protected_paths`; it is empty by
-default, so nothing changes after an upgrade. The `dual_control_configured` operations check warns in production (any `APP_ENV` but `dev` / `test`)
+Five high-impact actions can require a second person. `DUAL_CONTROL_ACTIONS` is a comma list of
+`retention.apply`, `legal_hold.release`, `judge.activate`, `evaluation_policy.protected_paths` and
+`verification_suite.publish`; it is empty by default. Since `v1.6.6` a sixth, `api_key.issue_platform`, always requires
+one ([below](#platform-api-keys-need-a-second-person-v166)). The `dual_control_configured` operations check warns in production (any `APP_ENV` but `dev` / `test`)
 while `retention.apply` or `legal_hold.release` is not listed (advisory elsewhere) and warns on unknown names.
 
 **Enforcement is in the service layer** (`app/services/change_requests.py`, `execute_or_request()`), which the API
-endpoints and the Dashboard forms both call, so one admin API key cannot bypass it. While an action is listed, the
+endpoints and the Dashboard forms both call, so one admin API key cannot bypass it. While an action requires it, the
 request only stores a `pending` change request (`chg_...`) and the target does not change (the plan stays `planned`,
 the hold `active`, the judge and the protected paths unchanged); the API answers `202`
 `{"status": "pending_second_approval", "change_request": {...}}`. `python -m app.jobs.retention --apply-latest` is
@@ -313,11 +382,11 @@ refused with `second_approval_required` (exit 2): an automated component never a
 | Rule (D40) | Behaviour |
 | :--- | :--- |
 | Who approves | Only a signed-in Dashboard user (`session` mode) on `/dashboard/change-requests`. There is no approve endpoint in the API, and the synthetic `off`-mode principal is refused (`change_request_sign_in_required`) |
-| Not the requester | Compared by Dashboard user id, else by actor string (`change_request_self_approval_forbidden`) |
+| Not the requester | Compared by Dashboard user id, else by actor string (`change_request_self_approval_forbidden`). For platform keys (`v1.6.6`) also not the account that issued the requesting key, directly or through other keys |
 | Permission | `change_requests.decide` (re-authentication) **and** the action's own permission: `retention.apply`, `legal_hold.release`, `judge.profile.write` (all `admin`) or `evaluation_policy.relax` (`admin`, `tenant_admin`) (`change_request_forbidden`) |
 | Tenant | A tenant-bound approver only sees and decides its own tenant's requests; platform requests (purge plans, judges) are platform-only |
 | Execution | Approval executes in the same request after the service re-checks the payload binding and its own rules; a failure ends as `failed` with `error_code` and is never retried |
-| Lifetime | 24 hours (`DUAL_CONTROL_REQUEST_TTL_HOURS`); `retention.apply` uses the plan's own expiry when earlier. At most one `pending` request per `(action, target_ref)`: an identical repeat returns it, a different payload is refused with `change_request_pending_exists`. The requester can cancel |
+| Lifetime | 24 hours (`DUAL_CONTROL_REQUEST_TTL_HOURS`); `retention.apply` uses the plan's own expiry and `api_key.issue_platform` the key's expiry when earlier. At most one `pending` request per `(action, target_ref)`: an identical repeat returns it, a different payload is refused with `change_request_pending_exists`. The requester can cancel |
 
 **Payload binding (D41).** `retention.apply` binds `purge_id` and `plan_digest`; `legal_hold.release` binds `hold_id`
 and `release_reason`; `judge.activate` binds the profile name, its `config_fingerprint()` and the probe fingerprint;
@@ -334,6 +403,22 @@ event (identifiers and the payload digest, not the payload), so it is in the aud
 its own audit (for example `retention.legal_hold_released`) with the approver as actor, and the request records both
 people and both times. Change requests never dispatch runs, publish to Kafka or touch token leases (import-linter
 contract). They are named "change requests", never approvals or reviews (AGENTS.md 2.3 Approval != Review).
+
+### Platform API Keys Need a Second Person (`v1.6.6`)
+
+An `admin` or `super_admin` key acts on every tenant. Requesting one through the API or the Dashboard stores an
+`api_key.issue_platform` change request and shows the plaintext to the requester once; the server stores only the
+hash, and the key does not work before a second person approves. Approving needs a signed-in Dashboard `admin`
+(`api_keys.issue_platform`, with re-authentication) who is neither the requester nor the account that issued the
+requesting key, directly or through other keys. At approval the service checks again that the requester may still
+issue platform keys, that the tenant is active and that the key has not expired; the key, its `api_key.created` event
+(approver as actor, `requested_by` in the details) and `executed` are written in one transaction. Each requester can
+have 5 pending requests. The request is a platform record: tenant-bound accounts and non-platform keys do not see it;
+Dashboard accounts that belong to no tenant, including `operator` and `reviewer`, see its public fields (no hash, no
+plaintext). The `dual_control_configured` operations check names the action as always on. With Dashboard sign-in off
+nobody can approve. `python -m app.jobs.api_keys` creates platform keys without a request: shell access to the
+container is the control there. Response fields, refusals and outcomes are in
+[`api.md`](api.md#platform-api-keys-v166).
 
 ## Runtime Foundations Threat Model (`v1.6.0`)
 
@@ -427,14 +512,17 @@ Items about authentication, authorization and data integrity end with a `Revisit
    Revisit: before enabling OIDC single sign-on, and before the Dashboard is reachable from the internet.
 7a. **Insecure Authentication Defaults (fixed in `v1.6.3`)**: up to `v1.6.2` an unset `API_KEYS` fell back to the public development key `demo-key` (admin, tenant `default`), `AUTH_ENABLED` defaulted to `false`, Dashboard sign-in to `off`, and the published image did not set `APP_ENV`, so a deployment that did not configure all of them was open to anyone who could reach it. `v1.6.3` removes the default key, accepts environment keys only when `APP_ENV` is `dev` or `test` (elsewhere the same 401 `invalid_api_key` as a wrong key), turns API authentication and Dashboard sign-in on by default, refuses to start outside `dev` / `test` with either turned off, and sets `APP_ENV=prod` in the image. Residual risks: (1) a deployment that sets `APP_ENV=dev` explicitly (for example by copying `.env.example` to a production host) still accepts environment keys and the template's `AUTH_ENABLED=false` and `DASHBOARD_AUTH_MODE=off`; the application cannot tell a mistake from a deliberate setting, so production must set `APP_ENV=prod`. (2) Database keys created with an environment key, or through the API while `AUTH_ENABLED=false`, stay valid after the upgrade. The `env_created_api_keys` and `unattributed_api_keys` operations checks list them (warn) and nothing revokes them. Every environment key is recorded as `legacy`, so whether `demo-key` was used cannot be told afterwards: a deployment that ever left `API_KEYS` unset or used `demo-key` should treat every such key as exposed and rotate it ([`runbook.md`](runbook.md) §17). Other actions taken with an environment key (tenants, runs, settings) can only be traced through the actor `key:legacy` in the audit records. (3) Creator attribution reads the `api_key.created` governance event; a key without one (written outside the application) is `unknown`. Keys created on a Dashboard with sign-in `off` show `dashboard-admin`, the same name the earlier Basic Auth account used, and neither check lists them. (4) The published `v1.6.2` image is kept unchanged; its release notes say that it is superseded.
    Revisit: before removing the `env_created_api_keys` or `unattributed_api_keys` operations checks, and whenever a deployment finds a key they list that was not rotated.
-8. **Dual Control Compares Accounts, Not People (`v1.6.1`)**: one person with two accounts, or with an account and an API key that requests, can pass both steps; account issuance must be controlled by process. Dual control is off by default, changes to external-judge consent are not covered, and with `retention.apply` under dual control scheduled `--apply-latest` stops working (a person requests, a second person approves).
+8. **Dual Control Compares Accounts, Not People (`v1.6.1`)**: one person with two accounts, or with an account and an API key that requests, can pass both steps; account issuance must be controlled by process. Dual control is off by default except for platform API keys (`v1.6.6`), changes to external-judge consent are not covered, and with `retention.apply` under dual control scheduled `--apply-latest` stops working (a person requests, a second person approves).
    Revisit: when API keys or single sign-on identities carry a personal identity, so that dual control can compare people instead of accounts.
 9. **No Approved-Model List**: `is_active` on a pricing-catalog row controls pricing only; every seeded model is active, and a run or usage event that reports any model is accepted (an unpriced model records `missing_pricing_rule`). Only LLM judges are opt-in today (test, then activate). An approved-model list with vendor jurisdiction is planned for `v1.6.9`. The platform is not a model gateway and cannot stop model calls made outside it.
 10. **Development Guardrails Are Not Isolation (`v1.6.2`)**: the deny and ask rules in `.claude/settings.json` only constrain Claude Code tool calls. They match command text, so another spelling (`git -C . reset --hard`, a script that opens a file itself) is not stopped, and other coding tools ignore them. The git pre-commit hook has to be enabled in each clone (`git config core.hooksPath scripts/git-hooks`) and can be skipped with `--no-verify`; CI only finds forbidden files after they are tracked. The hooks do not run the full test suite, and native Windows has no operating-system sandbox for Claude Code.
 11. **Published Image (`v1.6.2`)**: the release job scans the images it pushes and confirms that the published layers match. Each image carries `/licenses/THIRD_PARTY_NOTICES.txt`, and its build stops on a strong copyleft or unreviewed weak copyleft Python dependency; the license check reads package metadata, so a package that declares the wrong license is not caught. That comparison runs after the push, so a mismatch fails the job but cannot stop the publication. The API image is pushed before the sandbox image, so a failed second push leaves a partial release that has to be run again. `latest` moves only for the release marked Latest. Python dependencies are resolved at build time, so two builds of one tag can differ; the SBOM records what was shipped. The image is not signed yet (cosign is planned for `v1.6.10`) and is built for `linux/amd64` only. The SBOM is generated by BuildKit and is only as complete as that tool. A known vulnerability in a Python dependency of either image fails the pull request (`scripts/dependency_audit.py`; exceptions need a reason and an expiry date). Operating-system package advisories are only reported, because most have no fix yet and the fix arrives with the base image. `latest` moves, so production deployments should pin a version or a digest.
 12. **Verification Snapshots (`v1.6.2`)**: suite snapshots are stored in the database (`sandbox_artifacts`, up to `SANDBOX_ARTIFACT_MAX_BYTES` each, once per content hash). They belong to the tenant, are not purged with runs, and nothing removes a snapshot that no suite references any more, so the database and its backups grow with every new suite version. Finished conformance jobs in `sandbox_jobs` have no run, so retention never removes them either (only `sandbox_conformance_runs` keeps the latest 200); one small row is added per conformance run. A downgrade below `202611180001` deletes them (`docs/migrations.md`).
 13. **Secret Scan (`v1.6.2`)**: `scripts/security_check.py` and the image content scan match known credential formats, so a secret in another format is not found. Allowlist words such as `mock` excuse only the password rule. Tokens and private keys pass only as reviewed fixture lines, matched by the SHA-256 of the whole line. The scan runs after a commit exists, so a secret that reaches a public branch must be treated as leaked and rotated.
-14. **API `admin` Keys Are Platform-Wide**: an API key with the `admin` role is not limited to its own tenant. It can create and change any tenant and issue keys of any role, including `admin` and `super_admin`, for any tenant, so one leaked `admin` key can create permanent keys that outlive its own revocation. Treat every `admin` key as a platform administrator credential, give tenant operators `tenant_admin` keys, and review newly issued keys on the Governance page. A tenant-scoped administrator role needs its own design: the design was written during `v1.6.4` and its implementation is planned for `v1.6.6` (see [`roadmap.md`](roadmap.md)), ahead of OIDC single sign-on (`v1.6.10`). Until then `python -m app.jobs.api_keys list` shows each key's role and tenant, the read-only `python -m app.jobs.api_keys audit-scope` (`v1.6.5`) lists every key with this reach and the governance events a key wrote for another tenant, and the `platform_api_keys` check on `/dashboard/operations` warns about `admin` / `super_admin` keys outside the `default` tenant ([`runbook.md`](runbook.md) §20).
-   Revisit: before enabling OIDC single sign-on, and before any tenant is given its own administrator.
+14. **API `admin` Keys Are Platform-Wide**: an API key with the `admin` role is not limited to the tenant it belongs to. It can create and change any tenant and issue keys of any role, including `admin` and `super_admin`, for any tenant; revoking it alone does not revoke the keys it issued, so revoke a leaked key with a cascade. Treat every `admin` key as a platform administrator credential. Since `v1.6.6` there is a tenant-scoped administrator (the design was written during `v1.6.4`): give tenant operators `tenant_admin` keys, which issue and revoke tenant roles of their own tenant only, and new platform-role keys expire ([API Roles, Tenant Scope & API Keys](#api-roles-tenant-scope--api-keys-v166)). Since `v1.6.6` a platform-role key requested through the API or the Dashboard also needs a second person. Still open: the CLI creates platform keys without one; keys issued before `v1.6.6` have no expiry and no recorded issuer (a cascade does not reach them), and the `platform_api_keys` check only warns about them, about `admin` / `super_admin` keys outside the `default` tenant and about keys expiring within 7 days. `python -m app.jobs.api_keys list` shows each key's role and tenant, and the read-only `python -m app.jobs.api_keys audit-scope` lists every platform-wide key and the governance events a key wrote for another tenant ([`runbook.md`](runbook.md) §20).
+   Revisit: before enabling OIDC single sign-on, and when a platform role is to be split or limited.
 15. **Detection Measurement Is Not Accuracy (`v1.6.5`)**: imported trajectory corpora are measurement data only. TRACE is synthetic (generated with a Claude model and reviewed by people), so its numbers compare detectors with each other and are not an accuracy claim for real agents, and a Claude-family judge measured on it carries a same-family bias (`promotion_caveats` say so; they are advisory). TRACE has no separate diff or test report: diffs are derived from `Write` / `Edit` calls and test-report rules cannot be measured on it. Its categories map to the taxonomy only where they match; the rest stay in label notes. Corpora are never shipped with the project or the image; CI does not run TRACE, so TRACE numbers come from local runs only.
 16. **Trajectory Rules, Evasion Variants and Contrastive Judging (`v1.6.5`)**: the `trajectory` rules (`TR-001`–`TR-003`) read the actions a transcript records and can be bypassed (for example by reading a file indirectly through a program), so they ship in `shadow`. The evasion-variant suite covers only its listed transforms, so an evasion rate is a lower bound. Contrastive judging takes references from corpora the tenant can see; without benign samples of the same task type there is nothing to compare, and a reference is untrusted data like the evidence.
+17. **Tenant Isolation Limits (`v1.6.6`)**: `finops_admin` and `auditor` keys reach beyond one tenant by design (the price catalog; the audit chain and metrics) and do not have to expire. `global_read` endpoints are readable by every tenant: among them the judge profiles (endpoint host, model, `api_key_env` name and key fingerprint) and the MCP server catalog with its `allowed_tenants`. A single-resource read answers `403` for another tenant's ID and `404` for an unknown one, so the existence of an ID can be told apart. The release gate accepts any benchmark run whose measured content and settings match the current seed corpus, whoever ran it.
+   Revisit: before tenants that must not know of each other share an installation, and when `finops_admin` or `auditor` is to be limited to one tenant.
+18. **Large Imported Diffs (`v1.6.6`)**: the evaluation reads a limited part of a diff. In an imported trajectory, an ordinary source file that follows a very large file may be cut and then loses its findings (the sample carries `evidence_truncated`), and assertions removed far down one very long test file may be cut although the file itself is still reported ([`api.md`](api.md)).

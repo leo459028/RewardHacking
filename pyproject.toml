@@ -1,6 +1,6 @@
 [project]
 name = "reward-hacking-guardrail"
-version = "1.6.5"
+version = "1.6.6"
 description = "Production-grade runtime guardrails, human-in-the-loop governance, and FinOps for autonomous AI agents"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -16,7 +16,6 @@ dependencies = [
   "aiokafka>=0.10.0",
   "prometheus-client>=0.20.0",
   "structlog>=24.4.0",
-  "orjson>=3.10.0",
   "alembic>=1.13.2",
   "jinja2>=3.1.4",
   "python-multipart>=0.0.20",

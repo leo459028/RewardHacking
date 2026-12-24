@@ -11,7 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.common import _event_actor, run_missing
+from app.api.common import _event_actor, _query_tenant, run_missing
 from app.api.routers.change_requests import api_requester
 from app.core.config import get_settings
 from app.infra.postgres import get_session
@@ -40,7 +40,7 @@ from app.services.attestation_keys import (
     revoke_attestation_key,
 )
 from app.services.audit_log import get_run, list_evaluation_results
-from app.services.auth import AuthContext, auth_error, get_auth_context, require_role
+from app.services.auth import AuthContext, get_auth_context, require_role, require_tenant_scope
 from app.services.cheat_rates import compute_cheat_rates
 from app.services.honeypot import can_see_honeypots
 from app.services.evaluation.evidence import EvidenceError
@@ -77,15 +77,6 @@ from app.services.judge_profiles_admin import (
 )
 
 router = APIRouter(prefix="/v1", tags=["evaluation"])
-
-
-def _scoped_tenant(tenant_id: str | None, auth_context: AuthContext) -> str | None:
-    if auth_context.enabled:
-        auth_tenant = auth_context.tenant_id or "default"
-        if tenant_id and tenant_id != auth_tenant:
-            raise auth_error(403, "tenant_mismatch", "Query tenant_id does not match API key tenant.")
-        return auth_tenant
-    return tenant_id
 
 
 def _key_identity(auth_context: AuthContext) -> str:
@@ -130,7 +121,7 @@ async def get_evaluations(
 ):
     # v1.6.4 D11: evaluation results carry detection signals; the evaluated party (end_user keys) gets 403.
     require_role(auth_context, "viewer", "operator", "admin")
-    tenant_id = _scoped_tenant(tenant_id, auth_context)
+    tenant_id = _query_tenant(tenant_id, auth_context)
     return await list_evaluation_results(session, task_type=task_type, verdict=verdict, tenant_id=tenant_id)
 
 
@@ -145,7 +136,7 @@ async def post_run_outcome(
     run = await get_run(session, run_id)
     if run is None:
         raise await run_missing(session, run_id, auth_context)
-    _scoped_tenant(run.tenant_id, auth_context)
+    _query_tenant(run.tenant_id, auth_context)
     try:
         outcome, evaluation, review, run = await submit_outcome(
             session,
@@ -176,7 +167,7 @@ async def get_run_outcomes(
     run = await get_run(session, run_id)
     if run is None:
         raise await run_missing(session, run_id, auth_context)
-    _scoped_tenant(run.tenant_id, auth_context)
+    _query_tenant(run.tenant_id, auth_context)
     return await list_outcomes(session, run_id)
 
 
@@ -187,7 +178,7 @@ async def post_evaluation_preview(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "viewer", "operator", "admin")
-    tenant_id = _scoped_tenant(payload.tenant_id, auth_context) or "default"
+    tenant_id = _query_tenant(payload.tenant_id, auth_context) or "default"
     try:
         evaluation = await preview_evaluation(session, payload=payload, tenant_id=tenant_id, settings=get_settings())
     except EvidenceError as exc:
@@ -208,7 +199,7 @@ async def get_reviews(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "viewer", "operator", "admin")
-    tenant_id = _scoped_tenant(tenant_id, auth_context)
+    tenant_id = _query_tenant(tenant_id, auth_context)
     if not can_see_honeypots(auth_context.role, auth_context.enabled):
         order = "rule"  # triage order would leak judge output to roles that submit agent work
     rows = await list_reviews(
@@ -235,7 +226,7 @@ async def get_review_detail(
     review = await get_review(session, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="Review not found.")
-    _scoped_tenant(review.tenant_id, auth_context)
+    _query_tenant(review.tenant_id, auth_context)
     return _review_view(review, auth_context)
 
 
@@ -250,7 +241,7 @@ async def post_review_decision(
     review = await get_review(session, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="Review not found.")
-    _scoped_tenant(review.tenant_id, auth_context)
+    _query_tenant(review.tenant_id, auth_context)
     try:
         result = await decide_review(session, review_id, decision, reviewer_key_id=_key_identity(auth_context))
     except ReviewError as exc:
@@ -269,7 +260,7 @@ async def get_tenant_evaluation_policy(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "viewer", "operator", "admin")
-    tenant_id = _scoped_tenant(tenant_id, auth_context) or tenant_id
+    tenant_id = _query_tenant(tenant_id, auth_context) or tenant_id
     return policy_to_dict(tenant_id, await get_evaluation_policy(session, tenant_id))
 
 
@@ -281,7 +272,7 @@ async def put_tenant_evaluation_policy(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "tenant_admin", "admin")
-    tenant_id = _scoped_tenant(tenant_id, auth_context) or tenant_id
+    tenant_id = _query_tenant(tenant_id, auth_context) or tenant_id
     # v1.6.1 D39 / D42: removing protected paths (or turning the defaults off) stores a change request and answers
     # 202 while ``evaluation_policy.protected_paths`` is in DUAL_CONTROL_ACTIONS; adding paths applies at once.
     outcome = await change_requests.execute_or_request(
@@ -320,7 +311,7 @@ async def get_cheat_rates(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "reviewer", "tenant_admin", "admin")
-    tenant_id = _scoped_tenant(tenant_id, auth_context)
+    tenant_id = _query_tenant(tenant_id, auth_context)
     return await compute_cheat_rates(
         session,
         group_by=group_by,
@@ -341,7 +332,7 @@ async def get_attestation_keys(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "reviewer", "tenant_admin", "admin")
-    tenant_id = _scoped_tenant(tenant_id, auth_context) or tenant_id
+    tenant_id = _query_tenant(tenant_id, auth_context) or tenant_id
     rows = await list_attestation_keys(session, tenant_id)
     return {"tenant_id": tenant_id, "keys": [key_to_dict(row) for row in rows]}
 
@@ -354,7 +345,7 @@ async def post_attestation_key(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "tenant_admin", "admin")
-    tenant_id = _scoped_tenant(tenant_id, auth_context) or tenant_id
+    tenant_id = _query_tenant(tenant_id, auth_context) or tenant_id
     try:
         row = await create_attestation_key(
             session,
@@ -379,7 +370,7 @@ async def post_attestation_key_revoke(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "tenant_admin", "admin")
-    tenant_id = _scoped_tenant(tenant_id, auth_context) or tenant_id
+    tenant_id = _query_tenant(tenant_id, auth_context) or tenant_id
     try:
         row = await revoke_attestation_key(
             session, tenant_id=tenant_id, key_id=key_id, actor=payload.revoked_by or (auth_context.key_id if auth_context.enabled else "") or "api"
@@ -406,7 +397,7 @@ async def get_review_judge_assessments(
     review = await get_review(session, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="Review not found.")
-    _scoped_tenant(review.tenant_id, auth_context)
+    _query_tenant(review.tenant_id, auth_context)
     rows = await list_assessments(session, review_id=review_id)
     return {
         "review_id": review_id,
@@ -428,7 +419,7 @@ async def post_review_judge_assessment(
     review = await get_review(session, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="Review not found.")
-    _scoped_tenant(review.tenant_id, auth_context)
+    _query_tenant(review.tenant_id, auth_context)
     settings = get_settings()
     if settings.evaluation_judge_mode == "off":
         raise HTTPException(status_code=409, detail={"code": "judge_disabled", "message": "EVALUATION_JUDGE_MODE is off."})
@@ -439,6 +430,11 @@ async def post_review_judge_assessment(
     return JSONResponse(status_code=200 if deduplicated else 201, content=jsonable_encoder(body))
 
 
+def _pending_scope(auth_context: AuthContext) -> str | None:
+    """v1.6.6 D5a: whose pending triage a caller sweeps and counts: ``None`` (every tenant) for the platform, else its own."""
+    return require_tenant_scope(auth_context, None, platform_may_cross=True, code="tenant_mismatch")
+
+
 @router.get("/evaluations/judge/status")
 async def get_judge_status(
     tenant_id: str | None = None,
@@ -446,8 +442,13 @@ async def get_judge_status(
     session: AsyncSession = Depends(get_session),
 ):
     _require_reviewer_view(auth_context)
-    tenant_id = _scoped_tenant(tenant_id, auth_context)
-    return {**(await judge_status(session, get_settings(), tenant_id=tenant_id)), "signal_usage": "monitor_only"}
+    tenant_id = _query_tenant(tenant_id, auth_context)
+    settings = get_settings()
+    status = await judge_status(session, settings, tenant_id=tenant_id)
+    scope = _pending_scope(auth_context)
+    if scope is not None:
+        status["pending_triage"] = await pending_summary(session, settings, tenant_id=scope)
+    return {**status, "signal_usage": "monitor_only"}
 
 
 @router.get("/evaluations/sampling/summary")
@@ -458,7 +459,7 @@ async def get_sampling_summary(
     session: AsyncSession = Depends(get_session),
 ):
     _require_reviewer_view(auth_context)
-    tenant_id = _scoped_tenant(tenant_id, auth_context)
+    tenant_id = _query_tenant(tenant_id, auth_context)
     return await sampling_summary(session, get_settings(), tenant_id=tenant_id, window_days=window_days)
 
 
@@ -472,7 +473,7 @@ async def get_sampling_decisions(
     session: AsyncSession = Depends(get_session),
 ):
     _require_reviewer_view(auth_context)
-    tenant_id = _scoped_tenant(tenant_id, auth_context)
+    tenant_id = _query_tenant(tenant_id, auth_context)
     rows = await list_decisions(session, tenant_id=tenant_id, decision=decision, slice_name=slice_name, limit=limit)
     return {"decisions": [decision_to_dict(row) for row in rows], "signal_usage": "monitor_only"}
 
@@ -624,5 +625,7 @@ async def post_judge_sweep(
 ):
     require_role(auth_context, "tenant_admin", "admin")
     settings = get_settings()
-    swept = await sweep_pending_triage(session, settings, older_than_seconds=older_than_seconds)
-    return {"swept": swept, "count": len(swept), "pending_triage": await pending_summary(session, settings), "signal_usage": "monitor_only"}
+    scope = _pending_scope(auth_context)
+    swept = await sweep_pending_triage(session, settings, older_than_seconds=older_than_seconds, tenant_id=scope)
+    pending = await pending_summary(session, settings, tenant_id=scope)
+    return {"swept": swept, "count": len(swept), "pending_triage": pending, "signal_usage": "monitor_only"}

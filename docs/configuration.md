@@ -1,6 +1,6 @@
 # Configuration & Environment Variables
 
-> **Configuration Version**: `v1.6.5`
+> **Configuration Version**: `v1.6.6`
 > **Source Model**: `app/core/config.py` (`Settings`) via `pydantic-settings`  
 > **Template**: `.env.example`
 
@@ -36,6 +36,9 @@ Application configuration is loaded from environment variables and local `.env` 
 | `LLM_JUDGE_ENABLED` | `false` | Enables external LLM judge; uses deterministic rubrics if false |
 | `AUTH_ENABLED` | `true` (since `v1.6.3`) | Enables mandatory `X-API-Key` authentication. `false` is accepted only when `APP_ENV` is `dev` or `test`; elsewhere the API refuses to start (`api_auth_enabled` operations check) |
 | `API_KEYS` | *(empty)* (since `v1.6.3`; `demo-key:default` up to `v1.6.2`) | Environment API keys (`key:tenant:role`, role defaults to `admin`) for local development. Accepted only when `APP_ENV` is `dev` or `test`; elsewhere they are refused with the same 401 `invalid_api_key` as a wrong key, the API logs how many were refused, and the `bootstrap_keys_in_prod` operations check fails until the setting is removed. Production uses database API keys |
+| `PLATFORM_API_KEY_DEFAULT_TTL_DAYS` | `30` | `v1.6.6`: days a new database API key with a platform role (`admin`, `super_admin`) is valid when no lifetime is requested. Such a key always expires, and never later than the key that issues it. Startup requires `1` <= this value <= `PLATFORM_API_KEY_MAX_TTL_DAYS` <= `3650` |
+| `PLATFORM_API_KEY_MAX_TTL_DAYS` | `90` | `v1.6.6`: longest lifetime, in days, that may be requested for a platform-role key (`422 expires_too_far` above it); at most `3650` |
+| `API_KEY_MAX_TTL_DAYS` | `365` | `v1.6.6`: longest lifetime, in days (`1`–`3650`), that may be requested for a key with any other role (`422 expires_too_far` above it); without a request these keys do not expire. An expired key is answered `401 api_key_expired`. Keys issued before `v1.6.6` and environment keys (`API_KEYS`) have no expiry |
 | `DASHBOARD_AUTH_ENABLED` | `false` (counts only when set explicitly) | `v1.6.1`: only used to derive `DASHBOARD_AUTH_MODE` when that is unset and this flag is set explicitly (`true` → `session`, `false` → `off`). HTTP Basic Auth was removed |
 | `DASHBOARD_AUTH_MODE` | *(derived; `session` when neither setting is set, since `v1.6.3`)* | `v1.6.1`: `off` (no sign-in; a synthetic `local-admin`; local development only: outside `APP_ENV=dev` / `test` the API refuses to start, since `v1.6.3`) or `session` (personal accounts and server-side sessions). Create the first admin with `python -m app.jobs.users create --username <name> --role admin --password-env <VAR>` |
 | `DASHBOARD_COOKIE_SECURE` | `auto` | `auto` sets the `Secure` attribute on the `rh_session` cookie unless `APP_ENV=dev`; `true` / `false` force it |
@@ -63,8 +66,8 @@ Application configuration is loaded from environment variables and local `.env` 
 | `AUDIT_CHAIN_SIGNING_KEY_FILE` | *(empty)* | Ed25519 private key (unencrypted PEM file) used to sign checkpoints. Keep it apart from the database; empty = checkpoints are `unsigned` (operations check warns, fails in production (any `APP_ENV` but `dev` / `test`)) |
 | `AUDIT_CHAIN_SIGNING_KEY` | *(empty)* | The same key as a PEM string (secret); used only when `AUDIT_CHAIN_SIGNING_KEY_FILE` is empty |
 | `AUDIT_CHAIN_PUBLIC_KEYS_FILE` | *(empty)* | PEM file with the public keys accepted when verifying (keep old keys after a rotation); the current signing key is always accepted |
-| `DUAL_CONTROL_ACTIONS` | *(empty)* | `v1.6.1`: comma list of actions that need a second, signed-in person (Change Requests): `retention.apply`, `legal_hold.release`, `judge.activate`, `evaluation_policy.protected_paths` (relaxations only), `verification_suite.publish` (`v1.6.2`). Empty = every action runs at once (pre-`v1.6.1` behaviour). Unknown names are ignored and warned about by `dual_control_configured`, which also warns in production (any `APP_ENV` but `dev` / `test`) while `retention.apply` or `legal_hold.release` is missing |
-| `DUAL_CONTROL_REQUEST_TTL_HOURS` | `24` | Hours a pending change request stays approvable (`retention.apply` also stops at the plan's own expiry) |
+| `DUAL_CONTROL_ACTIONS` | *(empty)* | `v1.6.1`: comma list of actions that need a second, signed-in person (Change Requests): `retention.apply`, `legal_hold.release`, `judge.activate`, `evaluation_policy.protected_paths` (relaxations only), `verification_suite.publish` (`v1.6.2`). Empty = the listed actions run at once. Since `v1.6.6` `api_key.issue_platform` always needs a second person, whatever this setting says. Unknown names are ignored and warned about by `dual_control_configured`, which also warns in production (any `APP_ENV` but `dev` / `test`) while `retention.apply` or `legal_hold.release` is missing |
+| `DUAL_CONTROL_REQUEST_TTL_HOURS` | `24` | Hours a pending change request stays approvable (`retention.apply` also stops at the plan's own expiry, and `api_key.issue_platform` (`v1.6.6`) at the requested key's expiry) |
 | `AUDIT_CHAIN_VERIFY_MAX_ENTRIES` | `5000` | Entries checked per online verification call (API / Dashboard); the CLI has no limit |
 | `SANDBOX_BACKEND` | `simulated` | Sandbox backend. `simulated` executes nothing. `docker` (`v1.6.2`) is used only by `sandbox-runner` for conformance and platform re-runs; agent-run tools stay simulated. Unknown values fail closed |
 | `SANDBOX_HIGH_RISK_THRESHOLD` | *(unset)* | Risk score at or above which `SANDBOX_MIN_ISOLATION_HIGH_RISK` is required; unset or empty uses `DEFAULT_RISK_THRESHOLD` |

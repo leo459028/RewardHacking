@@ -216,6 +216,8 @@ def test_permission_table_follows_api_roles():
         "retention.plan": {"admin"},
         "finops.manage": {"admin"},  # budgets, adjustments, violation resolve, lease release (API: no tenant_admin)
         "finops.acknowledge": {"admin", "tenant_admin"},  # API acknowledge accepts tenant_admin
+        "api_keys.view": {"admin", "tenant_admin", "auditor"},  # v1.6.6 D6 / D7: tenant_admin, own tenant
+        "api_keys.manage": {"admin", "tenant_admin"},
     }
     for name, roles in expect.items():
         assert set(permissions.PERMISSIONS[name]) == roles, name

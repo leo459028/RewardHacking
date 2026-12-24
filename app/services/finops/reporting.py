@@ -34,6 +34,7 @@ from app.services.finops.ledger import (
     list_usage_events,
 )
 from app.services.finops.pricing import (
+    _price_visible_to,
     list_pricing_items,
 )
 from app.services.finops.settlement import (
@@ -56,14 +57,17 @@ async def _compute_savings_for_costs(
     if not costs:
         return Decimal("0"), Decimal("0")
     active_pricing = await list_pricing_items(session, active_only=True)
-    std_input_prices: dict[tuple[str, str], Decimal] = {}
-    for row in active_pricing:
-        if (
-            row.pricing_mode == "standard"
-            and row.token_type == "input"
-            and row.input_threshold_tokens_min is None
-        ):
-            std_input_prices.setdefault((row.provider, row.model_name), _money(row.unit_price))
+    # v1.6.6 D5b: a saving is measured against the prices of the tenant that has the cost, never another tenant's price.
+    std_input_prices: dict[tuple[str, str, str], Decimal] = {}
+    for tenant_id in {item.tenant_id for item in costs}:
+        for row in active_pricing:
+            if (
+                row.pricing_mode == "standard"
+                and row.token_type == "input"
+                and row.input_threshold_tokens_min is None
+                and _price_visible_to(row, tenant_id)
+            ):
+                std_input_prices.setdefault((tenant_id, row.provider, row.model_name), _money(row.unit_price))
 
     cache_savings = Decimal("0")
     batch_savings = Decimal("0")
@@ -74,7 +78,7 @@ async def _compute_savings_for_costs(
         pricing_mode = str(snap.get("pricing_mode") or meta.get("pricing_mode") or "")
 
         if token_type == "cached_input":
-            std_price = std_input_prices.get((item.provider, item.model_name))
+            std_price = std_input_prices.get((item.tenant_id, item.provider, item.model_name))
             actual_unit = _money(item.unit_price)
             if std_price is not None and std_price > actual_unit:
                 cache_savings += _money((std_price - actual_unit) * _decimal(item.quantity))
@@ -86,18 +90,19 @@ async def _compute_savings_for_costs(
             if diff > Decimal("0"):
                 batch_savings += diff
             else:
-                std_price = std_input_prices.get((item.provider, item.model_name))
+                std_price = std_input_prices.get((item.tenant_id, item.provider, item.model_name))
                 actual_unit = _money(item.unit_price)
                 if std_price is not None and std_price > actual_unit:
                     batch_savings += _money((std_price - actual_unit) * _decimal(item.quantity))
     return _money(cache_savings), _money(batch_savings)
 
 
-async def run_cost_summary(session: AsyncSession, *, run_id: str) -> RunCostSummary:
+async def run_cost_summary(session: AsyncSession, *, run_id: str, tenant_id: str | None = None) -> RunCostSummary:
+    """v1.6.6 D5a: ``tenant_id`` limits usage, cost and violations to one tenant; ``None`` = every row of the run ID."""
     settings = get_settings()
     base_currency = settings.finops_base_currency
-    usage = await list_usage_events(session, run_id=run_id)
-    costs = await _list_cost_events(session, run_id=run_id)
+    usage = await list_usage_events(session, run_id=run_id, tenant_id=tenant_id)
+    costs = await _list_cost_events(session, run_id=run_id, tenant_id=tenant_id)
     estimated = _money(sum(_decimal(item.estimated_cost) for item in costs))
     actual = _money(sum(_decimal(item.actual_cost) for item in costs))
     operational_costs = [c for c in costs if c.cost_type != "adjustment"]
@@ -115,7 +120,7 @@ async def run_cost_summary(session: AsyncSession, *, run_id: str) -> RunCostSumm
         curr = (item.currency or base_currency).upper()
         currency_breakdown[curr] = _money(currency_breakdown.get(curr, Decimal("0")) + _total_cost(item))
 
-    tenant_id = usage[0].tenant_id if usage else (costs[0].tenant_id if costs else "")
+    found_tenant_id = usage[0].tenant_id if usage else (costs[0].tenant_id if costs else "")
     provider_breakdown = _breakdown(settled_costs, "provider")
     model_breakdown = _breakdown(settled_costs, "model_name")
     tool_breakdown = _tool_cost_distribution(settled_costs)
@@ -123,7 +128,7 @@ async def run_cost_summary(session: AsyncSession, *, run_id: str) -> RunCostSumm
     step_breakdown = _breakdown(settled_costs, "step_id")
     cost_type_breakdown = _breakdown(settled_costs, "cost_type")
     resource_breakdown = _breakdown(settled_costs, "resource_type")
-    violations = await list_budget_violations(session, run_id=run_id)
+    violations = await list_budget_violations(session, run_id=run_id, tenant_id=tenant_id)
     if any(item.decision in {"fail_closed", "require_approval"} for item in violations):
         budget_status = "exceeded"
     elif violations:
@@ -148,7 +153,7 @@ async def run_cost_summary(session: AsyncSession, *, run_id: str) -> RunCostSumm
         token_lease_status = "none (policy denied)" if (run_row and run_row.status == "denied") else "none"
     return RunCostSummary(
         run_id=run_id,
-        tenant_id=tenant_id,
+        tenant_id=found_tenant_id,
         base_currency=costs[0].base_currency if costs else base_currency,
         estimated_cost=estimated,
         actual_cost=actual,

@@ -26,7 +26,7 @@ def _known_boundaries() -> str:
 
 
 def test_release_version_stays_in_the_v16_series():
-    """Exact anchors live in the latest release test (v1.6.5)."""
+    """Exact anchors live in the latest release test (v1.6.6)."""
     from app.services.finops import FINOPS_CALCULATION_VERSION
 
     assert app.version.startswith("1.6.") and FINOPS_CALCULATION_VERSION == f"v{app.version}"
@@ -37,8 +37,11 @@ def test_release_version_stays_in_the_v16_series():
 def test_alembic_head_is_the_finops_alignment_and_the_documents_say_so():
     config = Config()
     config.set_main_option("script_location", str(ROOT / "migrations"))
-    assert ScriptDirectory.from_config(config).get_current_head() == HEAD
-    assert f"Current Alembic head: `{HEAD}`" in _read("AGENTS.md")
+    scripts = ScriptDirectory.from_config(config)
+    # Series check since v1.6.6 (which adds the next revision): this one stays in the chain, right after v1.6.2's.
+    chain = {rev.revision: rev.down_revision for rev in scripts.walk_revisions()}
+    assert HEAD in chain and chain[HEAD] == "202611180002"
+    assert f"Current Alembic head: `{scripts.get_current_head()}`" in _read("AGENTS.md")
     assert f"Alembic head `{HEAD}`" in _read("README.md")
     assert f"Alembic head `{HEAD}`" in _read("docs/OVERVIEW.md").split("- **`v1.6.3` (Historical)**", 1)[0]
 
@@ -59,7 +62,7 @@ def test_authentication_and_integrity_boundaries_carry_a_revisit_condition():
     section = _known_boundaries()
     items = re.split(r"\n(?=\d+a?\. \*\*)", section)
     revisit = {re.match(r"(\d+a?)\.", item).group(1) for item in items if re.match(r"\d+a?\.", item) and "\n   Revisit: " in item}
-    assert revisit == {"1a", "5", "6", "7", "7a", "8", "14"}
+    assert revisit == {"1a", "5", "6", "7", "7a", "8", "14", "17"}  # 17: tenant isolation (v1.6.6)
     for line in re.findall(r"^   Revisit: .*$", section, re.M):
         assert not re.search(r"v\d+\.\d+", line), line
 

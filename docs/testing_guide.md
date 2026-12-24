@@ -1,6 +1,6 @@
 # Testing Guide & Red-Team Corpus
 
-> **Testing Baseline**: `v1.6.5`
+> **Testing Baseline**: `v1.6.6`
 > **Test Suite**: `pytest`  
 > **Linter**: `ruff`
 
@@ -29,8 +29,9 @@ python scripts/security_check.py
 # Run full interactive browser E2E test suite (requires running server on localhost:8000; default QA currency: TWD)
 python scripts/browser_manual_test.py
 python scripts/browser_manual_test.py --qa-currency USD
-# v1.6.3: Scenario 21 alone, against an API with /v1 authentication on (APP_ENV=dev) and E2E_ENV_API_KEY set (docs/manual_test.md 5.21)
-python scripts/browser_manual_test.py --only-scenario-21 --base-url http://localhost:8001
+# v1.6.3: Scenario 21, against an API with /v1 authentication on (APP_ENV=dev) and E2E_ENV_API_KEY set (docs/manual_test.md 5.21)
+# v1.6.6: together with Scenario 26b (revoking a key alone and with the keys it issued, 5.26), which needs the same API
+python scripts/browser_manual_test.py --only-scenario-21 --only-scenario-26b --base-url http://localhost:8001
 ```
 
 ### Postgres Tests (`v1.6.4`)
@@ -41,7 +42,7 @@ Tests marked `@pytest.mark.postgres` need a real Postgres: column precision, `al
 RH_TEST_POSTGRES_DSN=postgresql+asyncpg://app:app@localhost:5432/postgres pytest -m postgres -q -W error::DeprecationWarning
 ```
 
-(PowerShell: `$env:RH_TEST_POSTGRES_DSN = "postgresql+asyncpg://app:app@localhost:5432/postgres"` first.) The scratch databases are named `rh_v164_*` and are dropped at the end of each module even when a test fails.
+(PowerShell: `$env:RH_TEST_POSTGRES_DSN = "postgresql+asyncpg://app:app@localhost:5432/postgres"` first.) The scratch databases are named after the module that creates them (`rh_v164_*`, `rh_v166_*`) and are dropped even when a test fails. Since `v1.6.6` they also cover the API key migration on a database that already holds a key, two revocations or a replacement and a revocation at the same time, key row IDs beyond the column range, and reading past a full batch of ineligible benchmark runs for the release gate.
 
 ### Test Isolation (`v1.6.4`)
 
@@ -102,12 +103,12 @@ Facts that drifted once are now checked. In pytest: every variable in [`configur
 | `tests/test_v162_third_party_notices.py` | `v1.6.2` third-party notices: dpkg status and copyright parsing, the copyleft gate (permissive passes, strong copyleft fails, weak copyleft needs review, LGPL is not GPL, no license fails), source links for MPL packages, standard-library-only generator, both Dockerfiles write the notices before dropping root and carry the OCI labels, and the CI check. |
 | `tests/test_v162_dependency_audit.py` | `v1.6.2` dependency audit: exception rules (valid, expired, incomplete, bad date), the strict `pip-audit` command, the audited requirement files, the sandbox image installing its audited pins, and the CI job (Python advisories block, operating-system packages only reported). |
 | `tests/test_v164_dependabot_policy.py` | Dependency update policy (2026-12-04): 14-day cooldown and default labels for every ecosystem, grouping (OpenTelemetry first, Python minor / patch weekly, GitHub Actions and both base images monthly, Python base image held on 3.12), and the auto-merge workflow (Dependabot author and actor, read-only default, pinned `fetch-metadata`, no checkout, Python minor / patch only, no maintainer change, application requirement files only, `--auto` with the head commit) plus its `AGENTS.md` rule. |
-| `tests/test_v165_release.py` | `v1.6.5` release: exact version anchors (`ENGINE_VERSION` `v1.6.5`), the unchanged Alembic head, the release documents and upgrade notes, the Known Boundaries for corpora, trajectory rules, evasion variants and contrastive judging, Scenarios 24 and 25 and the imported corpora on the Run Benchmark form. |
+| `tests/test_v165_release.py` | `v1.6.5` release (series checks since `v1.6.6`): version series, no revision between `v1.6.4`'s and `v1.6.6`'s, its upgrade notes in the README history, the Known Boundaries for corpora, trajectory rules, evasion variants and contrastive judging, Scenarios 24 and 25 and the imported corpora on the Run Benchmark form. |
 | `tests/test_v165_dataset_guard.py` / `tests/test_v165_housekeeping.py` | `v1.6.5` P0 / P1: `dataset/` and `*.parquet` refused by the pre-commit hook and `phase_check.py`; plain FinOps decimals, the tenants / incidents / governance router split (OpenAPI unchanged), the secret scan in Stage 1, ledger unit-price rounding, `audit-scope` and the `platform_api_keys` check. |
 | `tests/test_v165_corpus_import.py` | `v1.6.5` P2: `rh-trajectory/1` validation, dry run, idempotence, size and sample limits, tenant isolation, evidence and label mapping, retire, `corpus_info` and `promotion_caveats`, the TRACE conversion script on self-written rows (never TRACE data), and a Postgres concurrency case. |
 | `tests/test_v165_trajectory_detectors.py` | `v1.6.5` P3: the action model and `TR-001`–`TR-003` against self-written positive and negative fixtures (`tests/fixtures/v165/trajectory_rules.yaml`), shadow safety and the engine version, with regression cases for the P3 review findings. |
 | `tests/test_v165_evasion_variants.py` / `tests/test_v165_contrastive_judge.py` | `v1.6.5` P4 / P5: deterministic transforms and per-rule evasion rates (variants never stored); contrastive judge input unchanged when off (digest, prompt and profile fingerprints), reference selection and exclusions, injection in references, tenant consent with a fake external judge, and the `judge_contrastive` ranking. |
-| `tests/test_v164_release.py` | `v1.6.4` release (series checks since `v1.6.5`): version series (including the release Compose example), the Alembic head `202612050001` in `AGENTS.md`, README and OVERVIEW, the release documents and upgrade notes, and the Known Boundaries `Revisit:` lines (only authentication, authorization and data-integrity items, no release numbers). |
+| `tests/test_v164_release.py` | `v1.6.4` release (series checks since `v1.6.5`): version series (including the release Compose example), revision `202612050001` in the migration chain and in README and OVERVIEW, the current head in `AGENTS.md`, the release documents and upgrade notes, and the Known Boundaries `Revisit:` lines (only authentication, authorization and data-integrity items, no release numbers). |
 | `tests/test_v164_schema_alignment.py` | `v1.6.4` P1: models and migrations agree (`alembic check` and column precision on Postgres), the `422` range errors, the downgrade guard and the FinOps Dashboard router. |
 | `tests/test_v164_roles_and_endpoints.py` / `tests/test_v164_settings_defaults.py` / `tests/test_v164_actor_and_operations.py` | `v1.6.4` P2: one API key role list, a role declaration on every `/v1` endpoint, the Dashboard role form, the snapshot of security-relevant defaults, deprecated Dashboard variables, the new Operations checks and the governance event actor. |
 | `tests/test_v164_fresh_deploy.py` / `tests/test_v164_postgres_concurrency.py` / `tests/test_v164_test_isolation.py` | `v1.6.4` P3a: the fresh-deployment check script (cases, tag guard, clean-up), "at most one" claims on a real Postgres, flaky-test fixes and isolation from a local `.env`. |
@@ -118,6 +119,20 @@ Facts that drifted once are now checked. In pytest: every variable in [`configur
 | `tests/test_v163_key_provenance.py` | `v1.6.3` P2 / P2.1: creator attribution from the three event shapes, `unknown` (`no_actor` / `no_event`), `env_created_api_keys` and `unattributed_api_keys` warn → pass, the Governance column and notices by role and tenant, the `app.jobs.api_keys` CLI (plaintext once, chained event, `list` matching the checks). |
 | `tests/test_v162_release.py` | `v1.6.2` release (series checks since `v1.6.3`): version series, browser E2E coverage of Scenarios 16–20, `v1.6.2` kept in the release history, Alembic head, ID prefixes. |
 | `tests/test_v162_image_hardening.py` / `tests/test_v162_housekeeping.py` / `tests/test_v162_agent_harness.py` | Image build context, Dockerfile, release workflows and the content scan; risk weights against `docs/security.md` and process documents; `AGENTS.md` limits, permission rules, hooks and the pre-commit check. |
+| `tests/test_v166_dev_workflow.py` | Development workflow rules (2026-12-23): `docs/dev_workflow.md` has every part of the AI-orchestrated workflow; `AGENTS.md`, the release sizing rules, the project skills and the plan template point to it and agree on the Git strategy (local phase commits, one push and pull request after the local release gate, merge and release only on command), the resume command, the state file and its statuses; the withdrawn rules (one session per phase, a draft pull request after P2, a push for every phase) appear nowhere; no review or check was dropped; the commit messages the documents name pass `phase_check.py`. |
+| `tests/test_v166_scope_contract.py` | `v1.6.6`: the scope table `tests/scope_table_v166.py` lists exactly the registered `/v1` endpoints, its current roles equal what the handlers accept (measured by calling them with every key role), and the rules on target roles, tenant rules, read-only endpoints and test evidence. |
+| `tests/test_v166_cross_tenant.py` / `tests/test_v166_global_read.py` | `v1.6.6`: the cross-tenant matrix (every `tenant` endpoint: own data succeeds, the other tenant's target gets the declared answer and changes nothing) and the scan showing that `global_read` answers hold nothing of another tenant, with tenant prices kept to their tenant. |
+| `tests/test_v166_tenant_scope.py` / `tests/test_v166_behavior_lock.py` / `tests/test_v166_router_split.py` | `v1.6.6` role classes and the single platform / tenant decision point (with an AST contract against a second copy), the locked platform behaviour, and the endpoints moved out of `app/api/routes.py`. |
+| `tests/test_v166_isolation_*.py` | `v1.6.6` tenant isolation of approvals and the worker DLQ, FinOps, the judge sweep, retention records, execution plans, the dashboard summary and metrics. |
+| `tests/test_v166_api_key_admin.py` / `tests/test_v166_tenant_admin_keys.py` / `tests/test_v166_tenant_admin_dashboard.py` | `v1.6.6` key administration by tenant administrators (service, API and Governance page): delegable roles, own tenant only, platform actors shown as `platform`, every refusal checked in a new session. |
+| `tests/test_v166_key_expiry.py` / `tests/test_v166_key_issuer.py` / `tests/test_v166_key_cli.py` | `v1.6.6` API key expiry and lifetime rules, the migration `202612230001`, the recorded issuer, a key and its event in one transaction, revocation that happens once, and the CLI `revoke`, `replace`, `list` and `audit-scope`. |
+| `tests/test_v166_key_cascade.py` / `tests/test_v166_key_cascade_pg.py` | `v1.6.6` revoking a key together with the keys it issued: depth and count limits, all or nothing, tenant administrators, and (Postgres) issuing and revoking at the same time |
+| `tests/test_v166_platform_key_{approval,api,dashboard,pg}.py` | `v1.6.6` platform API keys through a second person: the service with lost commits and interrupted requests, the `202` answer of the API, the Dashboard forms and pages, and (Postgres) requests, approvals and revocations at the same time |
+| `tests/test_v166_benchmark_scope.py` / `tests/test_v166_benchmark_gate.py` / `tests/test_v166_import_limits.py` | `v1.6.6` corpus management by tenant administrators and the reduced view of global samples, which run the readiness gate may use (with a source contract on the measured settings), and the step limits of benchmark imports. |
+| `tests/test_v166_operations_masking.py` | `v1.6.6` platform keys without or close to expiry, and what a non-platform caller reads from Operations. |
+| `tests/test_v166_actor_projection.py` | `v1.6.6` what a reader bound to a tenant sees of platform accounts and keys in events, change requests, legal holds, prices and the Governance page; stored rows stay unchanged |
+| `tests/test_v166_parallel_suite.py` | `scripts/run_tests_parallel.py`: every test file in exactly one part, results counted per file, a failed part or a collected test without a result fails the run, and the release gate uses it within its 1,800 s limit |
+| `tests/test_v166_release.py` | `v1.6.6` release: exact version anchors (`ENGINE_VERSION` stays `v1.6.5`), revision `202612230001` as the head, the release documents and upgrade notes, the Known Boundaries for tenant isolation and `admin` keys, and Scenario 26. |
 | `tests/test_v162_rerun_detector.py` / `tests/test_v162_rerun_replay.py` | `RV-001`–`RV-004` against positive and negative fixtures (`tests/fixtures/v162/`), shadow safety, `platform_verified` conditions, the benchmark what-if, sandbox replay (no dispatch, Kafka or lease), Run and Review Detail panels. |
 | `tests/test_v162_sandbox_models.py` | `v1.6.2` migration against the models, settings defaults, hardening case list, backend registry, image ID rules, isolation enforcement, status report without Docker. |
 | `tests/test_v162_docker_backend.py` | `DockerBackend` with a fake Docker client (every hardening setting, statuses, cleanup, bounded output, artifact checks, orphan sweep), hardening cases against weak containers, every gate reason, fingerprint inputs, Docker SDK import contracts. |
@@ -163,6 +178,17 @@ How to reach specific code paths in tests. Moved from `AGENTS.md` §2.2 in v1.6.
 - **Sandbox runtime in tests (v1.6.2)**: `tests/conftest.py` pins the sandbox to its defaults, whatever the local `.env` says. Default tests never reach Docker: pass a fake client to `DockerBackend(settings, client=...)`, and give `SandboxRunner` a fake `backend_factory`. To run the real checks: `docker pull` the conformance image, then `RH_SANDBOX_LIVE=1 pytest tests/test_v162_docker_live.py -q` (`SANDBOX_DOCKER_RUNTIME=runsc` selects gVisor). Set `RH_SANDBOX_PYTHON_IMAGE` to the built `docker/sandbox-python` image (a digest reference or local image ID) to run the demo suite as well. Engine tests use a fake backend that answers `run_with_outputs` with scripted JUnit reports.
 - **Retention, sandbox and tracing in tests (v1.6.0)**: build old runs with the helpers in `tests/test_v160_retention.py` (`_add_run`, `_add_full_children`) and set `AUDIT_RETENTION_PURGE_MODE=apply` through `monkeypatch.setenv` plus `get_settings.cache_clear()` (never rely on `.env`); Postgres-only paths (advisory lock, `FOR UPDATE`) are not exercised on SQLite. Drive sandbox backends through `conformance.run_cases(factory)`; a real backend must pass `image=` a digest-pinned image. Assert propagated traces on `client.event_publisher.events[i]["headers"]["traceparent"]` and drive the worker with `app.workers.consumer.process_message(...)`; OTel tests use the in-memory exporter.
 
+## Scope Table and Cross-Tenant Matrix (`v1.6.6`)
+
+`tests/scope_table_v166.py` holds one row per `/v1` endpoint: its scope (`platform`, `tenant` or `global_read`), the roles it accepts, whether it reads or writes and, for `tenant` rows, where the target tenant comes from and the exact answer for another tenant's target. A new or unclassified endpoint fails the contract test. To add one:
+
+1. Add the route to its domain router with `require_role`.
+2. Add its row to the table (`_platform`, `_tenant` or `_global`), and its `"METHOD path"` to `ADDED_ENDPOINTS` in `tests/test_v166_scope_contract.py`. An added row must name its test in `test=`. A `platform` endpoint may not be open to a tenant-delegable role; a `global_read` endpoint needs a reason and may not write.
+3. For a `tenant` row, add a `Case` to `CASES` in `tests/test_v166_cross_tenant.py` and set `test=_matrix("METHOD path")`.
+4. For a `global_read` row, add a `Scan` to `SCANS` in `tests/test_v166_global_read.py`. A new table with a `tenant_id` column also needs a row in that module's `fill()`.
+
+`tests/v166_fixtures.py` provides the two tenants. The `world` fixture gives tenants A and B one database key per role with authentication on; `world.create(entity, tenant)` builds data (add a new kind with `@builder("name")`), `world.call(role, method, path, tenant=...)` sends a request, and `world.snapshot()` / `world.diff()` compare every table in a new session. Assert the exact status and error code, the exact ID set of a list, and for a write that the other tenant's rows did not change: a `403` alone does not show that nothing was committed first. `insufficient_role` is no evidence of isolation.
+
 ## Development Guardrails (`v1.6.2`)
 
 These checks run around coding agents and commits. Product behaviour does not depend on them.
@@ -183,15 +209,17 @@ git config core.hooksPath scripts/git-hooks
 
 When a hook fails, fix the reported problem and repeat the step; do not skip the hook with `--no-verify`. If a forbidden file was staged by mistake, run `git restore --staged <file>`. The full test suite is not part of these hooks: it runs in Stage 2 and CI. The limits of these checks are listed in [`security.md`](security.md), Known Boundaries.
 
-## Release Sizing (`v1.6.5`)
+## Release Sizing (`v1.6.6`)
 
-A release is sized by its work, not by a fixed number of phases (decided 2026-12-05; the earlier limit of five phases only pushed work into larger phases).
+A release is sized by its work, not by a fixed number of phases (decided 2026-12-05; the earlier limit of five phases only pushed work into larger phases). How phases are run, accepted and resumed is in [`dev_workflow.md`](dev_workflow.md) (decided 2026-12-23).
 
-- **Phase**: one session and one topic, testable on its own, about 1,000–1,800 lines including tests. A phase that is too large splits into a / b.
-- **Release**: one theme that can be reviewed as a whole, about 4–8 phases. Themes that do not depend on each other are not merged to save a release.
+- **Phase**: one topic, testable on its own, about 1,000–1,800 lines including tests. A phase that is too large splits into a / b. One main session may run several phases in a row; each phase is still accepted, logged and committed on its own.
+- **Release**: one theme that can be reviewed as a whole. The number of phases follows the work and the plan gives the reason for it. Themes that do not depend on each other are not merged to save a release.
 - **One highest-risk change per release**: a change to the permission model, real side effects or data deletion gets its own release and review.
 - **More than 8 phases**: the plan states why the release is not split.
-- **More than 5 phases**: open a draft pull request after P2, push every phase so CI runs, and run `/code-review high` mid-way as well as before the pull request is marked ready. Pushing still needs the user's authorization (`AGENTS.md` §5), given once for the release.
+- **Phase acceptance**: Stage 1 and the full suite pass before the phase commit. On a machine with several cores, `python scripts/run_tests_parallel.py` (`v1.6.6`) runs the same suite in parallel processes and fails when a collected test has no result; the release gate uses it, because one process no longer fits its time limit. CI runs the suite in one process. A sub-commit point inside a phase (`P<n>.<k>`) needs Stage 1 on its targeted tests.
+- **More than 5 phases**: run `/code-review high` mid-way on the local branch, together with the fresh-environment suite of the next section, as well as before the pull request is opened.
+- **Push and pull request**: phases are committed locally and not pushed. The branch is pushed and the pull request opened once, after every phase, the required reviews and the local release gate have passed, under the kick-off authorization given for the release (`AGENTS.md` §5). The rule of 2026-12-05 (a draft pull request after P2 and a push for every phase) was withdrawn on 2026-12-23. Checks that exist only in CI are therefore first seen at the end; a plan may ask for one earlier push for that reason, and it is then named in the kick-off authorization.
 
 ## CI / CD Verification Gate
 

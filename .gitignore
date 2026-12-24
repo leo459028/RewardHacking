@@ -47,6 +47,8 @@ docs/plan/
 docs/plan/*.md
 # Local session handoff file (read first by every session; see AGENTS.md)
 docs/handoff.md
+# Isolated workspaces of implementation subagents (docs/dev_workflow.md §3)
+.claude/worktrees/
 
 # Local judge profiles (v1.5.11); config/judge_profiles.example.yaml is the committed template
 config/judge_profiles.yaml

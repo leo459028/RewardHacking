@@ -184,14 +184,27 @@ async def release_run_budget_lease(
     reason: str = "released",
     actor: str = "system",
     record_governance_event: bool = False,
+    only_tenant_id: str | None = None,
 ) -> TokenBudgetLeaseRecord | None:
+    """Release the lease of a run; ``None`` when there is nothing to release.
+
+    ``tenant_id`` only names the tenant of the lease. v1.6.6 D5a: ``only_tenant_id`` limits the release to that tenant's
+    ledger rows, run, execution plan and stored lease; run IDs in the ledger come from clients and may be shared.
+    """
+    if only_tenant_id == "":
+        raise ValueError("only_tenant_id must not be empty.")
     settings = get_settings()
     base_currency = settings.finops_base_currency
     now = datetime.now(timezone.utc)
-    costs = await _list_cost_events(session, run_id=run_id)
+    costs = await _list_cost_events(session, run_id=run_id, tenant_id=only_tenant_id)
     est_costs = [c for c in costs if c.cost_type == "estimated"]
-    run = await session.scalar(select(AgentRun).where(AgentRun.run_id == run_id))
-    eff_tenant_id = tenant_id or (run.tenant_id if run is not None else (est_costs[0].tenant_id if est_costs else "default"))
+    run_stmt = select(AgentRun).where(AgentRun.run_id == run_id)
+    plan_stmt = select(ExecutionPlan).where(ExecutionPlan.run_id == run_id)
+    if only_tenant_id is not None:
+        run_stmt = run_stmt.where(AgentRun.tenant_id == only_tenant_id)
+        plan_stmt = plan_stmt.where(ExecutionPlan.tenant_id == only_tenant_id)
+    run = await session.scalar(run_stmt)
+    eff_tenant_id = only_tenant_id or tenant_id or (run.tenant_id if run is not None else (est_costs[0].tenant_id if est_costs else "default"))
 
     if not est_costs and run is None:
         return None
@@ -223,7 +236,7 @@ async def release_run_budget_lease(
         meta["lease_released_at"] = now.isoformat()
         item.metadata_payload = meta
 
-    plan = await session.scalar(select(ExecutionPlan).where(ExecutionPlan.run_id == run_id))
+    plan = await session.scalar(plan_stmt)
     if plan is not None:
         old_route = dict(plan.model_route or {})
         lease_info = dict(old_route.get("token_lease") or {"lease_id": lease_id})

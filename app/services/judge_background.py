@@ -24,7 +24,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import trace_context, tracing
@@ -44,7 +44,7 @@ OPPORTUNISTIC_SWEEP_INTERVAL_SECONDS = 60.0
 # Tests inject their session factory here; production uses ``app.infra.postgres.SessionLocal``.
 _SESSION_FACTORY_OVERRIDE: Callable[[], Any] | None = None
 _TASKS: set[asyncio.Task] = set()
-_IN_FLIGHT: set[str] = set()  # review IDs scheduled in this process and not finished yet
+_IN_FLIGHT: dict[str, str] = {}  # review ID -> tenant ID, scheduled in this process and not finished yet
 _SEMAPHORES: dict[int, tuple[int, asyncio.Semaphore]] = {}
 _LAST_OPPORTUNISTIC_SWEEP = 0.0
 
@@ -115,7 +115,7 @@ async def _run_background_inner(review_id: str, profile_name: str, settings: Set
             logger.exception("background judge triage failed for review %s", review_id)
 
 
-def schedule_triage(review_id: str, profile_name: str, settings: Settings) -> asyncio.Task | None:
+def schedule_triage(review_id: str, profile_name: str, settings: Settings, *, tenant_id: str) -> asyncio.Task | None:
     """Schedule background triage on the running loop; ``None`` when no session factory is available."""
     factory = _session_factory()
     if factory is None:
@@ -124,11 +124,11 @@ def schedule_triage(review_id: str, profile_name: str, settings: Settings) -> as
         _run_background(review_id, profile_name, settings, factory, trace_context.current())
     )
     _TASKS.add(task)
-    _IN_FLIGHT.add(review_id)
+    _IN_FLIGHT[review_id] = tenant_id
 
     def _done(finished: asyncio.Task) -> None:
         _TASKS.discard(finished)
-        _IN_FLIGHT.discard(review_id)
+        _IN_FLIGHT.pop(review_id, None)
 
     task.add_done_callback(_done)
     return task
@@ -163,7 +163,7 @@ async def dispatch_triage(
     profile = resolve_active_profile(settings)
     if profile.execution == "background" and _session_factory() is not None:
         await mark_pending(session, review, profile.name)
-        if schedule_triage(review.review_id, profile.name, settings) is not None:
+        if schedule_triage(review.review_id, profile.name, settings, tenant_id=review.tenant_id) is not None:
             await _maybe_opportunistic_sweep(session, settings, exclude={review.review_id})
             return None, False
         logger.warning("background judge triage unavailable; assessing review %s inline", review.review_id)
@@ -176,22 +176,28 @@ def _aware(value: datetime | None) -> datetime | None:
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
+def _pending_reviews(tenant_id: str | None) -> Select[tuple[EvaluationReview]]:
+    """Open reviews waiting for triage; ``None`` = every tenant. v1.6.6 D5a: the tenant is part of the query, so
+    another tenant's rows never use up ``SWEEP_SCAN_LIMIT``."""
+    stmt = select(EvaluationReview).where(
+        EvaluationReview.status.in_(OPEN_STATUSES), EvaluationReview.triage_source.like(f"{PENDING_PREFIX}%")
+    )
+    return stmt if tenant_id is None else stmt.where(EvaluationReview.tenant_id == tenant_id)
+
+
 async def stale_pending_reviews(
-    session: AsyncSession, settings: Settings, *, older_than_seconds: float | None = None, now: datetime | None = None
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    older_than_seconds: float | None = None,
+    now: datetime | None = None,
+    tenant_id: str | None = None,
 ) -> list[EvaluationReview]:
     """Open reviews still pending after the threshold. Compared in Python so SQLite and Postgres behave the same."""
     threshold = settings.evaluation_judge_pending_sweep_seconds if older_than_seconds is None else older_than_seconds
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(seconds=float(threshold))
-    rows = list(
-        (
-            await session.scalars(
-                select(EvaluationReview)
-                .where(EvaluationReview.status.in_(OPEN_STATUSES), EvaluationReview.triage_source.like(f"{PENDING_PREFIX}%"))
-                .order_by(EvaluationReview.id.asc())
-                .limit(SWEEP_SCAN_LIMIT)
-            )
-        ).all()
-    )
+    stmt = _pending_reviews(tenant_id).order_by(EvaluationReview.id.asc()).limit(SWEEP_SCAN_LIMIT)
+    rows = list((await session.scalars(stmt)).all())
     stale = []
     for row in rows:
         stamp = _aware(row.updated_at) or _aware(row.opened_at)
@@ -207,16 +213,19 @@ async def sweep_pending_triage(
     older_than_seconds: float | None = None,
     now: datetime | None = None,
     exclude: set[str] | None = None,
+    tenant_id: str | None = None,
 ) -> list[str]:
-    """Re-schedule (or, without a background factory, assess inline) reviews whose triage task was lost."""
+    """Re-schedule (or, without a background factory, assess inline) reviews whose triage task was lost.
+    ``tenant_id=None`` covers every tenant (platform callers and the opportunistic sweep)."""
     from app.services.judge_triage import triage_review
 
     swept: list[str] = []
-    for review in await stale_pending_reviews(session, settings, older_than_seconds=older_than_seconds, now=now):
+    stale = await stale_pending_reviews(session, settings, older_than_seconds=older_than_seconds, now=now, tenant_id=tenant_id)
+    for review in stale:
         if (exclude and review.review_id in exclude) or review.review_id in _IN_FLIGHT:
             continue  # still queued or running in this process
         profile = get_profile(settings, pending_profile(review)) or resolve_active_profile(settings)
-        if schedule_triage(review.review_id, profile.name, settings) is None:
+        if schedule_triage(review.review_id, profile.name, settings, tenant_id=review.tenant_id) is None:
             await triage_review(session, review, settings, judge=build_judge(profile, settings))
         swept.append(review.review_id)
     return swept
@@ -236,25 +245,23 @@ async def _maybe_opportunistic_sweep(session: AsyncSession, settings: Settings, 
         logger.exception("opportunistic pending-triage sweep failed")
 
 
-async def pending_summary(session: AsyncSession, settings: Settings, *, now: datetime | None = None) -> dict[str, Any]:
-    """Counts for the readiness check and status API."""
+async def pending_summary(
+    session: AsyncSession, settings: Settings, *, now: datetime | None = None, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """Counts for the readiness check and status API; with ``tenant_id`` every count covers that tenant only."""
     current = now or datetime.now(timezone.utc)
-    rows = list(
-        (
-            await session.scalars(
-                select(EvaluationReview)
-                .where(EvaluationReview.status.in_(OPEN_STATUSES), EvaluationReview.triage_source.like(f"{PENDING_PREFIX}%"))
-                .limit(SWEEP_SCAN_LIMIT)
-            )
-        ).all()
-    )
+    rows = list((await session.scalars(_pending_reviews(tenant_id).limit(SWEEP_SCAN_LIMIT))).all())
     ages = [(current - stamp).total_seconds() for row in rows if (stamp := _aware(row.updated_at) or _aware(row.opened_at)) is not None]
     oldest = max(ages) if ages else 0.0
     threshold = float(settings.evaluation_judge_pending_sweep_seconds)
+    if tenant_id is None:
+        in_flight = sum(1 for task in _TASKS if not task.done())
+    else:
+        in_flight = sum(1 for owner in _IN_FLIGHT.values() if owner == tenant_id)
     return {
         "pending": len(rows),
         "oldest_pending_seconds": round(oldest, 1),
         "stale": sum(1 for age in ages if age >= threshold),
         "sweep_threshold_seconds": threshold,
-        "in_flight_tasks": sum(1 for task in _TASKS if not task.done()),
+        "in_flight_tasks": in_flight,
     }

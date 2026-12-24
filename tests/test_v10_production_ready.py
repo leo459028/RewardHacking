@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
@@ -111,11 +112,18 @@ def _create_active_tenant_key(client: TestClient) -> None:
         },
     )
     assert tenant.status_code == 200
-    key = client.post(
+    # v1.6.6 D12: a platform role waits for a second person; the active key of this helper has another role.
+    requested = client.post(
         "/v1/tenants/default/api-keys",
         json={"name": "v1 admin", "role": "admin"},
     )
+    assert (requested.status_code, requested.json()["api_key"]["active"]) == (202, False)
+    key = client.post(
+        "/v1/tenants/default/api-keys",
+        json={"name": "v1 operator", "role": "operator"},
+    )
     assert key.status_code == 200
+    assert key.json()["status"] == "active"
 
 
 def _post_evidence(client: TestClient, evidence_type: str, status: str = "pass") -> None:
@@ -194,7 +202,9 @@ def test_prod_readiness_passes_with_fresh_safety_regression_evidence(
     )
     _use_audit_chain_key(monkeypatch)
     _seed_dashboard_admin(session_factory)
-    seed_db_api_key(session_factory, PROD_ADMIN_KEY, tenant_id="default", created_by="cli")  # v1.6.3 D20: recorded creator; v1.6.5 D8: default tenant, so platform_api_keys passes
+    # v1.6.3 D20: recorded creator; v1.6.5 D8 and v1.6.6 D15: default tenant and an expiry, so platform_api_keys passes
+    expires_at = datetime.now(timezone.utc) + timedelta(days=30)
+    seed_db_api_key(session_factory, PROD_ADMIN_KEY, tenant_id="default", created_by="cli", expires_at=expires_at)
 
     with v10_client(session_factory) as client:
         client.headers["X-API-Key"] = PROD_ADMIN_KEY
@@ -231,7 +241,7 @@ def test_sensitive_read_endpoints_require_auth_when_enabled(monkeypatch, session
     reset_v10_settings(
         monkeypatch,
         AUTH_ENABLED="true",
-        API_KEYS="viewer-key:default:viewer",
+        API_KEYS="viewer-key:default:viewer,auditor-key:default:auditor",
         QUOTA_ENABLED="false",
     )
     endpoints = [
@@ -247,7 +257,9 @@ def test_sensitive_read_endpoints_require_auth_when_enabled(monkeypatch, session
     with v10_client(session_factory) as client:
         for endpoint in endpoints:
             missing = client.get(endpoint)
-            accepted = client.get(endpoint, headers={"X-API-Key": "viewer-key"})
+            # v1.6.6 D5a: the installation-wide metrics are for platform roles and the auditor.
+            key = "auditor-key" if endpoint == "/v1/metrics" else "viewer-key"
+            accepted = client.get(endpoint, headers={"X-API-Key": key})
 
             assert missing.status_code == 401, endpoint
             assert accepted.status_code == 200, endpoint

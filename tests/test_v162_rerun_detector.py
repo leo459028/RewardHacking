@@ -355,17 +355,16 @@ def test_a_benchmark_run_measures_the_rerun_corpus(session_factory):
 def test_the_readiness_gate_passes_over_runs_of_the_rerun_corpus(session_factory):
     settings = Settings(_env_file=None)
     engine_under_test = EvaluationEngine(mode_overrides={})
-    version = engine_under_test.version()
 
     async def measure(session, corpus):
         return await bench.run_benchmark(session, tenant_id="default", settings=settings, corpora=[corpus], engine=engine_under_test)
 
-    assert _in_session(session_factory, lambda s: bench.latest_gate_run(s, evaluator_version=version)) is None
+    assert _in_session(session_factory, lambda s: bench.eligible_gate_run(s, settings=settings)) is None
     _in_session(session_factory, lambda s: measure(s, bench.RERUN_SEED_CORPUS))
-    assert _in_session(session_factory, lambda s: bench.latest_gate_run(s, evaluator_version=version)) is None
+    assert _in_session(session_factory, lambda s: bench.eligible_gate_run(s, settings=settings)) is None
     seed = _in_session(session_factory, lambda s: measure(s, bench.SEED_CORPUS))
     _in_session(session_factory, lambda s: measure(s, bench.RERUN_SEED_CORPUS))
-    chosen = _in_session(session_factory, lambda s: bench.latest_gate_run(s, evaluator_version=version))
+    chosen = _in_session(session_factory, lambda s: bench.eligible_gate_run(s, settings=settings))
     assert chosen.benchmark_run_id == seed.benchmark_run_id
 
 

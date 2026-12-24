@@ -410,12 +410,7 @@ class InMemoryRunStateStore:
         reason: str = "",
     ) -> dict[str, Any] | None:
         key = f"tenant:{tenant_id}:lease:{run_id}"
-        existing = self.token_leases.pop(key, None)
-        if existing is None:
-            for k, val in list(self.token_leases.items()):
-                if val.get("run_id") == run_id:
-                    existing = self.token_leases.pop(k, None)
-                    break
+        existing = self.token_leases.pop(key, None)  # the exact key only, like the Redis store
         if existing is None:
             return None
         return {

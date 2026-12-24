@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
@@ -39,11 +40,15 @@ from app.schemas.finops import (
     UsageEventCreateRequest,
     UsageEventRecord,
 )
+from app.services.actor_projection import project_documents
+from app.services.api_key_admin import ApiKeyActor
 from app.services.auth import (
     AuthContext,
     auth_error,
     get_auth_context,
+    is_platform,
     require_role,
+    require_tenant_scope,
 )
 from app.services.audit_log import (
     get_run,
@@ -83,16 +88,21 @@ from app.services.finops import (
     workflow_cost_summary,
 )
 from app.models.finops import PricingChangeLog, PricingImportBatch, PricingSourceDocument
+from app.services.finops.pricing import _price_visible_to
 from app.services.pricing_import import apply_pricing_seed, dry_run_pricing_seed, load_pricing_seed
 from app.api.common import _actor, _query_tenant
 
 router = APIRouter(prefix="/v1", tags=["agent"])
 
 
+_FINOPS_ADMIN_ROLES = frozenset({"super_admin", "finops_admin", "admin"})
+_DEFAULT_PRICING_FILE = PricingImportRequest.model_fields["file_path"].default
+
+
 def _require_finops_admin(auth_context: AuthContext) -> None:
     if not auth_context.enabled:
         return
-    if auth_context.role not in {"super_admin", "finops_admin", "admin"}:
+    if auth_context.role not in _FINOPS_ADMIN_ROLES:
         raise auth_error(403, "insufficient_role", "FinOps admin role is required for this operation.")
 
 
@@ -101,6 +111,26 @@ def _require_finops_reviewer(auth_context: AuthContext) -> None:
         return
     if auth_context.role not in {"super_admin", "finops_admin", "tenant_admin", "reviewer", "admin"}:
         raise auth_error(403, "insufficient_role", "FinOps reviewer role is required for this operation.")
+
+
+def _require_default_pricing_file(auth_context: AuthContext, file_path: str) -> None:
+    """v1.6.6 D5a: only who may apply an import may name a server file; every other spelling of the default is refused."""
+    if not auth_context.enabled or auth_context.role in _FINOPS_ADMIN_ROLES or file_path == _DEFAULT_PRICING_FILE:
+        return
+    raise auth_error(403, "pricing_file_path_forbidden", "This role may only preview the default pricing file.")
+
+
+def _own_tenant(auth_context: AuthContext) -> str | None:
+    """v1.6.6 D5a: the tenant condition for ledger rows looked up by run ID; ``None`` (no condition) for platform callers."""
+    return require_tenant_scope(auth_context, None, platform_may_cross=True, code="tenant_mismatch")
+
+
+def _price_reader_tenant(auth_context: AuthContext) -> str | None:
+    """v1.6.6 D5b: the tenant whose own prices a catalog reader sees besides the shared ones; ``None`` sees every row.
+
+    ``finops_admin`` maintains the whole catalog (it may change any row by ID), so it reads the whole catalog too.
+    """
+    return None if auth_context.role in _FINOPS_ADMIN_ROLES else _own_tenant(auth_context)
 
 
 def _pricing_record(item) -> PricingCatalogRecord:
@@ -138,6 +168,19 @@ def _pricing_import_batch_record(item) -> PricingImportBatchRecord:
     )
 
 
+def _import_record_for(item, tenant_id: str | None) -> PricingImportBatchRecord:
+    """v1.6.6 D5b: an import may hold prices agreed with one tenant, so tenant readers get its counts without the rows."""
+    record = _pricing_import_batch_record(item)
+    if tenant_id is None:
+        return record
+    known = PricingImportBatchRecord.model_fields
+    summary = {
+        name: value if isinstance(value, int) or (name in known and isinstance(value, str)) else []
+        for name, value in record.summary.items()
+    }
+    return record.model_copy(update={"summary": summary, "error_details": {}})
+
+
 def _pricing_change_record(item) -> PricingChangeLogRecord:
     return PricingChangeLogRecord(
         change_id=item.change_id,
@@ -153,6 +196,27 @@ def _pricing_change_record(item) -> PricingChangeLogRecord:
         changed_at=item.changed_at,
         import_batch_id=item.import_batch_id,
     )
+
+
+async def _without_platform_actors(session: AsyncSession, auth_context: AuthContext, records: list[Any]) -> list[Any]:
+    """v1.6.6 D17: price records as the caller may see them.
+
+    Everyone but a platform caller gets ``platform`` instead of the platform's keys and accounts and no path of a file on
+    the server. Free-form metadata is empty too, except for ``finops_admin``: that role maintains the catalog, and sending
+    back a price it has read must not erase the tax rate or the matching rule stored there."""
+    if is_platform(auth_context):
+        return records
+    rows = []
+    for record in records:
+        row = record.model_dump()
+        if "metadata" in row and auth_context.role != "finops_admin":
+            row["metadata"] = {}
+        if "source_file_name" in row:
+            row["source_file_name"] = ""
+            row["summary"] = {name: "" if name == "source_file_name" else value for name, value in row["summary"].items()}
+        rows.append(row)
+    rows = await project_documents(session, ApiKeyActor.from_auth(auth_context), rows)
+    return [type(record)(**row) for record, row in zip(records, rows, strict=True)]
 
 
 def _pricing_source_record(item) -> PricingSourceDocumentRecord:
@@ -256,7 +320,10 @@ async def get_pricing_catalog(
     session: AsyncSession = Depends(get_session),
 ):
     require_role(auth_context, "viewer", "operator", "admin")
-    return [_pricing_record(item) for item in await list_pricing_items(session, active_only=active_only)]
+    tenant_id = _price_reader_tenant(auth_context)
+    items = await list_pricing_items(session, active_only=active_only)
+    records = [_pricing_record(item) for item in items if _price_visible_to(item, tenant_id)]
+    return await _without_platform_actors(session, auth_context, records)
 
 
 @router.post("/pricing", response_model=PricingCatalogRecord)
@@ -309,7 +376,8 @@ async def admin_get_pricing_catalog(
     session: AsyncSession = Depends(get_session),
 ):
     _require_finops_reviewer(auth_context)
-    return [
+    tenant_id = _price_reader_tenant(auth_context)
+    records = [
         _pricing_record(item)
         for item in await list_pricing_items(
             session,
@@ -321,7 +389,9 @@ async def admin_get_pricing_catalog(
             token_type=token_type,
             scope_type=scope_type,
         )
+        if _price_visible_to(item, tenant_id)
     ]
+    return await _without_platform_actors(session, auth_context, records)
 
 
 @router.post("/admin/finops/pricing/import/dry-run", response_model=PricingImportReportResponse)
@@ -331,6 +401,7 @@ async def admin_dry_run_pricing_import(
     session: AsyncSession = Depends(get_session),
 ):
     _require_finops_reviewer(auth_context)
+    _require_default_pricing_file(auth_context, payload.file_path)
     seed = load_pricing_seed(payload.file_path)
     report = await dry_run_pricing_seed(
         session,
@@ -368,7 +439,8 @@ async def admin_list_pricing_imports(
 ):
     _require_finops_reviewer(auth_context)
     rows = list((await session.scalars(select(PricingImportBatch).order_by(PricingImportBatch.created_at.desc()))).all())
-    return [_pricing_import_batch_record(item) for item in rows]
+    tenant_id = _price_reader_tenant(auth_context)
+    return await _without_platform_actors(session, auth_context, [_import_record_for(item, tenant_id) for item in rows])
 
 
 @router.get("/admin/finops/pricing/imports/{import_batch_id}", response_model=PricingImportBatchRecord)
@@ -381,7 +453,8 @@ async def admin_get_pricing_import(
     item = await session.scalar(select(PricingImportBatch).where(PricingImportBatch.import_batch_id == import_batch_id))
     if item is None:
         raise HTTPException(status_code=404, detail="Pricing import batch not found.")
-    return _pricing_import_batch_record(item)
+    record = _import_record_for(item, _price_reader_tenant(auth_context))
+    return (await _without_platform_actors(session, auth_context, [record]))[0]
 
 
 @router.get("/admin/finops/pricing/sources", response_model=list[PricingSourceDocumentRecord])
@@ -401,7 +474,12 @@ async def admin_list_pricing_changes(
 ):
     _require_finops_reviewer(auth_context)
     rows = list((await session.scalars(select(PricingChangeLog).order_by(PricingChangeLog.changed_at.desc()))).all())
-    return [_pricing_change_record(item) for item in rows]
+    # v1.6.6 D5b: a change is about its price rows, so it is read by whoever may read both of them.
+    tenant_id = _price_reader_tenant(auth_context)
+    if tenant_id is not None:
+        hidden = {item.pricing_id for item in await list_pricing_items(session) if not _price_visible_to(item, tenant_id)}
+        rows = [item for item in rows if hidden.isdisjoint((item.pricing_id_old, item.pricing_id_new))]
+    return await _without_platform_actors(session, auth_context, [_pricing_change_record(item) for item in rows])
 
 
 @router.get("/admin/finops/pricing/{pricing_id}", response_model=PricingCatalogRecord)
@@ -412,9 +490,9 @@ async def admin_get_pricing_item(
 ):
     _require_finops_reviewer(auth_context)
     item = await get_pricing_item(session, pricing_id)
-    if item is None:
+    if item is None or not _price_visible_to(item, _price_reader_tenant(auth_context)):
         raise HTTPException(status_code=404, detail="Pricing item not found.")
-    return _pricing_record(item)
+    return (await _without_platform_actors(session, auth_context, [_pricing_record(item)]))[0]
 
 
 @router.patch("/admin/finops/pricing/{pricing_id}", response_model=PricingCatalogRecord)
@@ -425,10 +503,12 @@ async def admin_patch_pricing_item(
     session: AsyncSession = Depends(get_session),
 ):
     _require_finops_admin(auth_context)
+    if not is_platform(auth_context):  # it read ``platform`` as the last writer and may send that back
+        payload = payload.model_copy(update={"updated_by": _actor(auth_context)})
     item = await update_pricing_item(session, pricing_id, payload, updated_by=_actor(auth_context))
     if item is None:
         raise HTTPException(status_code=404, detail="Pricing item not found.")
-    return _pricing_record(item)
+    return (await _without_platform_actors(session, auth_context, [_pricing_record(item)]))[0]
 
 
 @router.post("/admin/finops/pricing/{pricing_id}/disable", response_model=PricingCatalogRecord)
@@ -441,7 +521,7 @@ async def admin_disable_pricing_item(
     item = await disable_pricing_item(session, pricing_id, updated_by=_actor(auth_context))
     if item is None:
         raise HTTPException(status_code=404, detail="Pricing item not found.")
-    return _pricing_record(item)
+    return (await _without_platform_actors(session, auth_context, [_pricing_record(item)]))[0]
 
 
 @router.post("/usage-events", response_model=UsageEventRecord)
@@ -466,7 +546,7 @@ async def get_run_usage_events(
     run = await get_run(session, run_id)
     if run is not None:
         _query_tenant(run.tenant_id, auth_context)
-    events = await list_usage_events(session, run_id=run_id)
+    events = await list_usage_events(session, run_id=run_id, tenant_id=_own_tenant(auth_context))
     if run is None and events:
         _query_tenant(events[0].tenant_id, auth_context)
     return [_usage_record(item) for item in events]
@@ -493,7 +573,7 @@ async def get_run_cost(
     run = await get_run(session, run_id)
     if run is not None:
         _query_tenant(run.tenant_id, auth_context)
-    summary = await run_cost_summary(session, run_id=run_id)
+    summary = await run_cost_summary(session, run_id=run_id, tenant_id=_own_tenant(auth_context))
     if run is None and not summary.cost_events:
         raise HTTPException(status_code=404, detail="Run cost not found.")
     if run is None and summary.tenant_id:
@@ -578,7 +658,10 @@ async def post_release_cost_lease(
                 },
             )
     reason = payload.reason if payload is not None else "Manual lease release by operator"
-    actor = (payload.released_by if (payload and payload.released_by) else "") or _actor(auth_context)
+    own_tenant = _own_tenant(auth_context)
+    # v1.6.6 D5a: only a platform caller may name someone else as the actor of the release.
+    released_by = payload.released_by if payload is not None and own_tenant is None else ""
+    actor = released_by or _actor(auth_context)
     released = await release_run_budget_lease(
         session,
         state_store,
@@ -587,6 +670,7 @@ async def post_release_cost_lease(
         reason=reason,
         actor=actor,
         record_governance_event=True,
+        only_tenant_id=own_tenant,
     )
     if released is None:
         raise HTTPException(status_code=404, detail="Lease or run not found.")

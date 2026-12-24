@@ -17,9 +17,9 @@
   <h2>Configuration <span class="heading-note">設定</span></h2>
   <table>
     <tbody>
-      <tr><th>DUAL_CONTROL_ACTIONS</th><td data-testid="change-request-enabled">{% for action in all_actions %}<span class="flag">{{ action }} · {{ 'on' if action in enabled_actions else 'off' }}</span>{% endfor %}</td></tr>
+      <tr><th>DUAL_CONTROL_ACTIONS</th><td data-testid="change-request-enabled">{% for action in all_actions %}<span class="flag">{{ action }} · {{ 'always on | 固定開啟' if action in always_on_actions else ('on' if action in enabled_actions else 'off') }}</span>{% endfor %}</td></tr>
       {% if unknown_actions %}<tr><th>Unknown names</th><td><span class="status failed">{{ unknown_actions | join(", ") }}</span> (ignored)</td></tr>{% endif %}
-      <tr><th>Request TTL</th><td>{{ ttl_hours }} h (retention.apply: the plan's own expiry if earlier) | 逾期時間</td></tr>
+      <tr><th>Request TTL</th><td>{{ ttl_hours }} h (retention.apply and api_key.issue_platform: the expiry of the plan or key if earlier) | 逾期時間</td></tr>
     </tbody>
   </table>
 </section>
@@ -45,10 +45,23 @@
         <td><code>{{ item.target_ref }}</code></td>
         <td>{{ item.tenant_id or "platform" }}</td>
         <td><span class="status {{ 'completed' if item.status == 'executed' else ('failed' if item.status in ['failed', 'rejected'] else 'pending') }}" data-testid="change-request-status">{{ item.status }}</span>
-          {% if item.error_code %}<div class="muted">{{ item.error_code }}</div>{% endif %}</td>
+          {% if item.error_code %}<div class="muted">{{ item.error_code }}</div>{% endif %}
+          {% if item.note %}<div class="muted" data-testid="change-request-note">{{ item.note }}</div>{% endif %}</td>
         <td>{{ item.requested_by }}<div class="muted">{{ item.requested_at }}</div>{% if item.requested_reason %}<div class="muted">{{ item.requested_reason }}</div>{% endif %}<div class="muted">expires {{ item.expires_at }}</div></td>
         <td>{{ item.decided_by or "-" }}<div class="muted">{{ item.decided_at or "" }}</div>{% if item.executed_at %}<div class="muted">executed {{ item.executed_at }}</div>{% endif %}</td>
+        {% if item.platform_key %}
+        <td data-testid="platform-key-request">
+          <div>Key | 金鑰: <code data-testid="platform-key-prefix">{{ item.platform_key.key_prefix }}...</code> <code>{{ item.platform_key.key_id }}</code></div>
+          <div>Name | 名稱: <span data-testid="platform-key-name">{{ item.platform_key.name }}</span></div>
+          <div>Role | 角色: <strong data-testid="platform-key-role">{{ item.platform_key.role }}</strong></div>
+          <div>Tenant | 租戶: <span data-testid="platform-key-tenant">{{ item.platform_key.tenant_id }}</span></div>
+          <div>Key expires | 金鑰到期: <span data-testid="platform-key-expires">{{ item.platform_key.expires_at }}</span></div>
+          <div>Issuer | 發出者: <code data-testid="platform-key-issuer">{{ item.platform_key.issued_by }}</code></div>
+          <div class="muted">digest <code>{{ item.payload_digest[:12] }}…</code></div>
+        </td>
+        {% else %}
         <td><details><summary><code>{{ item.payload_digest[:12] }}…</code></summary><pre>{{ item.payload | json_pretty }}</pre>{% if item.execution %}<pre>{{ item.execution | json_pretty }}</pre>{% endif %}</details></td>
+        {% endif %}
         <td>
           {% if item.can_decide %}
           <form method="post" action="/dashboard/change-requests/{{ item.change_id }}/approve">
@@ -61,7 +74,8 @@
             <input name="reason" placeholder="Reason | 理由" maxlength="2000">
             <button class="button secondary" type="submit" data-testid="change-request-reject">Reject | 駁回</button>
           </form>
-          {% elif item.own and item.status == 'pending' %}<div class="muted">Your request: another person must approve it. | 你的請求需由他人核准。</div>{% endif %}
+          {% elif item.own and item.status == 'pending' %}<div class="muted">Your request: another person must approve it. | 你的請求需由他人核准。</div>
+          {% elif item.own_key %}<div class="muted" data-testid="change-request-own-key">Made with an API key that you issued: another administrator must decide it. | 由你發出的金鑰提出，需由其他管理者決定。</div>{% endif %}
           {% if item.can_cancel %}
           <form method="post" action="/dashboard/change-requests/{{ item.change_id }}/cancel">
             {{ csrf_input() }}

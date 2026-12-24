@@ -9,6 +9,7 @@ import sys
 import tarfile
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -30,10 +31,41 @@ def e2e_credentials() -> dict[str, tuple[str, str]]:
     return creds
 
 
+def _quietly(what: str, call):
+    """Run one Playwright call that handles a secret. The text of a Playwright error lists request headers (session cookie,
+    API key), the value of a failed fill() and parts of the page, and it ends up in the gate's log: only the kind of error is
+    passed on."""
+    try:
+        return call()
+    except Exception as exc:
+        kind = type(exc).__name__
+    raise AssertionError(f"{what} failed ({kind})")
+
+
+def _dashboard_request(owner, method: str, url: str, **options):
+    """Send one request with the browser's session."""
+    return _quietly(f"{method} {url.split('?')[0]}", lambda: owner.request.fetch(url, method=method, **options))
+
+
+def _api_key_request(api, method: str, url: str, api_key: str, **options):
+    """Send one request with an API key, outside every page: an expected refusal is not a failed browser request."""
+    return _quietly(f"{method} {url.split('?')[0]}", lambda: api.fetch(url, method=method, headers={"X-API-Key": api_key}, **options))
+
+
+def _fill_secret(view, selector: str, secret: str) -> None:
+    _quietly(f"filling {selector}", lambda: view.fill(selector, secret))
+
+
+def _utc(shown: str) -> datetime:
+    """A time as a page shows it; a time without a zone (SQLite) is UTC."""
+    value = datetime.fromisoformat(shown.strip())
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
 def sign_in(page, base_url: str, username: str, secret: str) -> None:
     page.goto(f"{base_url}/dashboard/login")
     page.fill('input[name="username"]', username)
-    page.fill('input[name="password"]', secret)
+    _fill_secret(page, 'input[name="password"]', secret)
     page.click('button:has-text("Sign in")')
     page.wait_for_load_state("networkidle")
     if "/dashboard/login" in page.url:
@@ -46,7 +78,7 @@ def reauth(page, base_url: str, secret: str, next_path: str) -> None:
     """D26 step-up: confirm the password so the next high-risk action runs (off mode redirects straight back)."""
     page.goto(f"{base_url}/dashboard/reauth?next={quote(next_path, safe='/?=&')}")
     if "/dashboard/reauth" in page.url:
-        page.fill('input[name="password"]', secret)
+        _fill_secret(page, 'input[name="password"]', secret)
         page.click('button:has-text("Confirm")')
         page.wait_for_load_state("networkidle")
         assert "/dashboard/reauth" not in page.url, "Re-authentication failed"
@@ -94,6 +126,12 @@ def parse_args() -> argparse.Namespace:
         help="Run only Scenario 21 against an API with /v1 authentication on (APP_ENV=dev) and the environment admin key "
         "in E2E_ENV_API_KEY; the environment-key part must run (v1.6.3).",
     )
+    parser.add_argument(
+        "--only-scenario-26b",
+        action="store_true",
+        help="Run only Scenario 26b (a platform key issues keys, revoke alone and with the keys it issued) against an API with "
+        "/v1 authentication on and Dashboard sign-in; can be combined with --only-scenario-21 (v1.6.6).",
+    )
     return parser.parse_args()
 
 
@@ -103,6 +141,7 @@ def run_manual_test_suite(
     slow_mo: int = 100,
     qa_currency: str = "TWD",
     only_scenario_21: bool = False,
+    only_scenario_26b: bool = False,
 ) -> int:
     from playwright.sync_api import sync_playwright
 
@@ -225,12 +264,12 @@ def run_manual_test_suite(
             api_auth_on = anonymous.get("/v1/operations/readiness").status == 401
             anonymous.dispose()
             if api_auth_on and env_key:
-                env_api = p.request.new_context(base_url=base_url, extra_http_headers={"X-API-Key": env_key})
+                env_api = p.request.new_context(base_url=base_url)
                 # v1.6.4: a fresh database has no manual-qa-tenant when Scenario 21 runs alone (Scenario 1 does not create it).
-                if key_tenant not in [row["tenant_id"] for row in env_api.get("/v1/tenants").json()]:
-                    made = env_api.post("/v1/tenants", data={"tenant_id": key_tenant, "display_name": "Manual QA Tenant"})
+                if key_tenant not in [row["tenant_id"] for row in _api_key_request(env_api, "GET", "/v1/tenants", env_key).json()]:
+                    made = _api_key_request(env_api, "POST", "/v1/tenants", env_key, data={"tenant_id": key_tenant, "display_name": "Manual QA Tenant"})
                     assert made.status == 200, f"creating {key_tenant} with E2E_ENV_API_KEY answered {made.status}"
-                created = env_api.post(f"/v1/tenants/{key_tenant}/api-keys", data={"name": f"{key_prefix_tag}-env", "role": "viewer"})
+                created = _api_key_request(env_api, "POST", f"/v1/tenants/{key_tenant}/api-keys", env_key, data={"name": f"{key_prefix_tag}-env", "role": "viewer"})
                 assert created.status == 200, f"creating a key with E2E_ENV_API_KEY answered {created.status}"
                 env_key_id = created.json()["key_id"]
                 env_api.dispose()
@@ -302,6 +341,270 @@ def run_manual_test_suite(
             browser.close()
             return 1 if console_errors or page_errors or failed_requests or unexpected_reauth else 0
 
+        # Shared by Scenarios 23 to 26: the accounts, keys and key requests a run creates on this tenant, and their clean-up.
+        role_tenant = "manual-qa-tenant"
+        role_url = f"/dashboard/governance?tenant_id={role_tenant}"
+        key_form = 'form[action="/dashboard/governance/api-keys"]'
+        users_page = "/dashboard/admin/users"
+        pending_url = "/dashboard/change-requests?status=pending"
+
+        def _key_row(view, name: str):
+            """The row of the key table only: an open platform key request lists the same name (v1.6.6 D17)."""
+            return view.locator(f'tr:has([data-testid="api-key-creator"]):has(td:text-is("{name}"))')
+
+        def _key_id(view, name: str) -> str:
+            """The key_id of an active key on the open Governance page, read from its revoke form."""
+            action = _key_row(view, name).locator('form[action$="/revoke"]').get_attribute("action") or ""
+            return action.rstrip("/").split("/")[-2]
+
+        def _issue_key(view, name: str, role: str, check_issued_page=None) -> str:
+            """Issue a key on the open Governance page and return its key_id (read from the revoke form)."""
+            view.fill(f'{key_form} input[name="tenant_id"]', role_tenant)
+            view.fill(f'{key_form} input[name="name"]', name)
+            view.select_option(f'{key_form} select[name="role"]', role)
+            view.click(f'{key_form} button[type="submit"]')
+            view.wait_for_load_state("networkidle")
+            assert "One-Time API Key Issued" in view.content(), f"no key was issued for {name}"
+            if check_issued_page is not None:
+                check_issued_page()  # the page that shows the new key once
+            view.goto(f"{base_url}{role_url}")
+            return _key_id(view, name)
+
+        def _revoke_if_active(name: str) -> None:
+            """As the platform administrator; does nothing for a key that was never issued or is already revoked."""
+            step_up(role_url)
+            page.goto(f"{base_url}{role_url}")
+            button = _key_row(page, name).locator('form[action$="/revoke"] button')
+            if button.count():
+                button.click()
+                page.wait_for_load_state("networkidle")
+                page.goto(f"{base_url}{role_url}")
+                assert "Revoked" in _key_row(page, name).inner_text(), f"{name} is still active"
+
+        def _disable_account(username: str) -> None:
+            """Does nothing for an account that was never created; accounts cannot be deleted."""
+            step_up("/dashboard/admin/users")
+            page.goto(f"{base_url}/dashboard/admin/users")
+            button = page.locator(f'tr[data-username="{username}"] button:has-text("Disable")')
+            if button.count():
+                button.click()
+                page.wait_for_load_state("networkidle")
+                assert f"status_disabled:{username}" in page.inner_text('[data-testid="users-notice"]'), f"{username} is still active"
+
+        def _create_account(username: str, role: str, tenant_id: str, initial_secret: str) -> None:
+            step_up(users_page)
+            page.goto(f"{base_url}{users_page}")
+            create_form = f'form[action="{users_page}"]'
+            page.fill(f'{create_form} input[name="username"]', username)
+            page.select_option(f'{create_form} select[name="role"]', role)
+            page.fill(f'{create_form} input[name="tenant_id"]', tenant_id)
+            _fill_secret(page, f'{create_form} input[name="password"]', initial_secret)
+            page.click(f'{create_form} button[type="submit"]')
+            page.wait_for_load_state("networkidle")
+            assert f"created:{username}" in page.inner_text('[data-testid="users-notice"]'), f"{username} was not created"
+
+        def _first_sign_in(context, username: str, initial_secret: str, new_secret: str):
+            """A page of ``context`` signed in as a new account, which has to change its password, so sign_in() does not fit."""
+            view = context.new_page()
+            view.on("console", lambda msg: console_errors.append(f"{msg.type}: {msg.text} @ {view.url}") if msg.type in ("error", "warning") else None)
+            view.on("pageerror", lambda err: page_errors.append(str(err)))
+            view.on("response", lambda resp: failed_requests.append(f"{resp.status} {resp.url}") if resp.status >= 400 else None)
+            view.goto(f"{base_url}/dashboard/login")
+            view.fill('input[name="username"]', username)
+            _fill_secret(view, 'input[name="password"]', initial_secret)
+            view.click('button:has-text("Sign in")')
+            view.wait_for_load_state("networkidle")
+            assert "/dashboard/account" in view.url, "a new account was not sent to change its password"
+            _fill_secret(view, 'input[name="current_password"]', initial_secret)
+            _fill_secret(view, 'input[name="new_password"]', new_secret)
+            _fill_secret(view, 'input[name="confirm_password"]', new_secret)
+            view.click('button:has-text("Change password")')
+            view.wait_for_load_state("networkidle")
+            assert "/dashboard/account" not in view.url, "the password was not changed"
+            return view
+
+        def _clean_up(scenario: str, steps, passed: bool) -> None:
+            """Every step runs whatever happened before it. A failed step never replaces the error of the scenario."""
+            left_behind = []
+            for what, step in steps:
+                try:
+                    step()
+                except Exception as exc:  # noqa: BLE001 - reported below, after the other steps
+                    left_behind.append(f"{what} ({type(exc).__name__})")
+            if left_behind:
+                message = f"[{scenario}] Clean-up failed, check by hand: {'; '.join(left_behind)}"
+                print(message)
+                assert not passed, message
+
+        def _platform_row() -> str:
+            page.goto(f"{base_url}/dashboard/operations")
+            row = page.locator('[data-testid="operations-check"][data-check-key="platform_api_keys"]')
+            assert row.count() == 1, "the platform_api_keys check is missing from /dashboard/operations"
+            return row.inner_text()
+
+        def _request_row(view, name: str):
+            return view.locator(f'tr[data-testid="change-request-row"]:has([data-testid="platform-key-name"]:text-is("{name}"))')
+
+        def _cancel_if_pending(name: str) -> None:
+            """As the requester; does nothing for a request that was never made or is already decided."""
+            step_up(pending_url)
+            page.goto(f"{base_url}{pending_url}")
+            button = _request_row(page, name).locator('[data-testid="change-request-cancel"]')
+            if button.count():
+                button.click()
+                page.wait_for_load_state("networkidle")
+                page.goto(f"{base_url}{pending_url}")
+                assert _request_row(page, name).count() == 0, f"the request for {name} is still pending"
+
+        def _request_platform_key(name: str) -> tuple[str, str]:
+            """Request an admin key; returns the change request id and the expiry the page shows. The page with the new key stays
+            open: only fixed messages in asserts about it."""
+
+            def _submit() -> list[str]:
+                step_up(role_url)
+                page.goto(f"{base_url}{role_url}")
+                page.fill(f'{key_form} input[name="tenant_id"]', role_tenant)
+                page.fill(f'{key_form} input[name="name"]', name)
+                page.select_option(f'{key_form} select[name="role"]', "admin")
+                page.click(f'{key_form} button[type="submit"]')
+                page.wait_for_load_state("networkidle")
+                return page.locator('[data-testid="api-key-error"]').all_inner_texts()  # a fixed message, never the key
+
+            shown = _submit()
+            if shown and "tenant_not_found" in shown[0]:  # a fresh database when 26b runs alone; an existing tenant is never changed
+                tenant_form = 'form[action="/dashboard/governance/tenants"]'
+                page.fill(f'{tenant_form} input[name="tenant_id"]', role_tenant)
+                page.fill(f'{tenant_form} input[name="display_name"]', "Manual QA Tenant")
+                page.click(f'{tenant_form} button[type="submit"]')
+                page.wait_for_load_state("networkidle")
+                shown = _submit()
+            assert page.locator('[data-testid="requested-key"]').count() == 1, f"no platform key was requested: {shown}"
+            requested_page = page.content()
+            assert "Platform API Key Requested" in requested_page, "the heading of a requested key is missing"
+            assert "Not active until approved | 核准後才生效" in requested_page, "the page does not say that the key is inactive"
+            change_id = page.inner_text('[data-testid="requested-key-change-id"]').strip()
+            key_expires = page.inner_text('[data-testid="requested-key-expires"]').strip()
+            assert change_id.startswith("chg_") and key_expires, (change_id, key_expires)
+            return change_id, key_expires
+
+        def _approve_request(view, secret: str, change_id: str) -> None:
+            """As the second platform administrator, in that account's own browser."""
+            reauth(view, base_url, secret, pending_url)
+            view.goto(f"{base_url}{pending_url}")
+            approve = view.locator(f'tr[data-change-id="{change_id}"] [data-testid="change-request-approve"]')
+            approve.click()
+            view.wait_for_load_state("networkidle")
+            failed = view.locator('[data-testid="change-request-error"]').all_inner_texts()
+            assert not failed, f"the approval was refused: {failed}"
+            decided = view.inner_text('[data-testid="change-request-message"]')
+            assert f"{change_id} approved and executed" in decided, decided
+
+        def scenario_26b() -> None:
+            """v1.6.6 D14, D17: a platform key issues keys through the API; one key is revoked alone, then the platform key
+            together with every key below it. The keys exist in this process only and are never printed."""
+            if not session_mode:
+                raise AssertionError(
+                    "--only-scenario-26b needs DASHBOARD_AUTH_MODE=session on the API (a second administrator approves the "
+                    "platform key); see docs/manual_test.md 5.26"
+                )
+            tag = f"e2e-cascade-{uuid.uuid4().hex[:8]}"
+            parent, child, middle, leaf = names = tuple(f"{tag}-{part}" for part in ("parent", "child", "middle", "leaf"))
+            keys_url = f"/v1/tenants/{role_tenant}/api-keys"
+            approver_user = f"e2e-padmin-{uuid.uuid4().hex[:8]}"
+            approver_initial, approver_secret = uuid.uuid4().hex, uuid.uuid4().hex  # exist for this run only
+            key_ids: dict[str, str] = {}
+            plaintext: dict[str, str] = {}
+            approver_context = None
+            passed = False
+            api = p.request.new_context(base_url=base_url)
+
+            def _answer(name: str) -> tuple[int, str]:
+                """What the API says to this key on an endpoint that every role used here may read."""
+                answer = _api_key_request(api, "GET", "/v1/tenants", plaintext[name])
+                return answer.status, answer.json()["error"]["code"] if answer.status == 401 else ""
+
+            def _issue_with(issuer: str, name: str, role: str) -> None:
+                made = _api_key_request(api, "POST", keys_url, plaintext[issuer], data={"name": name, "role": role})
+                assert made.status == 200, f"issuing {name} with {issuer} answered {made.status}"
+                body = made.json()  # holds the new key: never in a message
+                key_ids[name], plaintext[name] = body["key_id"], body["plaintext_key"]
+                assert body["issued_by_key_id"] == key_ids[issuer], f"{name} does not name {issuer} as its issuer"
+                assert _answer(name) == (200, ""), f"the new key {name} is refused"
+
+            def _revoke(name: str, cascade: bool) -> None:
+                step_up(role_url)
+                page.goto(f"{base_url}{role_url}")
+                row = _key_row(page, name)
+                box = row.locator('[data-testid="api-key-cascade"]')
+                assert not box.is_checked(), "revoking the issued keys too is preselected"
+                if cascade:
+                    box.check()
+                row.locator('form[action$="/revoke"] button').click()
+                page.wait_for_load_state("networkidle")
+                page.goto(f"{base_url}{role_url}")
+
+            def _revoked_events(name: str) -> int:
+                return page.locator('tr:has(td:text-is("api_key.revoked"))').filter(has_text=key_ids[name]).count()
+
+            try:
+                status = api.get("/v1/operations/readiness").status
+                assert status == 401, (
+                    f"--only-scenario-26b needs /v1 authentication on (AUTH_ENABLED=true), but a request without a key answered "
+                    f"{status}; see docs/manual_test.md 5.26"
+                )
+                _create_account(approver_user, "admin", "", approver_initial)
+                change_id, _ = _request_platform_key(parent)
+                shown = _quietly("reading the requested key", lambda: page.eval_on_selector_all(
+                    '[data-testid="requested-key"] code', "nodes => nodes.map(n => n.textContent.trim()).filter(t => t.startsWith('rg_'))"))
+                assert len(shown) == 1, "the page does not show exactly one key"
+                plaintext[parent] = shown[0]
+                page.goto(f"{base_url}{role_url}")  # leave the page that shows the key
+                assert _answer(parent) == (401, "invalid_api_key"), "the key works before it was approved"
+
+                approver_context = browser.new_context(viewport={"width": 1440, "height": 900})
+                approver_page = _first_sign_in(approver_context, approver_user, approver_initial, approver_secret)
+                _approve_request(approver_page, approver_secret, change_id)
+                page.goto(f"{base_url}{role_url}")
+                key_ids[parent] = _key_id(page, parent)
+                assert _answer(parent) == (200, ""), "the approved key is refused"
+
+                _issue_with(parent, child, "viewer")
+                _issue_with(parent, middle, "tenant_admin")
+                _issue_with(middle, leaf, "viewer")
+                page.goto(f"{base_url}{role_url}")
+                for name, issuer in ((child, parent), (middle, parent), (leaf, middle)):
+                    row = _key_row(page, name)
+                    assert row.locator('[data-testid="api-key-issuer"]').inner_text().strip() == key_ids[issuer], f"issuer of {name}"
+                    assert _key_id(page, name) == key_ids[name], f"{name} is listed with another key_id"
+                issued = _key_row(page, parent).locator('[data-testid="api-key-issued-count"]').inner_text().strip()
+                assert issued == "2", f"the platform key shows {issued} issued keys"
+
+                _revoke(middle, cascade=False)
+                assert "Revoked" in _key_row(page, middle).inner_text(), f"{middle} is still active"
+                assert "Revoked" not in _key_row(page, leaf).inner_text(), "revoking one key also revoked the key it issued"
+                assert _answer(middle) == (401, "invalid_api_key"), "a revoked key still works"
+                assert _answer(leaf) == (200, ""), "a key stopped working although only its issuer was revoked"
+
+                _revoke(parent, cascade=True)
+                for name in names:
+                    assert "Revoked" in _key_row(page, name).inner_text(), f"{name} is still active"
+                    assert _revoked_events(name) == 1, f"{name} has {_revoked_events(name)} revocation events"
+                    assert _answer(name) == (401, "invalid_api_key"), f"{name} still works after it was revoked"
+                print(
+                    f"[Scenario 26b] {change_id} approved: {key_ids[parent]} issued {key_ids[child]} and {key_ids[middle]}, which issued "
+                    f"{key_ids[leaf]}; {key_ids[middle]} revoked alone, then {key_ids[parent]} with the keys below it: all four "
+                    "answer 401, one event each"
+                )
+                passed = True
+            finally:
+                _clean_up("Scenario 26b", (
+                    ("the API request context", api.dispose),
+                    (f"change request for {parent}", lambda: _cancel_if_pending(parent)),
+                    *((f"key {name}", lambda name=name: _revoke_if_active(name)) for name in names),
+                    ("the approver's browser session", lambda: approver_context.close() if approver_context else None),
+                    (f"account {approver_user}", lambda: _disable_account(approver_user)),
+                ), passed)
+
         if only_scenario_21:
             # v1.6.4 D26: the auditor check of Scenario 21.1 needs Dashboard session sign-in; in off mode it was skipped
             # silently and the run still passed.
@@ -312,6 +615,12 @@ def run_manual_test_suite(
                 )
             print("[Scenario 21 only] Running Scenario 21 alone; Scenarios 1-20 run on the stack without /v1 authentication")
             scenario_21(require_env_part=True)
+            if not only_scenario_26b:
+                return finish()
+
+        if only_scenario_26b:
+            print("[Scenario 26b only] Running Scenario 26b; the other scenarios run on the stack without /v1 authentication")
+            scenario_26b()
             return finish()
 
         # 1. Prerequisites & Environment Startup: Dashboard Home & Swagger Docs
@@ -1341,7 +1650,7 @@ def run_manual_test_suite(
             aux.close()
             print(f"[Scenario 12.1] Wrong password shows the generic sign-in error; {auditor_user} (auditor) reads every view without write controls; /dashboard/admin/users -> 403 users.manage")
 
-            no_token = second.request.post(f"{base_url}/dashboard/approvals/expire-stale", max_redirects=0)
+            no_token = _dashboard_request(second, "POST", f"{base_url}/dashboard/approvals/expire-stale", max_redirects=0)
             assert no_token.status == 403 and no_token.json()["error"]["code"] == "csrf_token_invalid", no_token.text()
             print(f"[Scenario 12.2] POST /dashboard/approvals/expire-stale without a CSRF token as {admin2_user} -> 403 csrf_token_invalid")
 
@@ -1444,7 +1753,7 @@ def run_manual_test_suite(
             response = auditor_page.goto(f"{base_url}/dashboard/sandbox")
             assert response is not None and response.status == 200
             assert auditor_page.locator("#sandbox-conformance-button").count() == 0
-            refused = auditor_page.request.post(f"{base_url}/dashboard/sandbox/conformance", max_redirects=0)
+            refused = _dashboard_request(auditor_page, "POST", f"{base_url}/dashboard/sandbox/conformance", max_redirects=0)
             assert refused.status == 403, refused.status
             auditor_context.close()
             print("[Scenario 16.1] Auditor reads /dashboard/sandbox without the Run conformance button; POST -> 403")
@@ -1611,7 +1920,8 @@ def run_manual_test_suite(
             response = auditor_page.goto(f"{base_url}/dashboard/verification")
             assert response is not None and response.status == 200
             assert auditor_page.locator('[data-testid="verification-upload-form"]').count() == 0
-            refused = auditor_page.request.post(f"{base_url}/dashboard/verification/request", form={"run_id": "run_x"}, max_redirects=0)
+            refused = _dashboard_request(
+                auditor_page, "POST", f"{base_url}/dashboard/verification/request", form={"run_id": "run_x"}, max_redirects=0)
             assert refused.status == 403, refused.status
             if platform_run_id:
                 auditor_page.goto(f"{base_url}/dashboard/runs/{platform_run_id}")
@@ -1652,18 +1962,18 @@ def run_manual_test_suite(
         page.wait_for_load_state("networkidle")
         print(f"[Scenario 22] {large_budget_id} stores 25000000000 JPY for {large_tenant}; 13 integer digits -> amount_out_of_range, nothing created; disabled")
 
-        # Scenario 23 (v1.6.4 D10): the Dashboard API key form offers every API key role except super_admin and no
-        # longer offers the non-existent "approver"; a tampered unknown role answers invalid_role and creates no key
-        # (up to v1.6.3 it silently became operator).
-        role_tenant = "manual-qa-tenant"
-        role_url = f"/dashboard/governance?tenant_id={role_tenant}"
+        # Scenario 23 (v1.6.4 D10): the Dashboard API key form offers a platform user every API key role except
+        # super_admin and no longer offers the non-existent "approver"; a tampered unknown role answers invalid_role and
+        # creates no key (up to v1.6.3 it silently became operator).
+        # v1.6.6 D7: the role list depends on who is signed in; a tenant-bound tenant_admin gets the delegable roles only.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from app.services.auth import DASHBOARD_API_KEY_ROLES, TENANT_DELEGABLE_ROLES
+
         role_tag = f"e2e-role-{uuid.uuid4().hex[:8]}"
-        key_form = 'form[action="/dashboard/governance/api-keys"]'
         step_up(role_url)
         page.goto(f"{base_url}{role_url}")
         offered = page.eval_on_selector_all('[data-testid="api-key-role"] option', "options => options.map(o => o.value)")
-        expected_roles = {"viewer", "operator", "admin", "finops_admin", "tenant_admin", "reviewer", "auditor", "end_user"}
-        assert set(offered) == expected_roles, offered
+        assert offered == list(DASHBOARD_API_KEY_ROLES), offered
         page.fill(f'{key_form} input[name="tenant_id"]', role_tenant)
         page.fill(f'{key_form} input[name="name"]', f"{role_tag}-tenant-admin")
         page.select_option(f'{key_form} select[name="role"]', "tenant_admin")
@@ -1693,6 +2003,63 @@ def run_manual_test_suite(
         page.goto(f"{base_url}{role_url}")
         assert "Revoked" in page.locator(f'tr:has(td:text-is("{role_tag}-tenant-admin"))').inner_text()
         print(f"[Scenario 23] Role list offers {len(offered)} roles (no approver, no super_admin); {role_key_id} created as tenant_admin and revoked; unknown role -> invalid_role, no key")
+
+        # Scenario 23.1 (v1.6.6 D7): a temporary tenant_admin account of the same tenant sees only its tenant, is offered
+        # the delegable roles, issues and revokes its own key, and cannot revoke a key the platform manages.
+        if not session_mode:
+            skipped.append("Scenario 23.1 (tenant administrator's key page)")
+            print("[Scenario 23.1] Dashboard sign-in is off: the tenant-bound pass needs session mode and is skipped")
+        else:
+            tenant_user = f"e2e-tadmin-{uuid.uuid4().hex[:8]}"
+            initial_secret, tenant_secret = uuid.uuid4().hex, uuid.uuid4().hex  # exist for this run only
+            platform_key_name, own_key_name = f"{role_tag}-platform-managed", f"{role_tag}-own"
+            tenant_context = None
+            passed = False
+            try:
+                _create_account(tenant_user, "tenant_admin", role_tenant, initial_secret)
+                step_up(role_url)
+                page.goto(f"{base_url}{role_url}")
+                platform_key_id = _issue_key(page, platform_key_name, "auditor")
+
+                tenant_context = browser.new_context(viewport={"width": 1440, "height": 900})
+                tenant_page = _first_sign_in(tenant_context, tenant_user, initial_secret, tenant_secret)
+
+                def _check_own_page() -> None:
+                    roles = tenant_page.eval_on_selector_all('[data-testid="api-key-role"] option', "options => options.map(o => o.value)")
+                    assert roles == list(TENANT_DELEGABLE_ROLES), roles
+                    tenants = tenant_page.eval_on_selector_all('form.filters select[name="tenant_id"] option', "options => options.map(o => o.value)")
+                    assert tenants == ["", role_tenant], tenants
+                    managed = _key_row(tenant_page, platform_key_name)
+                    assert managed.locator('[data-testid="api-key-platform-managed"]').count() == 1
+                    assert managed.locator('form[action$="/revoke"]').count() == 0, "a platform-managed key can be revoked"
+                    assert managed.locator('[data-testid="api-key-creator"]').inner_text().strip() == "platform"
+
+                reauth(tenant_page, base_url, tenant_secret, role_url)
+                tenant_page.goto(f"{base_url}{role_url}")
+                _check_own_page()
+                own_key_id = _issue_key(tenant_page, own_key_name, "operator", _check_own_page)
+                _check_own_page()
+                reauth(tenant_page, base_url, tenant_secret, role_url)
+                tenant_page.goto(f"{base_url}{role_url}")
+                tenant_page.locator(f'form[action="/dashboard/governance/tenants/{role_tenant}/api-keys/{own_key_id}/revoke"] button').click()
+                tenant_page.wait_for_load_state("networkidle")
+                tenant_page.goto(f"{base_url}{role_url}")
+                assert "Revoked" in _key_row(tenant_page, own_key_name).inner_text()
+                # An expected refusal, asked outside the page so that it does not count as a failed request.
+                other = _dashboard_request(tenant_context, "GET", f"{base_url}/dashboard/governance?tenant_id=e2e-other-tenant")
+                assert other.status == 403, f"another tenant's page answered {other.status}"
+                print(
+                    f"[Scenario 23.1] {tenant_user} (tenant_admin of {role_tenant}) is offered {len(TENANT_DELEGABLE_ROLES)} roles; "
+                    f"issued and revoked {own_key_id}; {platform_key_id} is managed by the platform; another tenant -> 403"
+                )
+                passed = True
+            finally:
+                _clean_up("Scenario 23.1", (
+                    ("the tenant user's browser session", lambda: tenant_context.close() if tenant_context else None),
+                    (f"key {own_key_name}", lambda: _revoke_if_active(own_key_name)),
+                    (f"key {platform_key_name}", lambda: _revoke_if_active(platform_key_name)),
+                    (f"account {tenant_user}", lambda: _disable_account(tenant_user)),
+                ), passed)
 
         # Scenario 24 (v1.6.5 D10-D20): import two self-written rh-trajectory/1 lines (never TRACE data), dry run first,
         # then a benchmark run over the imported corpus shows the shadow trajectory detector, the evasion table, the
@@ -1766,40 +2133,187 @@ def run_manual_test_suite(
         print(f"[Scenario 24] {traj_corpus}: dry run stored nothing, import stored 2; {traj_run_id} shows trajectory (shadow) with TR-002, evasion table, caveats, contrastive not enabled; retired")
 
         # Scenario 25 (v1.6.5 D8): an admin API key outside the default tenant makes platform_api_keys warn with its key
-        # id; after revoking it the key is no longer listed. Nothing else on the stack is changed.
-        platform_tenant = "manual-qa-tenant"
-        platform_url = f"/dashboard/governance?tenant_id={platform_tenant}"
+        # id; after revoking it the key is no longer listed. v1.6.6 D12: such a key is only requested here and works after
+        # a second platform administrator (a temporary account) approved it. The key itself is never read or printed.
+        platform_tenant = "manual-qa-tenant"  # the same tenant as role_tenant, so the 23.1 helpers apply
+        platform_url = role_url
         platform_name = f"e2e-platform-{uuid.uuid4().hex[:8]}"
 
-        def _platform_row() -> str:
-            page.goto(f"{base_url}/dashboard/operations")
-            row = page.locator('[data-testid="operations-check"][data-check-key="platform_api_keys"]')
-            assert row.count() == 1, "the platform_api_keys check is missing from /dashboard/operations"
-            return row.inner_text()
+        if not session_mode:
+            # Nobody can approve, and the request could not be cancelled here either, so none is made.
+            skipped.append("Scenario 25 (platform key request, approval and platform_api_keys warn)")
+            _platform_row()
+            page.goto(f"{base_url}{platform_url}")
+            assert page.locator('[data-testid="pending-platform-keys-sign-in-off"]').count() == 1, "the page does not say that nobody can approve"
+            print("[Scenario 25] Dashboard sign-in is off: nobody can approve a platform key; request and approval are skipped")
+        else:
+            platform_before = _platform_row()
+            approver_user = f"e2e-padmin-{uuid.uuid4().hex[:8]}"
+            approver_initial, approver_secret = uuid.uuid4().hex, uuid.uuid4().hex  # exist for this run only
+            approver_context = None
+            passed = False
+            try:
+                _create_account(approver_user, "admin", "", approver_initial)
 
-        platform_before = _platform_row()
-        step_up(platform_url)
-        page.goto(f"{base_url}{platform_url}")
-        page.fill(f'{key_form} input[name="tenant_id"]', platform_tenant)
-        page.fill(f'{key_form} input[name="name"]', platform_name)
-        page.select_option(f'{key_form} select[name="role"]', "admin")
-        page.click(f'{key_form} button[type="submit"]')
-        page.wait_for_load_state("networkidle")
-        page.goto(f"{base_url}{platform_url}")
-        platform_key_row = page.locator(f'tr:has(td:text-is("{platform_name}"))')
-        assert platform_key_row.count() == 1, "the admin key is not listed"
-        platform_key_id = (platform_key_row.locator('form[action$="/revoke"]').get_attribute("action") or "").rstrip("/").split("/")[-2]
-        warned = _platform_row()
-        assert "warn" in warned and platform_key_id in warned, warned
-        step_up(platform_url)
-        page.goto(f"{base_url}{platform_url}")
-        page.locator(f'form[action="/dashboard/governance/tenants/{platform_tenant}/api-keys/{platform_key_id}/revoke"] button').click()
-        page.wait_for_load_state("networkidle")
-        platform_after = _platform_row()
-        assert platform_key_id not in platform_after, platform_after
-        if "pass" in platform_before.split()[:1]:
-            assert platform_after.split()[:1] == ["pass"], platform_after
-        print(f"[Scenario 25] {platform_key_id} (admin, {platform_tenant}) made platform_api_keys warn; revoked, no longer listed ({platform_after.split()[0]})")
+                change_id, key_expires = _request_platform_key(platform_name)
+                page.goto(f"{base_url}{platform_url}")
+                assert page.locator(f'[data-testid="pending-platform-key-row"][data-change-id="{change_id}"]').count() == 1
+                assert _key_row(page, platform_name).count() == 0, "the key is listed before it was approved"
+                page.goto(f"{base_url}{pending_url}")
+                own_row = page.locator(f'tr[data-testid="change-request-row"][data-change-id="{change_id}"]')
+                requested_key = own_row.locator('[data-testid="platform-key-request"]').inner_text()
+                platform_key_id = re.search(r"key_[0-9a-f]{12}", requested_key).group()
+                assert own_row.locator('[data-testid="platform-key-expires"]').inner_text().strip() == key_expires
+                assert own_row.locator('[data-testid="change-request-approve"]').count() == 0, "the requester is offered Approve"
+                assert platform_key_id not in _platform_row(), "a key that was not approved is listed"
+
+                # An expected refusal, sent outside the page so that it does not count as a failed request.
+                step_up(pending_url)
+                page.goto(f"{base_url}{pending_url}")
+                token = own_row.locator('input[type="hidden"]').get_attribute("value")
+                csrf_field = own_row.locator('input[type="hidden"]').get_attribute("name")
+                refusal = _dashboard_request(
+                    page, "POST", f"{base_url}/dashboard/change-requests/{change_id}/approve", form={csrf_field: token})
+                assert refusal.status == 403, f"approving the own request answered {refusal.status}"
+                assert refusal.json()["error"]["code"] == "change_request_self_approval_forbidden", refusal.json()
+
+                approver_context = browser.new_context(viewport={"width": 1440, "height": 900})
+                approver_page = _first_sign_in(approver_context, approver_user, approver_initial, approver_secret)
+                _approve_request(approver_page, approver_secret, change_id)
+
+                page.goto(f"{base_url}{platform_url}")
+                assert _key_row(page, platform_name).count() == 1, "the admin key is not listed"
+                assert _key_id(page, platform_name) == platform_key_id, "the listed key is not the requested one"
+                warned = _platform_row()
+                assert "warn" in warned and platform_key_id in warned, warned
+                step_up(platform_url)
+                page.goto(f"{base_url}{platform_url}")
+                page.locator(f'form[action="/dashboard/governance/tenants/{platform_tenant}/api-keys/{platform_key_id}/revoke"] button').click()
+                page.wait_for_load_state("networkidle")
+                platform_after = _platform_row()
+                assert platform_key_id not in platform_after, platform_after
+                if "pass" in platform_before.split()[:1]:
+                    assert platform_after.split()[:1] == ["pass"], platform_after
+                print(
+                    f"[Scenario 25] {change_id}: own approval refused, {approver_user} approved; {platform_key_id} (admin, "
+                    f"{platform_tenant}) made platform_api_keys warn; revoked, no longer listed ({platform_after.split()[0]})"
+                )
+                passed = True
+            finally:
+                _clean_up("Scenario 25", (
+                    (f"change request for {platform_name}", lambda: _cancel_if_pending(platform_name)),
+                    (f"key {platform_name}", lambda: _revoke_if_active(platform_name)),
+                    ("the approver's browser session", lambda: approver_context.close() if approver_context else None),
+                    (f"account {approver_user}", lambda: _disable_account(approver_user)),
+                ), passed)
+
+        # Scenario 26a (v1.6.6 D7, D13, D17): the same request as in Scenario 25, checked for what that scenario leaves out: the
+        # approved key keeps the expiry and issuer it was requested with, the open request leaves the Governance page, and a
+        # tenant administrator of that tenant (a temporary account) learns nothing about the platform behind it.
+        if not session_mode:
+            skipped.append("Scenario 26a (platform key after the approval, and what a tenant administrator sees of it)")
+            print("[Scenario 26a] Dashboard sign-in is off: it needs an approval and a tenant administrator and is skipped")
+        else:
+            managed_name = f"e2e-managed-{uuid.uuid4().hex[:8]}"
+            approver_user, tenant_user = f"e2e-padmin-{uuid.uuid4().hex[:8]}", f"e2e-tadmin-{uuid.uuid4().hex[:8]}"
+            approver_initial, approver_secret = uuid.uuid4().hex, uuid.uuid4().hex  # exist for this run only
+            tenant_initial, tenant_secret = uuid.uuid4().hex, uuid.uuid4().hex
+            approver_context = tenant_context = None
+            passed = False
+            try:
+                _create_account(approver_user, "admin", "", approver_initial)
+                _create_account(tenant_user, "tenant_admin", role_tenant, tenant_initial)
+                change_id, key_expires = _request_platform_key(managed_name)
+                page.goto(f"{base_url}{role_url}")
+                pending_row = page.locator(f'[data-testid="pending-platform-key-row"][data-change-id="{change_id}"]')
+                assert key_expires in pending_row.inner_text(), "the open request does not show the key's expiry"
+                page.goto(f"{base_url}{pending_url}")
+                own_row = page.locator(f'tr[data-testid="change-request-row"][data-change-id="{change_id}"]')
+                managed_key_id = re.search(r"key_[0-9a-f]{12}", own_row.locator('[data-testid="platform-key-request"]').inner_text()).group()
+                requested_issuer = own_row.locator('[data-testid="platform-key-issuer"]').inner_text().strip()
+                assert re.fullmatch(r"dashboard:usr_[0-9a-z]+", requested_issuer), requested_issuer
+
+                tenant_context = browser.new_context(viewport={"width": 1440, "height": 900})
+                tenant_page = _first_sign_in(tenant_context, tenant_user, tenant_initial, tenant_secret)
+                platform_accounts = {
+                    "the requester": rf"user:{re.escape(admin_user)}(?![A-Za-z0-9_@-])",
+                    "the requester's account id": re.escape(requested_issuer.removeprefix("dashboard:")),
+                    "the approver": re.escape(approver_user),
+                    "the change request": re.escape(change_id),
+                }
+                the_key = {"the key's name": re.escape(managed_name), "the key's id": re.escape(managed_key_id)}
+
+                def _check_tenant_pages(governance_hides: dict[str, str]) -> None:
+                    """Ends on the tenant administrator's Governance page."""
+                    for url, hidden in (("/dashboard/change-requests", {**platform_accounts, **the_key}), (role_url, governance_hides)):
+                        tenant_page.goto(f"{base_url}{url}")
+                        landmark = "change-request-table" if url.endswith("change-requests") else "api-key-role"
+                        assert tenant_page.locator(f'[data-testid="{landmark}"]').count() == 1, f"{url} did not open"
+                        html = tenant_page.content()
+                        named = [what for what, pattern in hidden.items() if re.search(pattern, html)]
+                        assert not named, f"{url} shows a tenant administrator {named}"
+                    assert tenant_page.locator('[data-testid="pending-platform-keys"]').count() == 0, "a tenant administrator sees the open requests"
+
+                _check_tenant_pages({**platform_accounts, **the_key})  # not approved: not even the key is listed
+
+                approver_context = browser.new_context(viewport={"width": 1440, "height": 900})
+                approver_page = _first_sign_in(approver_context, approver_user, approver_initial, approver_secret)
+                _approve_request(approver_page, approver_secret, change_id)
+
+                page.goto(f"{base_url}{role_url}")
+                assert pending_row.count() == 0, "a decided request is still listed as open"
+                assert _key_id(page, managed_name) == managed_key_id, "the listed key is not the requested one"
+                managed_row = _key_row(page, managed_name)
+                listed_expires = managed_row.locator('[data-testid="api-key-expires"]').inner_text()
+                assert _utc(listed_expires) == _utc(key_expires), f"requested to expire {key_expires}, listed with {listed_expires}"
+                assert managed_row.locator('[data-testid="api-key-issuer"]').inner_text().strip() == requested_issuer, "the issuer changed"
+                assert managed_row.locator('[data-testid="api-key-creator"]').inner_text().strip() == f"user:{admin_user}", "the creator is not the requester"
+
+                # Every platform key issued since v1.6.6 expires. A key without an expiry is older, so there may be none: what
+                # the key table marks the check must count and list, and this key is in neither.
+                marked = page.eval_on_selector_all(
+                    'tr:has([data-testid="api-key-no-expiry"]) form[action$="/revoke"]',
+                    "forms => forms.map(f => f.getAttribute('action').split('/').at(-2))",
+                )
+                platform_check = _platform_row()
+                assert platform_check.split()[:1] == ["warn"], platform_check
+                no_expiry = re.search(r"(\d+) without an expiry: ([^;.]*)", platform_check)
+                counted, listed = (int(no_expiry.group(1)), no_expiry.group(2)) if no_expiry else (0, "")
+                assert managed_key_id not in marked and managed_key_id not in listed, "a key with an expiry is reported as having none"
+                assert counted >= len(marked), f"platform_api_keys counts {counted} key(s) without an expiry, the key table marks {marked}"
+                missing = [key_id for key_id in marked if key_id not in listed]
+                assert not missing or re.search(r" and \d+ more", listed), f"platform_api_keys does not list {missing}"
+
+                _check_tenant_pages(platform_accounts)
+                managed_row = _key_row(tenant_page, managed_name)
+                assert managed_row.locator('[data-testid="api-key-platform-managed"]').count() == 1, "the key is not marked as managed by the platform"
+                assert managed_row.locator('form[action$="/revoke"]').count() == 0, "a tenant administrator can revoke a platform key"
+                for cell in ("api-key-creator", "api-key-issuer"):
+                    shown = managed_row.locator(f'[data-testid="{cell}"]').inner_text().strip()
+                    assert shown == "platform", f"{cell} shows a tenant administrator {shown}"
+                event = tenant_page.locator('tr:has(td:text-is("api_key.created"))').filter(has_text=managed_name)
+                assert event.count() == 1 and event.locator("td").nth(1).inner_text().strip() == "platform", "the event names its actor"
+                print(
+                    f"[Scenario 26a] {change_id}: {managed_key_id} keeps its requested expiry and issuer and left the open requests; "
+                    f"{tenant_user} sees it as managed by the platform and no platform account"
+                )
+                if marked:
+                    print(f"[Scenario 26a] platform_api_keys counts and lists the {len(marked)} key(s) of {role_tenant} without an expiry")
+                else:
+                    skipped_other.append(f"Scenario 26a keys without an expiry (no such active platform key in {role_tenant})")
+                passed = True
+            finally:
+                _clean_up("Scenario 26a", (
+                    ("the tenant user's browser session", lambda: tenant_context.close() if tenant_context else None),
+                    (f"change request for {managed_name}", lambda: _cancel_if_pending(managed_name)),
+                    (f"key {managed_name}", lambda: _revoke_if_active(managed_name)),
+                    ("the approver's browser session", lambda: approver_context.close() if approver_context else None),
+                    (f"account {approver_user}", lambda: _disable_account(approver_user)),
+                    (f"account {tenant_user}", lambda: _disable_account(tenant_user)),
+                ), passed)
+
+        skipped_other.append("Scenario 26b (needs /v1 authentication; run --only-scenario-26b)")
+        print("[Scenario 26b] Not run: it needs an API with /v1 authentication on; run --only-scenario-26b there")
 
         page.goto(f"{base_url}/dashboard/observability")
         obs_html = page.content()
@@ -1852,12 +2366,12 @@ def run_manual_test_suite(
         assert "api_auth_enabled" in ops_html and "env_created_api_keys" in ops_html and "unattributed_api_keys" in ops_html  # v1.6.3
         assert "dashboard_csrf_secret" in ops_html and "sandbox_verify_sample_secret" in ops_html and "default_database_password" in ops_html  # v1.6.4
         release_ver = page.input_value('input[name="release_version"]')
-        assert release_ver == "v1.6.5"
+        assert release_ver == "v1.6.6"
 
         page.select_option('select[name="evidence_type"]', "safety_regression")
         page.select_option('select[name="status"]', "pass")
         page.fill('input[name="reference_url"]', "docs/manual_test.md")
-        page.fill('textarea[name="summary"]', "Completed full browser E2E manual_test.md suite for v1.6.5")
+        page.fill('textarea[name="summary"]', "Completed full browser E2E manual_test.md suite for v1.6.6")
         page.click('button:has-text("Save Evidence")')
         page.wait_for_load_state("networkidle")
         page.goto(f"{base_url}/dashboard/operations")
@@ -1865,9 +2379,9 @@ def run_manual_test_suite(
         page.click('button:has-text("Create Release Gate Snapshot")')
         page.wait_for_load_state("networkidle")
         page.goto(f"{base_url}/dashboard/operations")
-        assert "v1.6.5" in page.content()
+        assert "v1.6.6" in page.content()
         assert set(re.findall(r"gate_[0-9a-f]{12}", page.content())) - gates_before, "the release gate snapshot was not stored"
-        print("[Scenario 4.3] Operations evidence saved & v1.6.5 Release Gate snapshot created via browser")
+        print("[Scenario 4.3] Operations evidence saved & v1.6.6 Release Gate snapshot created via browser")
 
         # 6. Check all primary navigation tabs for 0E-8 and HTTP 200
         nav_routes = [
@@ -1913,5 +2427,6 @@ if __name__ == "__main__":
             slow_mo=args.slow_mo,
             qa_currency=args.qa_currency,
             only_scenario_21=args.only_scenario_21,
+            only_scenario_26b=args.only_scenario_26b,
         )
     )

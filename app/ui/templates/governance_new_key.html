@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Governance | 治理中心{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Governance <span class="heading-note">治理中心</span></h1></div>
+<p data-testid="governance-page-failed">The rest of this page could not be loaded; what is shown here was stored. | 頁面其餘內容無法載入，下列結果已儲存。</p>
+{% include "_new_api_key.html" %}
+<p><a class="button" href="/dashboard/governance?tenant_id={{ selected_tenant | urlencode }}">Open Governance | 前往治理中心</a></p>
+{% endblock %}

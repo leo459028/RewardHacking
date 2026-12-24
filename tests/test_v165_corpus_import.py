@@ -443,12 +443,12 @@ def _auth_client(session_factory, monkeypatch):
         get_settings.cache_clear()
 
 
-def test_api_import_requires_admin_and_defaults_to_dry_run(session_factory, monkeypatch):
+def test_api_import_stays_in_the_own_tenant_and_defaults_to_dry_run(session_factory, monkeypatch):
     with _auth_client(session_factory, monkeypatch) as client:
         body = {"jsonl": _jsonl(_record("a"))}
         assert client.post("/v1/benchmark/imports/trajectories", json=body).status_code == 401
-        denied = client.post("/v1/benchmark/imports/trajectories", json=body, headers={"X-API-Key": TADMIN_KEY})
-        assert denied.status_code == 403
+        denied = client.post("/v1/benchmark/imports/trajectories", json={**body, "tenant_id": "default"}, headers={"X-API-Key": TADMIN_KEY})
+        assert denied.status_code == 403 and denied.json()["error"]["code"] == "tenant_mismatch"
         dry = client.post("/v1/benchmark/imports/trajectories", json=body, headers={"X-API-Key": ADMIN_KEY})
         assert dry.status_code == 200, dry.text
         assert dry.json()["dry_run"] is True and dry.json()["signal_usage"] == "monitor_only"
@@ -486,7 +486,7 @@ def test_api_retire_corpus(session_factory, monkeypatch):
         headers = {"X-API-Key": ADMIN_KEY}
         stored = client.post("/v1/benchmark/imports/trajectories", json={"jsonl": _jsonl(_record("a")), "dry_run": False}, headers=headers).json()
         denied = client.post("/v1/benchmark/imports/trajectories/retire", json={"corpus": stored["corpus"]}, headers={"X-API-Key": TADMIN_KEY})
-        assert denied.status_code == 403
+        assert denied.status_code == 404 and denied.json()["error"]["code"] == "corpus_not_found"
         retired = client.post("/v1/benchmark/imports/trajectories/retire", json={"corpus": stored["corpus"]}, headers=headers)
         assert retired.status_code == 200 and retired.json()["retired"] == 1
         again = client.post("/v1/benchmark/imports/trajectories/retire", json={"corpus": stored["corpus"]}, headers=headers)
@@ -610,11 +610,15 @@ def test_no_trace_content_in_tests_or_fixtures():
 
 
 @pytest.mark.postgres
-def test_concurrent_identical_imports_do_not_duplicate():
+def test_concurrent_identical_imports_do_not_duplicate(monkeypatch):
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from tests import postgres_helpers as pg
 
+    async def build(func, *args):  # v1.6.6 D8: one build per process, so this stands for two API processes
+        return func(*args)
+
+    monkeypatch.setattr(ci, "run_import_build", build)
     raw = _jsonl(*[_record(f"r{i}") for i in range(5)])
     with pg.scratch_database("rh_v165_corpus") as dsn:
         pg.alembic(dsn, "upgrade", "head")

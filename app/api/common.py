@@ -4,16 +4,12 @@ from __future__ import annotations
 
 from fastapi import HTTPException, Request
 
-from app.services.auth import AuthContext, auth_error
+from app.services.auth import AuthContext, require_tenant_scope
 
 
 def _query_tenant(tenant_id: str | None, auth_context: AuthContext) -> str | None:
-    if auth_context.enabled:
-        auth_tenant = auth_context.tenant_id or "default"
-        if tenant_id and tenant_id != auth_tenant:
-            raise auth_error(403, "tenant_mismatch", "Query tenant_id does not match API key tenant.")
-        return auth_tenant
-    return tenant_id
+    """v1.6.6 D3: the caller's own tenant, for platform keys too; the target unchanged while authentication is off."""
+    return require_tenant_scope(auth_context, tenant_id, platform_may_cross=False, code="tenant_mismatch")
 
 
 def _actor(auth_context: AuthContext) -> str:

@@ -51,7 +51,7 @@ docker run --rm --entrypoint python ghcr.io/leo459028/rewardhacking:v1.6.3 -c "i
 Most Python packages use permissive licenses (MIT, BSD, Apache-2.0, PSF). Two kinds of components also ask that recipients can obtain the source code:
 
 - **GPL and LGPL programs in the Debian base system** (for example `bash`, `coreutils` and the GNU C library). The corresponding source of every Debian package version is kept by Debian: look up the package and version from the image's SBOM or with `dpkg-query -W` inside the image, then download the source from [snapshot.debian.org](https://snapshot.debian.org/) or the Debian archive.
-- **MPL-2.0 Python packages**: `certifi` (Mozilla's CA certificate bundle) ships as Python source inside the image. `orjson` contains compiled MPL-2.0 code; its source for the exact version is published on [PyPI](https://pypi.org/project/orjson/) and [GitHub](https://github.com/ijl/orjson).
+- **MPL-2.0 Python packages**: `certifi` (Mozilla's CA certificate bundle) ships as Python source inside the image. Images up to `v1.6.5` also contain `orjson` (compiled MPL-2.0 code); its source for the exact version is published on [PyPI](https://pypi.org/project/orjson/) and [GitHub](https://github.com/ijl/orjson).
 
 If you cannot obtain a source package this way, open an issue in this repository.
 

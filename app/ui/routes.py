@@ -233,7 +233,8 @@ async def dashboard_run_detail(
     execution_plan_steps = await list_execution_plan_steps(session, run_id)
     checkpoints = await list_run_checkpoints(session, run_id=run_id)
     replay_attempts = await list_replay_attempts(session, run_id=run_id)
-    cost_summary = await run_cost_summary(session, run_id=run_id)
+    # v1.6.6 D5a: run IDs in the ledger come from clients; a tenant-bound user sees only the rows of the run's tenant.
+    cost_summary = await run_cost_summary(session, run_id=run_id, tenant_id=None if principal_of(request).is_platform else run.tenant_id)
     from app.services.outcomes import list_outcomes
     from app.services.review_queue import list_reviews
 

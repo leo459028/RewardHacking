@@ -10,12 +10,7 @@
   {% if can("runs.submit", "playground") %}<a class="button" href="/dashboard/playground">New Test Run</a>{% endif %}
 </div>
 
-{% if newly_created_key %}
-<section class="panel" style="border: 1px solid #2b6cb0;">
-  <h2>One-Time API Key Issued <span class="heading-note">請立即複製妥善保存</span></h2>
-  <p><strong>Key Name:</strong> {{ newly_created_key_name }} | <strong>Raw Secret Key:</strong> <code>{{ newly_created_key }}</code></p>
-</section>
-{% endif %}
+{% include "_new_api_key.html" %}
 
 <section class="panel">
   <form class="filters" method="get">
@@ -71,14 +66,14 @@
   </div>
   <div class="panel">
     <h2>Issue Tenant API Key <span class="heading-note">簽發租戶 API 金鑰</span></h2>
-    {% if governance_error %}<div class="error" role="alert" data-testid="api-key-role-error">{{ governance_error }}: choose one of the listed roles; no key was created. | 角色無效，未建立金鑰。</div>{% endif %}
-    {% if can("api_keys.manage", "platform") %}<form method="post" action="/dashboard/governance/api-keys" class="form-grid">
+    {% if governance_error %}<div class="error" role="alert" data-testid="{{ 'api-key-role-error' if governance_error == 'invalid_role' else 'api-key-error' }}">{{ governance_error }}: {{ governance_error_text }}</div>{% endif %}
+    {% if can("api_keys.manage", "governance") %}<form method="post" action="/dashboard/governance/api-keys" class="form-grid">
       {{ csrf_input() }}
       <label>Tenant ID
         <input name="tenant_id" value="{{ tenant_id or summary.tenant_id }}" required>
       </label>
       <label>Key Name
-        <input name="name" value="v156-portal-key" required>
+        <input name="name" value="v156-portal-key" maxlength="{{ key_name_max_length }}" required>
       </label>
       <label>Role
         <select name="role" data-testid="api-key-role">{% for role in api_key_roles %}<option value="{{ role }}"{% if role == 'operator' %} selected{% endif %}>{{ role }}</option>{% endfor %}</select>
@@ -86,7 +81,8 @@
       <label>&nbsp;
         <button class="button" type="submit">Create API Key</button>
       </label>
-    </form>{% endif %}
+    </form>
+    {% if can("api_keys.manage", "platform") %}<p class="muted" data-testid="api-key-approval-note">A key with the role <code>admin</code> acts on every tenant: a second administrator must approve it, and its tenant must exist. | <code>admin</code> 金鑰可操作所有租戶，須由第二位管理者核准，且租戶必須已存在。</p>{% endif %}{% endif %}
   </div>
 </section>
 
@@ -111,6 +107,33 @@
   </table>
 </section>
 
+{% if shows_key_requests %}
+<section class="panel" id="pending-platform-keys" data-testid="pending-platform-keys">
+  <h2>Pending Platform Keys <span class="heading-note">待核准的平台金鑰（所有租戶）</span></h2>
+  {% if sign_in_off %}<div class="notice" role="status" data-testid="pending-platform-keys-sign-in-off">Dashboard sign-in is off, so nobody can approve a request here. Use <code>python -m app.jobs.api_keys create</code> in the container. | Dashboard 未啟用登入，無人能核准申請；請在容器內使用 CLI 建立平台金鑰。</div>{% endif %}
+  <table>
+    <thead><tr><th>Change request | 變更申請</th><th>Key</th><th>Name</th><th>Role</th><th>Tenant</th><th>Status</th><th>Key expires | 金鑰到期</th><th>Requested by | 申請者</th><th>Approve before | 核准期限</th></tr></thead>
+    <tbody>
+    {% for item in pending_key_requests %}
+      <tr data-testid="pending-platform-key-row" data-change-id="{{ item.change_id }}">
+        <td><a href="/dashboard/change-requests?status=pending"><code>{{ item.change_id }}</code></a></td>
+        <td>{{ item.payload.key_prefix }}...</td>
+        <td>{{ item.payload.name }}</td>
+        <td>{{ item.payload.role }}</td>
+        <td>{{ item.payload.tenant_id }}</td>
+        <td><span class="status {{ item.status }}">{{ item.status }}</span></td>
+        <td>{{ item.payload.expires_at }}</td>
+        <td>{{ item.requested_by }}</td>
+        <td>{{ item.expires_at }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="9" class="muted">No platform key is waiting for approval. | 沒有待核准的平台金鑰。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
 <section class="panel">
   <h2>API Keys <span class="heading-note">API 金鑰</span></h2>
   {% if env_created_keys %}
@@ -131,7 +154,7 @@
   </div>
   {% endif %}
   <table>
-    <thead><tr><th>Key</th><th>Name</th><th>Role</th><th>Status</th><th>Created</th><th>Created by | 建立者</th><th>Revoked</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Key</th><th>Name</th><th>Role</th><th>Status</th><th>Created</th><th>Created by | 建立者</th><th>Expires | 到期日</th><th>Issuer | 發出者</th><th>Keys issued | 發出的金鑰</th><th>Revoked</th><th>Actions</th></tr></thead>
     <tbody>
     {% for api_key in api_keys %}
       <tr>
@@ -146,20 +169,35 @@
           {% elif creator and creator.kind != "unknown" %}<code>{{ creator.label }}</code>
           {% else %}<span class="muted" title="{{ creator.detail if creator else '' }}">unknown</span>{% endif %}
         </td>
+        <td data-testid="api-key-expires">
+          {% if api_key.key_id in unlimited_platform_key_ids %}<span class="status escalated" data-testid="api-key-no-expiry" title="A platform key should expire; issue a new one and revoke this one">No expiry | 無期限</span>
+          {% elif api_key.expires_at %}{{ api_key.expires_at }}{% if api_key.key_id in expired_key_ids %} <span class="status failed" data-testid="api-key-expired">Expired | 已到期</span>{% endif %}
+          {% else %}<span class="muted">No expiry | 無期限</span>{% endif %}
+        </td>
+        {% set issuer = key_issuers[api_key.key_id] %}
+        <td data-testid="api-key-issuer">{% if issuer %}<code>{{ issuer }}</code>{% else %}<span class="muted" title="Issued before v1.6.6">not recorded | 未記錄</span>{% endif %}</td>
+        {% set issued = issued_keys.get(api_key.key_id, []) %}
+        <td data-testid="api-key-issued">
+          {% if issued %}<details><summary data-testid="api-key-issued-count">{{ issued|length }}</summary><ul>
+            {% for item in issued[:issued_keys_shown] %}<li><code>{{ item.key_id }}</code> {{ item.name }} ({{ item.role }}, {{ "expired" if item.key_id in expired_key_ids else item.status }}{% if item.tenant_id != api_key.tenant_id %}, {{ item.tenant_id }}{% endif %})</li>{% endfor %}
+            {% if issued|length > issued_keys_shown %}<li class="muted">and {{ issued|length - issued_keys_shown }} more | 其餘未列出</li>{% endif %}
+          </ul></details>{% else %}<span class="muted" data-testid="api-key-issued-count">0</span>{% endif %}
+        </td>
         <td>{{ api_key.revoked_at or "" }}</td>
         <td>
           {% if api_key.status == "active" and not api_key.revoked %}
-          {% if can("api_keys.manage", "platform") %}<form method="post" action="/dashboard/governance/tenants/{{ api_key.tenant_id }}/api-keys/{{ api_key.key_id }}/revoke">
+          {% if can("api_keys.manage", "governance") %}{% if api_key.key_id in revocable_key_ids %}<form method="post" action="/dashboard/governance/tenants/{{ api_key.tenant_id }}/api-keys/{{ api_key.key_id }}/revoke">
             {{ csrf_input() }}
+            <label class="checkline" style="padding-top:0;"><input type="checkbox" name="cascade" value="true" data-testid="api-key-cascade"> Also revoke keys it issued | 一併撤銷由它發出的金鑰</label>
             <button class="button danger" type="submit">Revoke Key</button>
-          </form>{% endif %}
+          </form>{% else %}<span class="muted" data-testid="api-key-platform-managed">Managed by the platform | 由平台管理</span>{% endif %}{% endif %}
           {% else %}
           <span class="muted">Revoked</span>
           {% endif %}
         </td>
       </tr>
     {% else %}
-      <tr><td colspan="8" class="muted">No API keys found for selected tenant.</td></tr>
+      <tr><td colspan="11" class="muted">No API keys found for selected tenant.</td></tr>
     {% endfor %}
     </tbody>
   </table>
@@ -173,11 +211,11 @@
     {% for event in events %}
       <tr>
         <td>{{ event.tenant_id }}</td>
-        <td>{{ event.user_id }}</td>
+        <td>{{ event_users[event.id] }}</td>
         <td>{{ event.event_type }}</td>
         <td>{{ event.decision }}</td>
         <td>{{ event.used }} / {{ event.limit_value }}</td>
-        <td>{{ event.reason }}</td>
+        <td>{{ event_reasons[event.id] }}</td>
         <td>{{ event.created_at }}</td>
       </tr>
     {% else %}
@@ -238,7 +276,7 @@
     <tbody>
     {% for policy in evaluation_policies %}
       <tr><td>{{ policy.tenant_id }}</td><td>{% for p in policy.protected_paths %}<span class="flag">{{ p }}</span>{% else %}<span class="muted">none</span>{% endfor %}</td>
-        <td>{{ "yes" if policy.allow_default_protected_paths else "no" }}</td><td>{{ policy.updated_by }}</td></tr>
+        <td>{{ "yes" if policy.allow_default_protected_paths else "no" }}</td><td>{{ policy_editors[policy.tenant_id] }}</td></tr>
     {% else %}
       <tr><td colspan="4" class="muted">No tenant evaluation policies yet (defaults apply).</td></tr>
     {% endfor %}
