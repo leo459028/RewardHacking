@@ -295,8 +295,8 @@ OUT_OF_SCOPE: dict[str, str] = {
 _BODY_TENANT = "checks the tenant in the request body, with its own error text, and fills in the default tenant when " \
     "authentication is off"
 OTHER_TENANT_CHECKS: dict[tuple[str, str, str], str] = {
-    ("app/api/routes.py", "_request_with_tenant", TENANT_CHECK): _BODY_TENANT,
-    ("app/api/routes.py", "_request_with_tenant", TENANT_COMPARISON): _BODY_TENANT,
+    ("app/api/routers/submit.py", "_request_with_tenant", TENANT_CHECK): _BODY_TENANT,
+    ("app/api/routers/submit.py", "_request_with_tenant", TENANT_COMPARISON): _BODY_TENANT,
     ("app/api/routers/change_requests.py", "_ensure_visible", TENANT_COMPARISON): "answers 404, not 403: the caller must "
     "not learn that the request exists",
 }

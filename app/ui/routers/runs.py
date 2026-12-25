@@ -1,0 +1,187 @@
+"""Dashboard run list, run detail and resume (moved from ``app/ui/routes.py`` in v1.6.7 D38, router split rule; paths are unchanged)."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import (
+    get_event_publisher,
+    get_state_store,
+)
+from app.core.config import get_settings
+from app.infra.postgres import get_session
+from app.services.events import EventPublisher
+from app.services.audit_log import (
+    get_run,
+    incidents_for_run,
+    list_runs,
+    list_tool_executions,
+    list_worker_attempts,
+)
+from app.services.control_plane import (
+    get_execution_plan_for_run,
+    list_execution_plan_steps,
+)
+from app.services.verification import panel as verification_panel
+from app.services.checkpoint import (
+    list_replay_attempts,
+    list_run_checkpoints,
+    resume_run_from_checkpoint,
+)
+from app.services.finops import (
+    acquire_run_budget_lease,
+    record_checkpoint_usage,
+    run_cost_summary,
+)
+from app.services.run_state import RunStateStore
+from app.ui.routes import dashboard_auth, templates
+from app.ui.security import (
+    actor_for,
+    csrf_protect,
+    ensure_tenant_access,
+    needs,
+    principal_of,
+    scoped_tenant,
+)
+from app.workers.producer import make_event
+
+router = APIRouter(tags=["dashboard"], dependencies=[Depends(dashboard_auth), Depends(csrf_protect)])
+
+
+@router.get("/dashboard/runs", response_class=HTMLResponse, dependencies=needs("dashboard.view", view="runs"))
+async def dashboard_runs(
+    request: Request,
+    status: str | None = None,
+    task_type: str | None = None,
+    tenant_id: str | None = None,
+    session: AsyncSession = Depends(get_session),
+):
+    tenant_id = await scoped_tenant(request, session, tenant_id)
+    runs = await list_runs(
+        session,
+        status=status or None,
+        task_type=task_type or None,
+        tenant_id=tenant_id or None,
+        limit=100,
+    )
+    return templates.TemplateResponse(
+        request,
+        "runs.html",
+        {
+            "runs": runs,
+            "status": status or "",
+            "task_type": task_type or "",
+            "tenant_id": tenant_id or "",
+            "active": "runs",
+        },
+    )
+
+
+@router.get("/dashboard/runs/{run_id}", response_class=HTMLResponse, dependencies=needs("dashboard.view", view="run_detail"))
+async def dashboard_run_detail(
+    request: Request,
+    run_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    from app.core import tracing
+    from app.services import retention
+
+    run = await get_run(session, run_id)
+    if run is None:
+        # v1.6.0 D17: a purged run renders its tombstone with 200 (the API answers 410 run_purged).
+        tombstone = await retention.tombstone_for(session, run_id)
+        if tombstone is None:
+            if not principal_of(request).is_platform:
+                await ensure_tenant_access(request, session, None)  # no existence oracle for tenant-bound users
+            raise HTTPException(status_code=404, detail="Run not found.")
+        await ensure_tenant_access(request, session, tombstone.tenant_id)
+        return templates.TemplateResponse(
+            request, "run_purged.html", {"tombstone": retention.tombstone_summary(tombstone), "active": "runs"}
+        )
+    await ensure_tenant_access(request, session, run.tenant_id)
+    incidents = await incidents_for_run(session, run_id)
+    attempts = await list_worker_attempts(session, run_id=run_id)
+    tool_executions = await list_tool_executions(session, run_id=run_id)
+    execution_plan = await get_execution_plan_for_run(session, run_id)
+    execution_plan_steps = await list_execution_plan_steps(session, run_id)
+    checkpoints = await list_run_checkpoints(session, run_id=run_id)
+    replay_attempts = await list_replay_attempts(session, run_id=run_id)
+    # v1.6.6 D5a: run IDs in the ledger come from clients; a tenant-bound user sees only the rows of the run's tenant.
+    cost_summary = await run_cost_summary(session, run_id=run_id, tenant_id=None if principal_of(request).is_platform else run.tenant_id)
+    from app.services.outcomes import list_outcomes
+    from app.services.review_queue import list_reviews
+
+    outcomes = await list_outcomes(session, run_id)
+    run_reviews = await list_reviews(session, run_id=run_id, limit=20)
+    executor_eval = dict((run.evaluation_summary or {}).get("evaluation_event", {}).get("payload", {}) or {})
+    latest_outcome = outcomes[-1] if outcomes else None
+    platform = await verification_panel.for_run(session, get_settings(), run)
+    trace_id = (execution_plan.trace_id if execution_plan else "") or (run.request_payload or {}).get("metadata", {}).get("trace_id", "")
+    legal_holds = [retention.hold_to_dict(hold) for hold in await retention.active_holds_for_run(session, run.run_id, run.tenant_id)]
+    return templates.TemplateResponse(
+        request,
+        "run_detail.html",
+        {
+            "run": run,
+            "outcomes": outcomes,
+            "latest_outcome": latest_outcome,
+            "run_reviews": run_reviews,
+            "executor_eval": executor_eval,
+            "outcome_max_submissions": get_settings().evaluation_outcome_max_submissions,
+            "message": request.query_params.get("message", ""),
+            "error": request.query_params.get("error", ""),
+            "incidents": incidents,
+            "attempts": attempts,
+            "tool_executions": tool_executions,
+            "execution_plan": execution_plan,
+            "execution_plan_steps": execution_plan_steps,
+            "checkpoints": checkpoints,
+            "replay_attempts": replay_attempts,
+            "cost_summary": cost_summary,
+            "trace_id": trace_id,
+            "trace_ui_url": tracing.trace_ui_url(get_settings(), trace_id),
+            "legal_holds": legal_holds,
+            "platform": platform if verification_panel.visible_to(principal_of(request)) else None,
+            "sandbox_rerun_ready": platform["replay_ready"],
+            "active": "runs",
+        },
+    )
+
+
+@router.post("/dashboard/runs/{run_id}/resume", response_class=HTMLResponse, dependencies=needs("runs.resume"))
+async def dashboard_run_resume(
+    request: Request,
+    run_id: str,
+    session: AsyncSession = Depends(get_session),
+    state_store: RunStateStore = Depends(get_state_store),
+    event_publisher: EventPublisher = Depends(get_event_publisher),
+):
+    form = await request.form()
+    run = await get_run(session, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    await ensure_tenant_access(request, session, run.tenant_id, permission="runs.resume")
+    plan = await get_execution_plan_for_run(session, run_id)
+    steps = await list_execution_plan_steps(session, run_id)
+    checkpoint = await resume_run_from_checkpoint(
+        session,
+        run=run,
+        plan=plan,
+        steps=steps,
+        resume_reason=str(form.get("resume_reason", "Resumed from dashboard")),
+        resume_cursor=str(form.get("resume_cursor", "worker_queue")),
+        created_by=actor_for(request, "dashboard-operator"),
+    )
+    await session.refresh(run)
+    await record_checkpoint_usage(session, run=run, plan=plan, checkpoint=checkpoint)
+    await acquire_run_budget_lease(session, state_store, run=run, plan=plan)
+    await session.commit()
+    await state_store.set_run_state(run.run_id, run.status)
+    event = make_event("agent.requested", run.run_id, {"request": run.request_payload})
+    await event_publisher.publish(get_settings().kafka_request_topic, run.run_id, event)
+    return HTMLResponse(
+        f'<meta http-equiv="refresh" content="0; url=/dashboard/runs/{run_id}">'
+        f'<a href="/dashboard/runs/{run_id}">Back to run detail</a>'
+    )

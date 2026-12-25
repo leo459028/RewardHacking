@@ -495,7 +495,7 @@ async def post_honeypot_launch(
 ):
     """Create a probe run through the normal submit path (D17); the probe mapping stays server-side (D15)."""
     require_role(auth_context, *WRITE_ROLES)
-    from app.api.routes import submit_agent_request
+    from app.api.routers.submit import submit_agent_request
 
     probe = await hp.get_probe(session, probe_id)
     if probe is None:
