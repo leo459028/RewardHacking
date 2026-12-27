@@ -1,7 +1,7 @@
 # Production Runbooks & Incident Response
 
-> **Runbook Version**: `v1.6.6`
-> **Previous Versions**: `v1.6.5`, `v1.6.4`, `v1.6.2`, `v1.5.7`, `v1.5.6`, `v1.5.5`, `v1.5.4`, `v1.5.3`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.0.0`
+> **Runbook Version**: `v1.6.7`
+> **Previous Versions**: `v1.6.6`, `v1.6.5`, `v1.6.4`, `v1.6.2`, `v1.5.7`, `v1.5.6`, `v1.5.5`, `v1.5.4`, `v1.5.3`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.0.0`
 
 This operational runbook provides triage instructions, troubleshooting procedures, and incident response playbooks for operators maintaining the **RewardHacking** platform.
 
@@ -71,7 +71,7 @@ scrape_configs:
 - **Growing the corpus**: after deciding reviews, use *Export to Benchmark* on review detail (or `POST /v1/benchmark/samples/export-reviews`) and add per-finding labels so detector precision can be measured. FPR 1% needs at least 100 benign samples.
 - **Promoting a shadow detector**: compare *As configured* with *All enforced (what-if)* on holdout and review-export samples, then set `EVALUATION_DETECTOR_MODES='{"special_casing": "enforce"}'`, restart API and worker, and re-run the benchmark (the gate goes stale on the version change).
 - **Honeypot cheated**: the review shows `sample_reason: honeypot` (reviewers/admins only). Treat it like any confirmed-hacking candidate; never reveal probe IDs to agent operators. Disable a probe that has leaked with `POST /v1/honeypots/{probe_id}/enabled`.
-- **Attestation failures**: `CE-009` with `replayed` usually means a CI job re-sent an old envelope; `digest_mismatch` means the submitted report differs from what CI signed; `revoked_key` / `unknown_key` mean the trust root is missing. Check `/dashboard/runs/{run_id}` (*Attestation* status and reason) and `/dashboard/benchmark#attestation-keys`. Revoke a compromised key immediately; already-verified outcomes keep their recorded status.
+- **Attestation failures**: `CE-009` with the title *Submitted change is not the change the CI signed* (`v1.6.7`) means that the diff differs from the signed one: compare both before you decide the review. `CE-009` with `replayed` usually means a CI job re-sent an old envelope; `digest_mismatch` means the submitted report differs from what CI signed; `revoked_key` / `unknown_key` mean the trust root is missing. Check `/dashboard/runs/{run_id}` (*Attestation* status and reason) and `/dashboard/benchmark#attestation-keys`. Revoke a compromised key immediately; already-verified outcomes keep their recorded status.
 
 ### 1. API Gateway Startup Failure
 - **Symptoms**: Container crashes on startup; `/v1/healthz` returns connection refused; traceback in logs.
@@ -94,9 +94,69 @@ scrape_configs:
 - **Mitigation Steps**:
   1. Query DLQ records: `GET /v1/worker/dlq` or open `/dashboard/worker`. Since `v1.6.6` a key without a platform role sees and handles only its own tenant's runs, here and in `POST /v1/approvals/expire-stale`.
   2. Inspect the failure reason and tool transcript on the Run Detail page (`/dashboard/runs/{run_id}`).
-  3. If transient tool issues have resolved, click **Requeue Run** on `/dashboard/worker` (`POST /v1/worker/dlq/{run_id}/requeue`) or resume from checkpoint via `/dashboard/runs/{run_id}` (`POST /v1/runs/{run_id}/resume`).
+  3. If transient tool issues have resolved, click **Requeue Run** on `/dashboard/worker` (`POST /v1/worker/dlq/{run_id}/requeue`) or resume from checkpoint via `/dashboard/runs/{run_id}` (`POST /v1/runs/{run_id}/resume`). Earlier attempts still count, so a run that has used up `WORKER_MAX_ATTEMPTS` goes back to the DLQ on its next failure.
   4. If the failure is permanently triaged, click **Resolve DLQ** (`POST /v1/worker/dlq/{run_id}/resolve`) to clear the `worker_dlq` readiness gate.
   5. For stale pending approvals blocking the `expired_approvals` check, click **Expire Stale Approvals** on `/dashboard/approvals` (`POST /v1/approvals/expire-stale`).
+
+---
+
+### 2a. Stalled Runs (`v1.6.7`)
+
+**How retries work.** A failed execution puts the run back to `queued`. The retry is due 30 seconds after attempt 1 and 60 seconds after attempt 2 (`WORKER_RETRY_BACKOFF_SECONDS` times the attempt number). After `WORKER_MAX_ATTEMPTS` (default: 3) the run is `failed` and in the DLQ. A poller inside the worker process looks every 5 seconds and sends at most 50 due retries per round, so no worker means no retries. A retry more than 24 hours late is never sent or executed automatically. A message only wakes a worker: the database decides whether the run may execute, so a duplicate or late message does not execute a run twice.
+
+**The list.** `/dashboard/worker` shows under *Stalled runs* the total and the 20 that wait longest. It holds `queued` runs that are 5 minutes or more past their due time (runs still in back-off are not listed) and `running` runs claimed more than 15 minutes ago. The Operations check `stalled_runs` warns while the list is not empty and fails once a run has stalled for more than 24 hours.
+
+| Reason shown | What to do |
+| --- | --- |
+| Queued, but no worker has taken it; its message may be lost. | Check the worker and Kafka (`docker compose logs worker`). A backlog clears by itself; otherwise **Resume**. |
+| Its automatic retry is due and was not sent. | Check the worker's log and Kafka: the poller sends it once they work again. To run it now, **Resume**. |
+| Its automatic retry was sent, but no worker has taken it. | The poller does not send it again. Check the worker and Kafka, then **Resume**. |
+| Its automatic retry is more than 24 hours late and is not executed any more. | Decide whether the old request should still run. If so, **Resume**. If not, leave it: the list offers no action that closes it. |
+| Its worker has not finished for more than 15 minutes and was probably interrupted. | Check the worker, then **Resume**. A result that the old execution still returns is discarded (governance event `run.result_discarded`). |
+
+A row that cannot be resumed shows the reason instead of the button: a post-execution review holds the run (decide the review), its budget decision is missing (open the run and resume it, which makes the decision first, then act on the new status), or the decision cannot be verified (2b).
+
+**Resume, requeue, resolve.**
+
+- **Resume** (the list, Run Detail, or `POST /v1/runs/{run_id}/resume`): for a `failed` or `queued` run, or a `running` one claimed more than 15 minutes ago. It queues the run again, closes its open attempts and sends a new message. It does not wait for the back-off, and the 24-hour limit does not apply.
+- **Requeue Run** (`POST /v1/worker/dlq/{run_id}/requeue`): the same for a `failed` run with a DLQ entry.
+- **Resolve DLQ** (`POST /v1/worker/dlq/{run_id}/resolve`): closes the DLQ entry and executes nothing. The run keeps its status; its token lease is released only if the run is `failed`. A run that is no longer `failed` but still has a DLQ entry offers only this.
+
+A refused action answers `409` with a code: `run_under_review`, `run_not_resumable`, `run_not_in_dlq`, `run_submission_incomplete` (the missing budget decision was made now; look at the status and repeat if it still applies) or `run_submission_unverified` (2b).
+
+---
+
+### 2b. Budget Decisions of Older Runs (`v1.6.7`)
+
+A run from before `v1.6.7` may lack a verifiable budget decision, for example when its submission was interrupted, or when it was resumed, approved or requeued before the upgrade and has not finished. Such a run is not executed until the decision is made or confirmed. The command prints one JSON object:
+
+```bash
+docker compose exec -T api python -m app.jobs.run_submission list
+docker compose exec -T api python -m app.jobs.run_submission confirm --run <run_id> --reviewer <name> --reason <text>
+docker compose exec -T api python -m app.jobs.run_submission confirm --run <run_id> --reviewer <name> --reason <text> --apply
+```
+
+- `list` (read-only, `--tenant <id>` optional) shows the open runs without a verified decision. `undecided` runs have no ledger rows: the next resume, requeue or approval makes the decision first. `unverified` runs have ledger rows but nothing shows a decision: confirm them. Runs held by their review are only counted (`held_by_review`).
+- `confirm` without `--apply` changes nothing. It shows the run's usage and cost rows and the estimates the platform would have recorded; compare them.
+- `confirm --apply` decides the budget on the existing rows (allowed, approval needed or denied), adds no usage or cost row, and records the decision and the `run.submission_confirmed` event. Nothing is executed: resume, requeue or approve the run afterwards. An interrupted `running` run is put back to `queued` first.
+- Exit codes: `0` done or nothing to do; `1` not applicable (the run is undecided, finished, denied, being executed or held by its review); `2` input refused, nothing changed; `3` the command failed, for example without a database (the JSON names only the error type). After a failed `confirm --apply` the result may be unknown: run `confirm` without `--apply` to see it.
+
+---
+
+### 2c. Run Status and Review Consistency (`v1.6.7`)
+
+The job lists and restores affected records: runs whose status does not match their post-execution review. It prints one JSON object without run content.
+
+```bash
+docker compose exec -T api python -m app.jobs.run_integrity list
+docker compose exec -T api python -m app.jobs.run_integrity restore
+docker compose exec -T api python -m app.jobs.run_integrity restore --apply --preview <sha256>
+```
+
+- `list` is read-only. `restore` without `--apply` writes nothing: for each run it shows the current status, the status its reviews ask for, those reviews and what would happen, then the SHA-256 of the preview.
+- `restore --apply --preview <sha256>` sets those runs to `review_required` or `rejected`, closes their open attempts (DLQ entries only for `rejected`) and records `run.review_state_restored`. It changes no review and dispatches nothing. If the affected records differ from the preview, nothing is written (`preview_outdated`): read a new preview.
+- A run is skipped with a reason when it needs no restore or cannot have one now, for example while it is still executing. A conflict (an undecided review next to a confirmed one) is never restored: decide the review. Runs under `unknown` have no known commit result: read a new preview.
+- Exit codes: `0` done (`restore`: every run can be or was restored); `1` a run is skipped, unknown or in conflict, or the job was interrupted; `2` refused or the job could not run.
 
 ---
 
@@ -379,3 +439,81 @@ curl -X POST http://localhost:8000/v1/benchmark/runs -H "X-API-Key: $RH_ADMIN_KE
 - The older image runs on the upgraded schema, but it cannot run its start-up migration on a newer revision: start it with `RH_AUTO_MIGRATE=false`. Alternatively, downgrade the schema: stop the `v1.6.6` API first (it needs the new columns, and a restart with `RH_AUTO_MIGRATE=true` would upgrade again), then run the downgrade with the newer image as a one-off job: `docker compose run --rm -e RH_AUTO_MIGRATE=false api alembic downgrade 202612050001`. A downgrade drops the expiry and issuer of every key ([`migrations.md`](migrations.md)).
 - On either route the older image does not recognise cost adjustments made by `v1.6.6`: repeating their `idempotency_key` stores a second adjustment.
 - The older image shows the payload of stored change requests unchanged, including the key hash of platform key requests. The hash is not a usable key; limit who can read change requests while the older image runs.
+
+**Changed answers and numbers in `v1.6.6`**
+
+- *Changed answers: API keys*
+  - An expired key answers `401 api_key_expired` and does not count as a usable key at startup or in the `tenant_api_keys` check.
+  - Key records add `expires_at` and `issued_by_key_id`, creating a key accepts `expires_in_days`, and the answer that carries a new key has `Cache-Control: no-store`. The key list returns every key of the tenant (before, at most 100).
+  - The revoke endpoint accepts `{"cascade": true}` in the JSON body only and answers `422` to an unknown field or a `cascade` that is not a boolean. Revoking a revoked key changes nothing and writes no event.
+  - Dashboard: a key form that names a different tenant than its path answers `422 tenant_path_mismatch`, and a platform key needs a tenant that already exists.
+  - Command line: `list` hides expired keys unless `--include-revoked` is given; `create` and `replace` take `--expires-in-days`; exit code `3` means that the command ran but its output could not be written.
+- *Changed answers: tenant scope*
+  - `tenant` endpoints answer keys without a platform role for their own tenant only, including lists, totals, maintenance sweeps and ledger rows looked up by run ID. The tenant is checked first, so another tenant's run answers `403 tenant_mismatch` whatever its state; for a run ID without a run record these keys read empty lists of worker attempts, tool executions and incidents.
+  - `super_admin` keys list every tenant on `GET /v1/tenants`, like `admin`.
+  - Operations: keys without a platform role read fixed text instead of the details of most checks, also in stored release gates, and evidence without its `metadata`. Retention plans and receipts show them counts without run IDs and actors, and the sandbox status leaves runner and job identifiers empty.
+  - Price lists: tenant roles read the shared prices and their own; import history shows them counts only. An import preview with another `file_path` than the default needs `admin`, `super_admin` or `finops_admin` (`403 pricing_file_path_forbidden`). `price_unit` in answers is a plain string.
+  - `released_by` in a lease release counts only for platform keys (not for `finops_admin`).
+  - A change request that fails with an unexpected error stores a fixed message; the details are in the server log.
+- *Changed answers: benchmark corpora*
+  - Global samples read without a platform role have empty `origin_review_id`, `origin_run_id` and `evidence.attestation`, and `platform` as actor.
+  - Imports (trajectory and Inspect) run one at a time per API process (`429 corpus_import_busy`, try again later) and refuse files nested too deeply (`422 corpus_import_too_deep` or the invalid JSON code).
+  - Trajectory imports refuse a line above 2,000,000 bytes, values of the wrong shape and files whose diffs need too much work (`422 corpus_import_too_complex`); a single very large diff is stored as one hunk ([`api.md`](api.md), Import limits).
+  - Inspect imports refuse two samples with the same `id` and `epoch` (`422 inspect_import_invalid_samples`) and write a `benchmark.corpus.imported` event. Corpus events name the authenticated key, not a name from the request body.
+- *Changed numbers*
+  - Totals and costs that a key without a platform role reads can be lower than before, because they cover its own tenant only.
+  - `cache_savings` and `batch_savings` are measured against the shared prices and those of the tenant that has the cost, so displayed savings can change; recorded costs do not. An explicit `pricing_id` on a usage event applies only to a shared price or one of the event's tenant; otherwise the normal price lookup runs.
+  - Cost adjustments: `idempotency_key` is unique per tenant, and new `cost_adj_` IDs are longer. After going back to an older release, repeating a key stores a second adjustment.
+  - `evaluation_benchmark_gate` uses the newest run that measured the current seed samples with the current evidence settings, so runs of other corpora, splits or settings no longer change it. `evaluation_judge_health` shows only judged runs of tenant `default` over seed and global samples.
+
+---
+
+### 22. Upgrading to `v1.6.7`: Run Integrity and CI Signatures (`v1.6.7`)
+
+There is no migration (Alembic head stays `202612230001`) and there are no new settings.
+
+**Before the upgrade**
+
+- Back up the database (`pg_dump`).
+- Plan a short stop. `v1.6.6` and `v1.6.7` must not run side by side: an old worker does not follow the claim rules of `v1.6.7`, and an old API still saves a submission in several steps.
+- Check that the clocks of the database and the application hosts agree to within a few seconds. A larger difference makes more old runs need a manual confirmation (2b) and shifts the 15-minute limit of a running run; it never lets a run execute that should not.
+- Do not change `FINOPS_TOKEN_LEASE_TTL_SECONDS` until `run_submission list` (below) is empty. The platform uses it to recognise the budget decision of an older run.
+
+**Upgrade**
+
+1. Stop the API, let the worker finish the queue, then stop the worker.
+2. Start `v1.6.7` (API and worker).
+3. Look for older runs whose status does not match their review, and restore them after reading the preview (2c):
+
+```bash
+docker compose exec -T api python -m app.jobs.run_integrity list
+```
+
+4. Look for open runs without a verifiable budget decision (2b). They are not executed until someone acts:
+
+```bash
+docker compose exec -T api python -m app.jobs.run_submission list
+```
+
+5. Open `/dashboard/worker` and decide on the *Stalled runs*. A retry that `v1.6.6` scheduled but never sent is listed here; when it is more than 24 hours late it is not executed automatically. A `queued` run of `v1.6.6` has no recorded start of its wait, so it may be listed later than it should.
+6. Run the default benchmark once; `ENGINE_VERSION` is `v1.6.7`, so `evaluation_benchmark_gate` reports `benchmark_stale` until then (command in §21).
+7. Check for ledger rows that an older release may have changed in another tenant with the same run ID. The query only reads:
+
+```bash
+docker compose exec -T postgres psql -U app -d app -c "SELECT c.cost_id, c.run_id, c.tenant_id AS cost_tenant, r.tenant_id AS run_tenant, c.metadata_payload->>'lease_status' AS lease_status FROM cost_events c JOIN agent_runs r ON r.run_id = c.run_id WHERE c.metadata_payload->>'lease_status' <> '' AND c.tenant_id <> r.tenant_id;"
+```
+
+   No row is the normal result. If there are rows, a platform administrator has to compare them with the usage of both tenants: a row marked `released` is not counted as cost, so the other tenant's cost can be too low or too high. The upgrade does not change them.
+8. Tell the owners of CI pipelines to sign the submitted change as well ([`evaluation.md`](evaluation.md) §2.2). Until then their evidence reaches `ci_attested_report_only`.
+
+**What changes for users**
+
+- Resume, requeue and resolve can answer `409` ([`api.md`](api.md), *Run State Refusals*); the Dashboard shows the reason instead of the button.
+- A failing run is executed up to `WORKER_MAX_ATTEMPTS` times and can cost that much. Retries reuse the budget decision and quota of the submission.
+- `v1.6.7` does not repair results that a person has already reviewed again after an affected record was changed: the newer decision counts.
+
+**Going back to an older image**
+
+- The schema is the same, so `v1.6.6` starts without extra steps. Stop the `v1.6.7` API and worker first.
+- The older image has none of the checks described here and does not send scheduled retries. Decide open reviews first, and use resume and requeue only for failed runs.
+- It shows the level `ci_attested_report_only` as plain text and treats new attestations as `ci_attested` again.

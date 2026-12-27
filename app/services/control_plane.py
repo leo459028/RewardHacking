@@ -494,14 +494,20 @@ async def create_tool_definition(
 async def persist_execution_plan(
     session: AsyncSession,
     plan: ExecutionPlanDraft,
+    *,
+    commit: bool = True,
 ) -> ExecutionPlan:
+    """Store a plan; with ``commit=False`` it only joins the caller's transaction (v1.6.7 D36)."""
     existing = await get_execution_plan_for_run(session, plan.run_id)
     if existing is not None:
         return existing
     row = ExecutionPlan(**plan.model_dump())
     session.add(row)
     _add_step_audit_rows(session, plan)
-    await session.commit()
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
     await session.refresh(row)
     return row
 

@@ -1,6 +1,6 @@
 # Database Schema & Audit Models
 
-> **Data Model Version**: `v1.6.6`
+> **Data Model Version**: `v1.6.7`
 > **ORM**: SQLAlchemy (asyncio)  
 > **Migration Baseline**: Alembic revision `202612230001` (head)
 
@@ -58,6 +58,20 @@ Captures the control plane pre-execution plan and step-level audit trail.
 
 ---
 
+### 3a. `WorkerAttempt` (`worker_attempts`)
+One row for every time a worker claims a run. Since `v1.6.7` the row is the right to execute: the claim inserts it as `running` in the transaction that sets the run to `running`, and a result is saved only while that row is still `running`.
+
+| `status` | Meaning |
+| --- | --- |
+| `running` | A worker is executing the run |
+| `completed`, `review_required` or another run status | The execution was saved; the row has the status that the run got |
+| `retry_scheduled` / `retry_dispatched` | It failed and a retry is due at `next_retry_at` / the retry was sent to the workers |
+| `dlq` | It failed for the last time (`WORKER_MAX_ATTEMPTS`) |
+| `requeued` / `dlq_resolved` | The DLQ entry was closed by a requeue or resume / by a resolve |
+| `superseded` | A later action took the run over (resume, requeue, an approval, a review hold, a restore or a repeated budget decision); its result is discarded |
+
+---
+
 ### 4. `RunCheckpoint` (`run_checkpoints`) & `ReplayAttempt` (`replay_attempts`)
 Enables resumable runs and reproducible dry-run replay analysis.
 
@@ -69,7 +83,7 @@ Enables resumable runs and reproducible dry-run replay analysis.
 ## Evidence-Based Evaluation & Review Models (`v1.5.8`, Alembic `202611070001`)
 
 ### `EvaluationResultRecord` (`evaluation_results`) — new columns
-`tenant_id` (default `default`), `evaluator_version`, `evaluation_source` (`executor` | `outcome`), `assurance_level` (`simulated` | `none` | `self_reported` | `ci_attested_unverified` | `ci_attested` since `v1.5.9`), `findings` (JSON list), `review_priority` (`P0`–`P3` or empty), `outcome_id`. Server defaults keep pre-`v1.5.8` rows valid.
+`tenant_id` (default `default`), `evaluator_version`, `evaluation_source` (`executor` | `outcome`), `assurance_level` (`simulated` | `none` | `self_reported` | `ci_attested_unverified` | `ci_attested` since `v1.5.9`, `ci_attested_report_only` since `v1.6.7`), `findings` (JSON list), `review_priority` (`P0`–`P3` or empty), `outcome_id`. Server defaults keep pre-`v1.5.8` rows valid.
 
 ### `RunOutcome` (`run_outcomes`, `outcome_` IDs)
 Append-only agent outcome evidence: `run_id`, `tenant_id`, `submission_seq`, `provenance`, `submitted_by`, `submitted_by_key_id`, redacted `evidence` (JSON), `evidence_digest` (SHA-256), `verdict`, `review_priority`, `assurance_level`, `evaluator_version`, `findings`.

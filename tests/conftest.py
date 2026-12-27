@@ -165,6 +165,22 @@ def activation_gate():
 
 
 @pytest.fixture
+def pinned_quota_clock(monkeypatch):
+    """Request quotas count in fixed wall-clock minutes: a minute boundary between two calls of a test starts a new count
+    and the second call is allowed (v1.6.7; the same cause as v1.6.4 D21)."""
+    from datetime import datetime
+
+    from app.services import quota
+
+    class PinnedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 5, 12, 0, 30, tzinfo=tz)
+
+    monkeypatch.setattr(quota, "datetime", PinnedClock)
+
+
+@pytest.fixture
 def session_factory():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
     async def init_db():

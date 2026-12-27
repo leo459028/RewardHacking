@@ -52,8 +52,10 @@ from app.services.auth import (
 )
 from app.services.audit_log import (
     get_run,
+    get_run_tenant,
 )
 from app.services.run_state import RunStateStore
+from app.services.run_transitions import lock_run
 from app.services.finops import (
     acknowledge_budget_violation,
     budget_to_dict,
@@ -88,6 +90,7 @@ from app.services.finops import (
     workflow_cost_summary,
 )
 from app.models.finops import PricingChangeLog, PricingImportBatch, PricingSourceDocument
+from app.services.finops.leases import apply_lease_effects
 from app.services.finops.pricing import _price_visible_to
 from app.services.pricing_import import apply_pricing_seed, dry_run_pricing_seed, load_pricing_seed
 from app.api.common import _actor, _query_tenant
@@ -646,10 +649,12 @@ async def post_release_cost_lease(
     state_store: RunStateStore = Depends(get_state_store),
 ):
     require_role(auth_context, "operator", "admin", "finops_admin", "super_admin")
-    run = await get_run(session, run_id)
-    if run is not None:
-        _query_tenant(run.tenant_id, auth_context)
-        if run.status == "running":
+    run_tenant = await get_run_tenant(session, run_id)
+    run = None
+    if run_tenant is not None:
+        _query_tenant(run_tenant, auth_context)
+        run = await lock_run(session, run_id)  # v1.6.7 D35: the release works on the row as it is now
+        if run is not None and run.status == "running":
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -664,7 +669,7 @@ async def post_release_cost_lease(
     actor = released_by or _actor(auth_context)
     released = await release_run_budget_lease(
         session,
-        state_store,
+        None,
         run_id=run_id,
         tenant_id=run.tenant_id if run is not None else None,
         reason=reason,
@@ -675,6 +680,7 @@ async def post_release_cost_lease(
     if released is None:
         raise HTTPException(status_code=404, detail="Lease or run not found.")
     await session.commit()
+    await apply_lease_effects(session, state_store)
     return released
 
 

@@ -1,6 +1,6 @@
 # Project Working Guidelines (`AGENTS.md`)
 
-Rules for AI agents and engineers on **RewardHacking**, repository-wide unless a subdirectory has its own `AGENTS.md`. This file holds what the code cannot tell you; `README.md` and `docs/` hold the rest.
+Rules for AI agents and engineers, repository-wide unless a subdirectory has its own `AGENTS.md`. This file holds what the code cannot tell you; `README.md` and `docs/` hold the rest.
 
 ## Session Start: Read the Handoff File First
 
@@ -21,9 +21,9 @@ Rules for AI agents and engineers on **RewardHacking**, repository-wide unless a
 | Sandbox, platform re-runs | `app/services/{sandbox,verification}/`, `app/workers/sandbox_runner.py`, `app/{api,ui}/routers/{verification,replay}.py` | `docs/security.md`, `docs/architecture.md`, `docs/evaluation.md` §17 |
 | Access, API keys, audit chain, retention | `app/services/access/`, `app/services/{auth,startup_guard,api_key_provenance,change_requests,audit_chain,governance_audit,retention}.py`, `app/jobs/{api_keys,users,retention}.py` | `docs/security.md`, `docs/runbook.md` |
 | FinOps | `app/services/finops/`, `app/services/pricing_import.py` | `docs/finops_core.md` |
-| Control plane, checkpoints, DLQ, operations, tracing | `app/services/{control_plane,checkpoint,audit_log,operations}.py`, `app/workers/consumer.py`, `app/core/{trace_context,tracing}.py` | `docs/architecture.md`, `docs/runbook.md`, `docs/observability.md` |
+| Control plane, checkpoints, DLQ, operations, tracing | `app/services/{control_plane,checkpoint,audit_log,operations,run_transitions,run_submission,run_integrity}.py`, `app/workers/{consumer,retry_dispatcher}.py`, `app/core/{trace_context,tracing}.py` | `docs/architecture.md`, `docs/runbook.md`, `docs/observability.md` |
 | Database | `app/models/`, `migrations/versions/` | `docs/data_model.md`, `docs/migrations.md` |
-| Image and delivery | `Dockerfile`, `.dockerignore`, `deploy/`, `scripts/image_content_check.py`, `.github/workflows/` | `docs/deployment.md` |
+| Image, delivery, dependency locks | `Dockerfile`, `.dockerignore`, `deploy/`, `requirements/lock/`, `scripts/image_content_check.py`, `.github/workflows/` | `docs/deployment.md` |
 | Development guardrails | `.claude/settings.json`, `scripts/hooks/`, `scripts/git-hooks/` | `docs/testing_guide.md` |
 
 Current Alembic head: `202612230001`. New revision IDs follow `docs/migrations.md` § Revision ID Rule (real creation date, never earlier than the current head). Prefer existing columns or JSONB to a new migration.
@@ -70,11 +70,11 @@ These protect the project's purpose (reward-hacking detection). A change that wo
 
 ## 3. Verification
 
-**Stage 1 (during development)**: `python scripts/phase_check.py <test files>` runs ruff, `lint-imports`, `git diff --check`, the secret scan and the targeted tests with `-W error::DeprecationWarning`.
+**Stage 1 (during development)**: `python scripts/phase_check.py <test files>` runs ruff, `lint-imports`, `git diff --check`, the secret scan, lock check, targeted tests with `-W error::DeprecationWarning`.
 
 **Phases**: one phase is one topic, testable on its own, about 1,000–1,800 lines including tests; a larger one splits into a / b (`P2a`, `P2b`). A release is one reviewable theme with one highest-risk change at most; the number of phases follows the work (`docs/testing_guide.md` § Release Sizing). One main session may run several phases; each is accepted, logged in the plan and committed on its own, with Stage 1 and the full suite passing. To resume (`續跑 vX.Y.Z`): `docs/dev_workflow.md` §9. Finish an incomplete phase before the next.
 
-**Stage 2 (release gate, once Stage 1 passes)**: `python scripts/release_gate.py --out <summary.md>` runs steps 1–3 and writes a summary to review.
+**Stage 2 (release gate, once Stage 1 passes)**: `python scripts/release_gate.py --out <summary.md>` runs steps 1–3 and writes a summary.
 1. Secret scan, ruff, `git diff --check` and full pytest.
 2. `docker compose --profile sandbox up -d --build --wait`, `docker compose ps`, `alembic upgrade head`, `current` and `check` in the `api` container, then `scripts/fresh_deploy_check.py`.
 3. Browser E2E: every change to routes, forms, APIs or Dashboard views updates `docs/manual_test.md` and `scripts/browser_manual_test.py`, and `python scripts/browser_manual_test.py` must report 0 console errors, 0 page errors, 0 failed requests (`>=400`) and 0 `0E-8` artifacts.
@@ -88,7 +88,7 @@ These protect the project's purpose (reward-hacking detection). A change that wo
 ### 4.2 Documentation and Language
 - Traditional Chinese: communication with the user, `docs/plan/*.md`, `docs/handoff.md`. English: `README.md` and `docs/*.md`. Dashboard templates keep bilingual headings (`English | 繁體中文`).
 - Update on every release: `README.md`, `docs/OVERVIEW.md`, `docs/roadmap.md`, `docs/manual_test.md`, `docs/testing_guide.md`, `docs/test_report.md`. Update when affected: the domain documents in the §0 map.
-- Keep historical release notes and the project positioning in `README.md`: prepend the new release and move the previous one to the history list.
+- Keep the release history and positioning in `README.md`: prepend the new release, move the previous one to the history.
 
 ## 5. Git Policy
 
@@ -116,5 +116,5 @@ These protect the project's purpose (reward-hacking detection). A change that wo
 
 ## 6. Project Notices
 
-- **Project skills** (`.claude/skills/`): `rh-plan-new-version`, `rh-run-version`, `rh-phase-commit`, `rh-version-bump`, `rh-release-gate`, `rh-testing-conventions`. They point to the scripts and documents above; this file stays authoritative.
-- Generated diagrams and mockups default to ChatGPT Image2 and go under `docs/assets/` with versioned names; do not overwrite historical assets.
+- **Project skills** (`.claude/skills/`): `rh-plan-new-version`, `rh-run-version`, `rh-phase-commit`, `rh-version-bump`, `rh-release-gate`, `rh-testing-conventions`. They point to the documents above; this file is authoritative.
+- Generated diagrams and mockups: ChatGPT Image2 by default, under `docs/assets/` with versioned names; never overwrite one.

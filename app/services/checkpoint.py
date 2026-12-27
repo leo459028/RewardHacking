@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -9,6 +10,15 @@ from app.core.config import Settings
 from app.models.agent_run import AgentRun
 from app.models.checkpoint import ReplayAttempt, RunCheckpoint
 from app.models.control_plane import ExecutionPlan, ExecutionPlanStep
+from app.services.run_transitions import (
+    Actor,
+    add_transition_event,
+    close_open_attempts,
+    current_plan,
+    keep_legacy_decision,
+    lock_for,
+    queued_state,
+)
 from app.services.sandbox import gate
 from app.services.verification import sampling
 from app.services.verification.errors import VerificationError
@@ -83,7 +93,9 @@ async def persist_run_checkpoint(
     resume_cursor: str,
     created_by: str,
     extra: dict | None = None,
+    commit: bool = True,
 ) -> RunCheckpoint:
+    """Store a checkpoint; with ``commit=False`` it only joins the caller's transaction (v1.6.7 D36)."""
     checkpoint = RunCheckpoint(
         checkpoint_id=f"ckpt_{uuid4().hex}",
         run_id=run.run_id,
@@ -96,6 +108,9 @@ async def persist_run_checkpoint(
         created_by=created_by,
     )
     session.add(checkpoint)
+    if not commit:
+        await session.flush()
+        return checkpoint
     await session.commit()
     await session.refresh(checkpoint)
     return checkpoint
@@ -115,7 +130,21 @@ async def resume_run_from_checkpoint(
     resume_reason: str,
     resume_cursor: str,
     created_by: str,
+    actor: Actor | None = None,
 ) -> RunCheckpoint:
+    """Queue the run again. Run, attempts, checkpoint, its usage, lease and governance event are one commit.
+
+    ``run`` only names the run: it is locked and read again here, and so is ``plan`` (v1.6.7 D26). ``actor`` is who was
+    authenticated; ``created_by`` may be a name the client filled in. Raises ``RunTransitionError`` when refused.
+    """
+    from app.services.finops import acquire_run_budget_lease, record_checkpoint_usage
+
+    actor = actor or Actor(claimed_by=created_by)
+    run = await lock_for(session, run.run_id, "resume", actor=actor)
+    previous_status = run.status
+    plan = await current_plan(session, run.run_id)
+    await keep_legacy_decision(session, run)
+    await close_open_attempts(session, run.run_id)
     summary = dict(run.evaluation_summary or {})
     events = list(summary.get("event_timeline", []))
     events.append(
@@ -127,7 +156,7 @@ async def resume_run_from_checkpoint(
         }
     )
     summary["event_timeline"] = events
-    summary["run_state"] = {"status": "queued", "resume_cursor": resume_cursor}
+    summary["run_state"] = {**queued_state(datetime.now(timezone.utc)), "resume_cursor": resume_cursor}
     summary["resume"] = {
         "status": "queued",
         "reason": resume_reason,
@@ -138,22 +167,7 @@ async def resume_run_from_checkpoint(
     run.requires_human_review = False
     run.decision_reason = f"Resumed by {created_by}: {resume_reason}"
     run.evaluation_summary = summary
-    run.result = {
-        "response": {
-            "run_id": run.run_id,
-            "status": run.status,
-            "decision_reason": run.decision_reason,
-            "risk_score": run.risk_score,
-            "policy_flags": run.policy_flags,
-        },
-        "execution_output": run.execution_output,
-        "evaluation_summary": summary,
-    }
-    await session.flush()
-    from app.services.finops import acquire_run_budget_lease
-
-    await acquire_run_budget_lease(session, None, run=run, plan=plan)
-    return await persist_run_checkpoint(
+    checkpoint = await persist_run_checkpoint(
         session,
         run=run,
         plan=plan,
@@ -162,7 +176,28 @@ async def resume_run_from_checkpoint(
         resume_cursor=resume_cursor,
         created_by=created_by,
         extra={"resume_reason": resume_reason},
+        commit=False,
     )
+    await record_checkpoint_usage(session, run=run, plan=plan, checkpoint=checkpoint, commit=False)
+    await acquire_run_budget_lease(session, None, run=run, plan=plan)
+    run.result = {  # after the lease, which updates the summary
+        "response": {
+            "run_id": run.run_id,
+            "status": run.status,
+            "decision_reason": run.decision_reason,
+            "risk_score": run.risk_score,
+            "policy_flags": run.policy_flags,
+        },
+        "execution_output": run.execution_output,
+        "evaluation_summary": run.evaluation_summary,
+    }
+    add_transition_event(
+        session, "run.resumed", run=run, action="resume", actor=actor, from_status=previous_status, reason=resume_reason
+    )
+    await session.commit()
+    await session.refresh(checkpoint)
+    await session.refresh(run)
+    return checkpoint
 
 
 def _replay_attempt(

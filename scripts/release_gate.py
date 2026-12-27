@@ -56,6 +56,9 @@ STEPS: tuple[Step, ...] = (
     Step("ruff", "core", ("ruff", "check", "app", "tests", "scripts"), 300),
     Step("import_contracts", "core", ("lint-imports",), 300),
     Step("diff_check", "core", ("git", "diff", "--check"), 60),
+    # v1.6.7 D33: the dependency lists agree with their inputs (offline) and with what PyPI publishes (network).
+    Step("lock_check", "core", (PY, "scripts/lock_requirements.py", "--check"), 60),
+    Step("lock_verify", "core", (PY, "scripts/lock_requirements.py", "--verify"), 600),
     # v1.6.6: the same suite in parallel processes; in one process it no longer fits the limit (CI runs it that way).
     Step("pytest_full", "core", (PY, "scripts/run_tests_parallel.py"), 1800),
     # The sandbox profile is part of the release: the E2E re-runs must execute on the runner image built from this tree.

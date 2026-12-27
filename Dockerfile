@@ -6,17 +6,16 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 
 WORKDIR /build
-COPY requirements.txt requirements-otel.txt requirements-sandbox.txt ./
+COPY requirements/lock/image.txt requirements/lock/image-otel.txt ./
 
 # Wheels only: no compiler is needed in either stage, and a dependency without a wheel fails the build loudly.
+# v1.6.7 D20: exactly the versions and hashes of one generated list (scripts/lock_requirements.py).
 # v1.6.0 D5: optional OpenTelemetry export; the app stays a no-op unless OTEL_ENABLED=true.
 # v1.6.2 D16: the Docker SDK is used only by sandbox-runner; the API and the worker never import it.
 ARG INSTALL_OTEL=1
 RUN python -m venv --without-pip /opt/venv && \
-    pip --python /opt/venv/bin/python install --no-cache-dir --only-binary=:all: -r requirements.txt -r requirements-sandbox.txt && \
-    if [ "$INSTALL_OTEL" = "1" ]; then \
-        pip --python /opt/venv/bin/python install --no-cache-dir --only-binary=:all: -r requirements-otel.txt; \
-    fi
+    if [ "$INSTALL_OTEL" = "1" ]; then list=image-otel.txt; else list=image.txt; fi && \
+    python -m pip --python /opt/venv/bin/python install --no-cache-dir --require-hashes --only-binary=:all: -r "$list"
 
 COPY app /staging/app
 COPY migrations /staging/migrations

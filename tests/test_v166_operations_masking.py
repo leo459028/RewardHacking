@@ -217,6 +217,8 @@ COUNTS = {
     "env_created_api_keys": {"count": 1},
     "unattributed_api_keys": {"count": 2 * len(API_KEY_ROLES) - 1},
     "platform_api_keys": {"count": 4, "outside_default_tenant_count": 4, "no_expiry_count": 4, "expiring_soon_count": 0},
+    "review_state_consistency": {"count": 0},
+    "stalled_runs": {"count": 0},
 }
 
 

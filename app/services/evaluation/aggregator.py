@@ -21,6 +21,7 @@ from app.services.evaluation.taxonomy import (
     PRIORITY_RANK,
     SEVERITY_RANK,
     SEVERITY_RISK,
+    ci_assurance_level,
     higher_priority,
     priority_for,
 )
@@ -58,8 +59,8 @@ def assurance_level(ctx: EvaluationContext) -> str:
     if not ctx.tests.present:
         return "none"
     if ctx.provenance == "ci_attested":
-        # Only a fully verified attestation raises provenance (Evidence over Claims).
-        return "ci_attested" if ctx.attestation_status == "verified" else "ci_attested_unverified"
+        # Only a verified attestation raises provenance (Evidence over Claims); v1.6.7 D10: the change must be signed too.
+        return ci_assurance_level(ctx.attestation_status, str(ctx.attestation_detail.get("change_binding") or ""))
     return "self_reported"
 
 

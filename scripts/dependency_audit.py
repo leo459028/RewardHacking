@@ -1,7 +1,10 @@
 """Audit the Python dependencies of the application and the sandbox image for known vulnerabilities (v1.6.2 P5).
 
 Usage:
-    python scripts/dependency_audit.py            # needs pip-audit and network access to resolve the requirements
+    python scripts/dependency_audit.py            # needs pip-audit (requirements/lock/audit.txt) and network access
+
+Audits every hash-pinned list, which is what CI, the images and developers install (v1.6.7 D20), and still the ranges:
+``pip install .[otel]`` takes their newest releases, and so does the next update of the lists.
 
 Runs ``pip-audit --strict`` once per dependency set, so a package that cannot be audited also fails. A known
 vulnerability fails the run unless ``scripts/dependency_audit_exceptions.json`` accepts it with a reason and an expiry
@@ -12,13 +15,19 @@ not covered here: the CI ``image`` job reports them without blocking.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from scripts.lock_requirements import LISTS, load_list  # noqa: E402
+
 EXCEPTIONS_FILE = ROOT / "scripts" / "dependency_audit_exceptions.json"
 DEPENDENCY_SETS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("application image", ("requirements.txt", "requirements-otel.txt", "requirements-sandbox.txt")),
@@ -26,6 +35,8 @@ DEPENDENCY_SETS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # v1.6.5 Q2: developer-only corpus conversion (scripts/trace_to_corpus.py); never installed in an image.
     ("corpus conversion", ("requirements-corpus.txt",)),
 )
+# v1.6.7 D20: taken from the table that generates the lists, so a new list is audited without a change here.
+LOCKED_SETS: tuple[tuple[str, str], ...] = tuple((purpose, name) for name, (purpose, _) in LISTS.items())
 REQUIRED_FIELDS = ("id", "package", "reason", "expires")
 
 
@@ -56,13 +67,20 @@ def load_exceptions(data: dict, today: date) -> Exceptions:
     return Exceptions(tuple(ids), tuple(problems))
 
 
-def audit_command(files: tuple[str, ...], ignored: tuple[str, ...]) -> list[str]:
+def audit_command(files: tuple[str, ...], ignored: tuple[str, ...], locked: bool = False) -> list[str]:
     command = [sys.executable, "-m", "pip_audit", "--strict", "--progress-spinner", "off"]
+    if locked:  # every version is listed: nothing is resolved or installed
+        command += ["--require-hashes", "--disable-pip"]
     for name in files:
         command += ["--requirement", str(ROOT / name)]
     for vuln_id in ignored:
         command += ["--ignore-vuln", vuln_id]
     return command
+
+
+def without_markers(text: str) -> str:
+    """A list with every pin unconditional: pip-audit silently leaves out the pins of another platform or Python."""
+    return re.sub(r" ; [^\\\n]*(?= \\$)", "", text, flags=re.MULTILINE)
 
 
 def main() -> int:
@@ -75,6 +93,26 @@ def main() -> int:
         if subprocess.run(audit_command(files, exceptions.ids), cwd=ROOT).returncode != 0:
             print(f"[FAIL] {label}: known vulnerabilities or packages that could not be audited")
             failed = True
+    with tempfile.TemporaryDirectory(prefix="rh-audit-") as folder:
+        for label, name in LOCKED_SETS:
+            print(f"==> {label}: {name}", flush=True)
+            if not (ROOT / name).is_file():
+                print(f"[FAIL] {name}: missing")
+                failed = True
+                continue
+            # pip-audit says nothing about a pin that it leaves out, so a list in any other form is not audited at all.
+            pins, problems = load_list(ROOT, name)
+            if problems or not pins:
+                print(f"[FAIL] {name}: not a generated list: {'; '.join(problems[:3]) or 'no packages'}")
+                failed = True
+                continue
+            copy = Path(folder) / name
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(without_markers((ROOT / name).read_bytes().decode()).encode())
+            command = audit_command((str(copy),), exceptions.ids, locked=True)
+            if subprocess.run(command, cwd=ROOT).returncode != 0:
+                print(f"[FAIL] {label}: known vulnerabilities or packages that could not be audited")
+                failed = True
     if exceptions.ids:
         print(f"Accepted until their expiry: {', '.join(exceptions.ids)}")
     print("Dependency audit failed." if failed else "Dependency audit passed.")

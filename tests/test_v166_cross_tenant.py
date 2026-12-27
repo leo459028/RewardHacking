@@ -142,6 +142,7 @@ class Case:
 
     entity: str = "run"  # builder of the data both tenants have
     data: dict[str, Any] = field(default_factory=dict)  # column overrides for the builder
+    run_status: str = ""  # gives the builder a run in this status instead of its own
     query: str = ""  # sent with every variant of the request
     body: dict[str, Any] | None = None
     form: dict[str, str] | None = None  # sent instead of a JSON body, with a snapshot as the file
@@ -215,7 +216,8 @@ CASES: dict[Key, Case] = {
     ("GET", "/v1/runs/{run_id}/checkpoints"): Case("checkpoint", seen=ids("checkpoint_id")),
     ("GET", "/v1/runs/{run_id}/worker-attempts"): Case("dlq_attempt", seen=ids("run_id")),
     ("GET", "/v1/runs/{run_id}/tool-executions"): Case("tool_execution", seen=ids("run_id")),
-    ("POST", "/v1/runs/{run_id}/resume"): Case("execution_plan", body={"resume_reason": "r"}, table="run_checkpoints"),
+    ("POST", "/v1/runs/{run_id}/resume"): Case(
+        "execution_plan", run_status="failed", body={"resume_reason": "r"}, table="run_checkpoints"),
     ("POST", "/v1/runs/{run_id}/replay"): Case("execution_plan", body={}, table="replay_attempts"),
     # --- incidents, governance, tenants ---
     ("GET", "/v1/incidents"): Case("incident", seen=ids("run_id")),
@@ -385,6 +387,8 @@ class Sender:
 
     def build(self, tenant: Tenant, count: int = 1) -> list[Made]:
         data = fill(self.case.data, self.names(Made("", "", None), tenant))
+        if self.case.run_status:
+            data["run_id"] = self.world.create("run", tenant, status=self.case.run_status).run_id
         return [self.world.create(self.case.entity, tenant, **data) for _ in range(count)]
 
     def url(self, made: Made, tenant: Tenant) -> str:

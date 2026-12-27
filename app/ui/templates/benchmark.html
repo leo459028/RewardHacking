@@ -441,7 +441,7 @@
 
 <section class="panel" id="attestation-keys">
   <h2>Attestation Keys <span class="heading-note">CI 驗證金鑰（信任根，僅接受公鑰）</span></h2>
-  <p class="muted">Verified CI attestations raise evidence to <code>ci_attested</code>. They prove which CI produced a report, not that tests were left untouched, so tampering findings still apply.</p>
+  <p class="muted">A verified CI attestation that signs the test report and the submitted change raises evidence to <code>ci_attested</code>; one that signs the report alone gives <code>ci_attested_report_only</code>. It proves which CI signed them, not the source commit and not that tests were left untouched, so tampering findings still apply. | 簽署測試報告與變更內容才是 <code>ci_attested</code>，只簽報告是 <code>ci_attested_report_only</code>；兩者都不證明來源 commit，也不證明測試沒被改動。</p>
   {% if can("benchmark.manage", "benchmark") %}<form method="post" action="/dashboard/benchmark/attestation-keys">
     {{ csrf_input() }}
     <div class="form-grid">

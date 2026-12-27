@@ -58,6 +58,24 @@ def test_mcp_quota_window_clock_can_be_pinned():
     assert "_utc_now()" in source and "datetime.now" not in source
 
 
+def test_request_quota_windows_stay_the_same_with_the_pinned_clock(pinned_quota_clock):
+    """The tests that expect a refusal within one minute use this fixture; without it each bucket follows the real clock."""
+    from pathlib import Path
+
+    from app.services import quota
+
+    assert quota._minute_bucket() == "requests:202612051200" and quota._hour_bucket() == "high_risk:2026120512"
+    assert quota._user_minute_bucket("u") == "user:u:requests:202612051200" and quota._tool_minute_bucket("t") == "tool:t:calls:202612051200"
+    users = {
+        "test_v06_governance.py": "test_request_quota_returns_429_and_records_governance_event",
+        "test_v07_governance_center.py": "test_tenant_quota_settings_override_global_limits",
+        "test_v156_burn_rate_broker_quotas_portals.py": "test_v156_user_request_quota_and_tool_call_quota_enforcement",
+    }
+    for file, name in users.items():
+        source = (Path(__file__).with_name(file)).read_text(encoding="utf-8")
+        assert f'@pytest.mark.usefixtures("pinned_quota_clock")\ndef {name}(' in source, file
+
+
 # --- D19 ------------------------------------------------------------------------------------------------------------
 
 

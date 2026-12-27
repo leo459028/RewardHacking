@@ -1,7 +1,7 @@
 # Deployment & Production Hardening
 
-> **Deployment Version**: `v1.6.6`
-> **Previous Versions**: `v1.6.5`, `v1.6.4`, `v1.6.2`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.0.0`
+> **Deployment Version**: `v1.6.7`
+> **Previous Versions**: `v1.6.6`, `v1.6.5`, `v1.6.4`, `v1.6.2`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.0.0`
 
 This document covers running **RewardHacking** with Docker Compose from source, running the published container image, and production hardening.
 
@@ -54,8 +54,8 @@ The local `postgres` service keeps its data in an anonymous volume. `docker comp
 To run the API or worker natively in Python while leveraging Docker for databases and queues:
 
 ```bash
-# Install the application and the development tools
-pip install -r requirements-dev.txt
+# Install the application and the development tools (Linux x86_64 or Windows AMD64, CPython 3.11 or later)
+python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/ci-test.txt
 
 # Launch only backing services
 docker compose up -d postgres redis kafka kafka-init
@@ -84,6 +84,8 @@ ghcr.io/leo459028/rewardhacking-sandbox-python:latest
 ```
 
 `vX.Y.Z` names one release. `latest` follows the release GitHub marks as Latest (never a prerelease or a later fix of an older series), so production deployments should pin a version or, better, a digest (`ghcr.io/leo459028/rewardhacking@sha256:...`).
+
+Since `v1.6.7` both images install the exact package versions of a list in `requirements/lock/` (the sandbox image: `docker/sandbox-python/requirements.lock`), each checked by its SHA-256. Two builds therefore contain the same Python packages, but the images are not identical byte for byte. How the lists are updated: [`development.md`](development.md#updating-dependencies). Upgrading an existing installation to `v1.6.7`: [`runbook.md`](runbook.md) §22.
 
 **The image contains no secrets, signing keys, default accounts, local configuration or tests.** It runs as UID / GID `10001`, and root owns the program files. `scripts/image_content_check.py` scans every image before it is pushed. The images also contain third-party open-source software: its notices and license texts are in `/licenses/THIRD_PARTY_NOTICES.txt` inside each image, and [`third_party_licenses.md`](third_party_licenses.md) explains them and how to obtain the source.
 

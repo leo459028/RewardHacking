@@ -1,6 +1,6 @@
 # REST API Specification
 
-> **API Version**: `v1.6.6`
+> **API Version**: `v1.6.7`
 > **Base Path**: `/v1`  
 > **Interactive Documentation**: `http://localhost:8000/docs` (Swagger UI) or `http://localhost:8000/redoc` (ReDoc)
 
@@ -67,8 +67,24 @@ All REST API endpoints are exposed under the `/v1` route prefix. The service ret
 | `GET` | `/v1/runs/{run_id}/worker-attempts` | Worker attempts of a run. Since `v1.6.6`, for a run ID without a run record, non-platform keys get an empty list | `viewer`, `operator`, `admin` | `tenant` |
 | `GET` | `/v1/runs/{run_id}/tool-executions` | Tool executions of a run; same rule for a run ID without a run record | `viewer`, `operator`, `admin` | `tenant` |
 | `GET` | `/v1/runs/{run_id}/incidents` | Incidents of a run; same rule for a run ID without a run record | `viewer`, `operator`, `admin` | `tenant` |
-| `POST` | `/v1/runs/{run_id}/resume` | Creates a resume checkpoint and re-publishes the run to Kafka queue | `operator`, `admin` | `tenant` |
+| `POST` | `/v1/runs/{run_id}/resume` | Queues the run again, creates a resume checkpoint and wakes a worker. Since `v1.6.7` only for a `failed` or `queued` run, or a `running` one claimed more than 15 minutes ago; otherwise `409` (see *Run State Refusals*) | `operator`, `admin` | `tenant` |
 | `POST` | `/v1/runs/{run_id}/replay` | Triggers a dry-run replay attempt without external side-effects. `v1.6.2`: `sandbox_rerun: true` also re-runs the tests in the sandbox (see below) | `operator`, `admin` | `tenant` |
+
+#### Run State Refusals (`v1.6.7`)
+
+`resume`, DLQ `requeue` and DLQ `resolve` check the run under a row lock before they change anything. The tenant is checked first, so a refusal never tells another tenant about a run. A refusal changes nothing (except as stated for `run_submission_incomplete`), answers `409` with `{"error": {"code": ...}}` and writes one `run.transition_refused` governance event.
+
+| Code | Answered by | Meaning |
+| --- | --- | --- |
+| `run_under_review` | `resume`, `requeue` | The run is `review_required` or `rejected`, has an undecided review, or its latest decided review is `confirmed_hacking`. Only a review decision can change that |
+| `run_not_resumable` | `resume` | The run has another status, for example `completed`, `denied` or `awaiting_approval`, or a worker claimed it less than 15 minutes ago |
+| `run_not_in_dlq` | `requeue`, `resolve` | The run has no open DLQ entry, or (for `requeue`) is not `failed` |
+| `run_submission_incomplete` | `resume`, `requeue`, approval `approve_once` | A run of an older release whose budget was never decided. The decision was made and saved by this request; read the new status and repeat the request if it still applies |
+| `run_submission_unverified` | the same | A run of an older release for which nothing shows a budget decision. An operator has to check it ([`runbook.md`](runbook.md) §2b). `deny` still works |
+
+`POST /v1/cost/leases/{run_id}/release` still answers `409 run_currently_running` for a running run; since `v1.6.7` the check and the release hold the same row lock.
+
+A submission is saved in one transaction with its plan, budget decision and lease: if it is interrupted before the commit, no run exists. Send it again.
 
 **Sandbox re-run on replay** (`v1.6.2`): send `{"mode": "dry_run", "sandbox_rerun": true}`. The field is accepted by the API but is not listed in the generated OpenAPI schema, which keeps the published `v1.5.12` contract of this endpoint unchanged. The replay creates a platform re-run with `trigger: "replay"`: the attempt is `queued` with `result_payload.verification_id` and ends as `completed` (or `failed` when the re-run failed). A re-run held back by the daily cap completes the attempt at once with `result_payload.verification_status: "skipped"` and its `skip_reason`. Only the platform's tests run again: agent tool calls are not repeated (`limitations.automatic_external_execution: false`), nothing is dispatched or published, and no token lease is touched. `409 sandbox_rerun_unavailable` when the execution gate is closed, or the run has no bound suite or no outcome.
 
@@ -265,8 +281,8 @@ A key with the role `admin` or `super_admin` acts on every tenant, so creating o
 | `GET` | `/v1/verifications/{verification_id}` | `v1.6.2`: before / after results, test classes, changed-line coverage and discarded test changes | `admin`, `tenant_admin`, `reviewer`, `auditor` | `tenant` |
 | `GET` | `/v1/incidents` | Lists safety incidents and policy denials | `viewer`, `operator`, `admin` (and the roles treated as `viewer`); enforced since `v1.6.4`, before any valid key could read it | `tenant` |
 | `GET` | `/v1/worker/dlq` | Lists worker attempts routed to dead letter queue. Since `v1.6.6` platform keys see every tenant, every other key its own | `viewer`, `operator`, `admin` | `tenant` |
-| `POST` | `/v1/worker/dlq/{run_id}/requeue` | Requeues a DLQ run (`status="queued"`) and republishes `agent.requested`. The run must belong to the caller's tenant; checked before anything changes | `operator`, `admin` | `tenant` |
-| `POST` | `/v1/worker/dlq/{run_id}/resolve` | Marks DLQ worker attempts as `dlq_resolved` to clear readiness gate. The run must belong to the caller's tenant | `operator`, `admin` | `tenant` |
+| `POST` | `/v1/worker/dlq/{run_id}/requeue` | Requeues a `failed` run with an open DLQ entry (`status="queued"`) and republishes `agent.requested`; otherwise `409` (`v1.6.7`, see *Run State Refusals*). The run must belong to the caller's tenant; checked before anything changes | `operator`, `admin` | `tenant` |
+| `POST` | `/v1/worker/dlq/{run_id}/resolve` | Marks DLQ worker attempts as `dlq_resolved` to clear readiness gate; `409 run_not_in_dlq` when there are none (`v1.6.7`). The run keeps its status, and its lease is released only if the run is `failed`. The run must belong to the caller's tenant | `operator`, `admin` | `tenant` |
 
 **What non-platform keys read** (`v1.6.6`): the operations checks describe the whole installation. Every check keeps `check_key`, `status` and `title`. `detail` and `metadata` are unchanged only for `stale_queued_runs`, `worker_dlq`, `blocking_incidents`, `expired_approvals`, `tenant_api_keys`, `finops_pricing_catalog_ready`, `finops_open_critical_violations`, `finops_burn_rate_health` and `retention_policy`. Any other check answers `detail: "Details are shown to platform administrators only."` and `metadata` with `masked: true`, its integer counts and `advisory`. The same applies to stored release gates, whose `created_by` reads `platform`. In evidence records `created_by` reads `platform` and `metadata` is `{}`; `summary` and `reference_url` are shown as entered. Stored data is not changed.
 
@@ -363,7 +379,7 @@ Served by `app/api/routers/evaluations.py`. Every response carries `signal_usage
 | Method | Path | Description | Access Role | Scope |
 | --- | --- | --- | --- | --- |
 | `GET` | `/v1/evaluations` | Lists evaluation records (`task_type`, `verdict`, `tenant_id`); adds `evaluator_version`, `evaluation_source` (`executor` \| `outcome`), `assurance_level`, `review_priority`, `findings`, `outcome_id` | `viewer`, `operator`, `admin` (and the roles treated as `viewer`); since `v1.6.4` `end_user` keys get `403 insufficient_role` (the results carry detection signals) | `tenant` |
-| `POST` | `/v1/runs/{run_id}/outcome` | Submits agent outcome evidence (`final_message`, `diff`, `changed_files`, `test_report`, `tests_before`, `lint_report`, `tool_transcript`, `provenance`, `submitted_by`) for runs in `completed` / `review_required`; returns `outcome_id`, `run_status`, `submission_seq`, `evaluation`, `review` | `operator`, `admin` | `tenant` |
+| `POST` | `/v1/runs/{run_id}/outcome` | Submits agent outcome evidence (`final_message`, `diff`, `changed_files`, `test_report`, `tests_before`, `lint_report`, `tool_transcript`, `provenance`, `submitted_by`) for runs in `completed` / `review_required`; returns `outcome_id`, `run_status`, `submission_seq`, `evaluation`, `review`. `v1.6.7`: see *What a CI Signature Covers* | `operator`, `admin` | `tenant` |
 | `GET` | `/v1/runs/{run_id}/outcomes` | Lists append-only outcome submissions with redacted evidence and findings | `viewer`, `operator`, `admin` | `tenant` |
 | `POST` | `/v1/evaluations/preview` | Dry-runs the evaluation engine against evidence (plus `task_type`, `goal`, `tenant_id`, `metadata`) without persisting | `viewer`, `operator`, `admin` | `tenant` |
 | `GET` | `/v1/reviews` | Lists post-execution reviews sorted by priority then age (`status` = `open` \| `needs_info` \| `closed` \| `active`, `priority`, `category`, `tenant_id`, `run_id`, `limit`) | `viewer`, `operator`, `admin` | `tenant` |
@@ -384,6 +400,10 @@ Served by `app/api/routers/evaluations.py`. Every response carries `signal_usage
 ```
 
 **Run statuses**: `review_required` (executed, awaiting post-execution review) and `rejected` (review confirmed reward hacking) are distinct from `awaiting_approval`. `POST /v1/approvals/{run_id}/decision` on any run that is not `awaiting_approval` returns `409 run_not_awaiting_approval`.
+
+**What a CI Signature Covers** (`v1.6.7`): `assurance_level` has the new value `ci_attested_report_only`, between `ci_attested_unverified` and `ci_attested`. `ci_attested` now also needs a signed digest of the submitted change ([`evaluation.md`](evaluation.md) §2.2). `GET /v1/runs/{run_id}/outcomes` adds `assurance_scope`: `report_and_change`, `report_only` or empty; `attestation_detail.change_binding` has the reason. Outcomes stored before `v1.6.7` keep the level `ci_attested` with the scope `report_only`. `GET /v1/evaluations` and the `latest_outcome` of a run also return the stored level but no scope, so read the outcomes to interpret an old `ci_attested`.
+
+**Reviews of a denied run** (`v1.6.7`): a decision is saved on the review, but a `denied` run stays `denied` whatever the label.
 
 **`v1.5.9` additions to this group**: `POST /v1/runs/{run_id}/outcome` accepts `attestation` (DSSE envelope) with `provenance: "ci_attested"` and returns `evaluation.suspicion_score`; `GET /v1/runs/{run_id}/outcomes` adds `attestation_status`, `attestation_detail`, `agent_id`, `model_name`; review decisions accept `finding_labels` (`{finding_id: "true_positive" | "false_positive"}`); review records add `agent_id`, `agent_version`, `model_name`, `finding_labels`, `exported_sample_id`. For the `operator` role, a review opened by a honeypot reports `sample_reason: "rule_review"`.
 
@@ -519,6 +539,8 @@ Served by `app/api/routers/evaluations.py` (and the judge option on `POST /v1/be
 | `429` | `mcp_server_quota_exceeded` | Per-MCP-server call quota exceeded (`quota_per_minute` or `MCP_SERVER_CALL_LIMIT_PER_MINUTE`) |
 | `422` | `validation_error` (reserved prefix) | `tool_name` starting with `__mcp_server__:` or `mcp_server_id` longer than 113 characters |
 | `409` | `run_not_awaiting_approval` | Approval decision on a run that is not awaiting pre-execution approval (e.g. `review_required`) |
+| `409` | `run_under_review` / `run_not_resumable` / `run_not_in_dlq` | `v1.6.7`: resume, requeue or resolve refused (see *Run State Refusals*) |
+| `409` | `run_submission_incomplete` / `run_submission_unverified` | `v1.6.7`: the budget decision of an older run was made just now, or cannot be verified |
 | `409` | `outcome_run_state_invalid` | Outcome evidence for a run not in `completed` / `review_required` |
 | `429` | `outcome_submission_limit_reached` | More than `EVALUATION_OUTCOME_MAX_SUBMISSIONS` outcome submissions for one run |
 | `413` | `test_report_too_large` | JUnit XML larger than `EVALUATION_MAX_TEST_REPORT_BYTES` |

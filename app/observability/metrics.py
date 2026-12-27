@@ -295,6 +295,26 @@ CHANGE_REQUESTS_TOTAL = Counter(
     ["action", "status"],
 )
 
+# v1.6.7 D25, D37: the database result stands, only its copy in Redis is missing (lease, breaker or state)
+AGENT_POST_COMMIT_REDIS_FAILURES_TOTAL = Counter(
+    "agent_post_commit_redis_failures_total",
+    "Redis updates that failed after their database transaction was committed, by kind",
+    ["action"],
+)
+
+# v1.6.7 D25: neither the commit of a worker's result nor the check after it gave an answer
+AGENT_COMMIT_OUTCOME_UNKNOWN_TOTAL = Counter(
+    "agent_commit_outcome_unknown_total",
+    "Worker results whose commit could not be confirmed or ruled out",
+)
+
+# v1.6.7 D14: ``agent_worker_retries_total`` counts the retries that were scheduled, this one what became of them
+AGENT_RETRY_DISPATCHES_TOTAL = Counter(
+    "agent_retry_dispatches_total",
+    "Automatic retries sent to the workers (dispatched, failed) and polling rounds that failed (round_failed)",
+    ["result"],
+)
+
 # v1.6.2 sandbox runtime: read from the database at scrape time (app/services/verification/metrics.py)
 SANDBOX_JOBS = Gauge("sandbox_jobs", "Sandbox jobs currently stored, by kind and status", ["kind", "status"])
 VERIFICATION_RUNS = Gauge("verification_runs", "Platform re-runs currently stored, by status", ["status"])

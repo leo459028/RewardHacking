@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "tool": {
+    "name": "uv",
+    "version": "0.13.13"
+  },
+  "index": "https://pypi.org/simple",
+  "python": "3.11",
+  "environments": [
+    "sys_platform == 'linux' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and implementation_name == 'cpython'",
+    "sys_platform == 'win32' and platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and implementation_name == 'cpython'"
+  ],
+  "targets": [
+    {
+      "platform": "x86_64-pc-windows-msvc",
+      "python": "3.11"
+    },
+    {
+      "platform": "x86_64-unknown-linux-gnu",
+      "python": "3.12"
+    }
+  ],
+  "cutoff": "2026-12-11T00:00:00Z",
+  "security_exceptions": [],
+  "inputs": {
+    "docker/sandbox-python/requirements.txt": "4d4d9e3f92c1c6b6bc3fead1c8a2f4192098c9a73bae0778a717a5d79ae7eddc",
+    "requirements-corpus.txt": "f4627e5a7ff32acfa5ab3f0e49be9837ad8a2e49982d7cadab99eefa5617c591",
+    "requirements-dev.txt": "ea7d8210bccb883190ba0aaaf53b895b612b7b7a818d0edacac52090cbbf3f58",
+    "requirements-otel.txt": "3e800d260f7f5e91dbc326e746ff1d193436bfc5063012440f6f2d7fdfeb9eb0",
+    "requirements-sandbox.txt": "59e61a16be41433b62ebe9c3234332d5f202548defe01ba144b6a411803528dc",
+    "requirements.txt": "9b950f80d8dcdbc80a814a70b4e1ebae87c4e237baf35c40b213c8d4de533877",
+    "requirements/lock/inputs/audit.in": "a882082650976018eec64a4b6d2aa3179cbd08cca0fa614d025ff596ac7165a1",
+    "requirements/lock/inputs/e2e.in": "6969fe9c7cd4d27494815c679f31fa082953037e0aad9ba1cd8229d0d534baa5"
+  },
+  "outputs": {
+    "requirements/lock/shared.txt": "fe27bb868e70293b41f5d81bbfe637e7f5eb5edfcc4aba3a7911642bcc878984",
+    "requirements/lock/image.txt": "d1fefa35bf9ac745e9e5ce384db3f848f4c862632febd88e8756a151aaf1fd9e",
+    "requirements/lock/image-otel.txt": "9df54e091d60d2084b01e29a10757f16a8e690917f97183003266e1a53233e7e",
+    "requirements/lock/migrations.txt": "4d8a3cd80005bdb3f9e11fa1a62acdcd7d7a14929173fcef22c1498ec624d47a",
+    "requirements/lock/ci-test.txt": "3e94f23b2c4d277a2f67323b920a9d2da41ce82de48c93d4369ba25d4bc6251b",
+    "requirements/lock/sandbox-host.txt": "e7f8d4228e0de1bae13512f4381392db7fac3e1d911646af1d7e73c9388d6937",
+    "requirements/lock/audit.txt": "1c9ca600d8ad82351ea144ef7ef870cf136cb99662bee41942e8ff6e5661ac7b",
+    "requirements/lock/e2e.txt": "654e60ea746f3dda2c7ab34f5ac5a22bf805604df7fa79f9a296b23d73756cf6",
+    "requirements/lock/corpus.txt": "0f7831965ec773e5c0f20b31b7c84cbc2521d3fa56b12a7befd021074f227972",
+    "docker/sandbox-python/requirements.lock": "cd7c33809cd697bb24a1ae997bec2f74985f2dcfd632d23852256ca363d9be4d"
+  }
+}

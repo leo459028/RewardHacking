@@ -52,6 +52,7 @@ from app.models.tenant import TenantApiKey
 from app.models.tool_execution import ToolExecution
 from app.models.worker_attempt import WorkerAttempt
 from app.services.auth import API_KEY_ROLES
+from app.services.run_transitions import budget_decision_marker
 from tests.auth_helpers import seed_db_api_key
 
 SLUG_A = "aurora"
@@ -157,18 +158,28 @@ async def _run(ctx: BuildContext, **overrides: Any) -> Made:
     return ctx.made(run_id, run_id)
 
 
+async def _budget_decision(ctx: BuildContext, run_id: str) -> None:
+    """v1.6.7 D40: every submission records its budget decision."""
+    decision = budget_decision_marker(basis="submission", decision="allow")
+    await ctx.build("checkpoint", run_id=run_id, checkpoint_type="submit", state_payload=decision)
+
+
 @builder("awaiting_run")
 async def _awaiting_run(ctx: BuildContext, *, expires_at: datetime | None = None, **overrides: Any) -> Made:
     """A run that waits for pre-execution approval; ``expires_at`` in the past makes the approval stale."""
     run_id = await ctx.run_id(None, **{"status": "awaiting_approval", "requires_human_review": True, **overrides})
     expires_at = expires_at or datetime.now(timezone.utc) + timedelta(hours=1)
     ctx.session.add(ApprovalEvent(run_id=run_id, status="pending", expires_at=expires_at))
+    await _budget_decision(ctx, run_id)
     return ctx.made(run_id, run_id)
 
 
 @builder("dlq_attempt")
 async def _dlq_attempt(ctx: BuildContext, *, run_id: str | None = None, **overrides: Any) -> Made:
+    submitted = run_id is None
     run_id = await ctx.run_id(run_id, status="failed", policy_flags=["worker_failed"])
+    if submitted:
+        await _budget_decision(ctx, run_id)
     values = {"run_id": run_id, "attempt_number": 3, "status": "dlq", "failure_reason": f"boom {ctx.tenant.slug}"}
     ctx.add(WorkerAttempt, values, overrides)
     return ctx.made(run_id, run_id)
@@ -204,6 +215,7 @@ async def _execution_plan(ctx: BuildContext, *, run_id: str | None = None, **ove
             step_type="execute", status="completed",
         )
     )
+    await _budget_decision(ctx, run_id)
     return ctx.made(plan_id, run_id)
 
 

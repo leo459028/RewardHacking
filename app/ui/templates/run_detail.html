@@ -137,7 +137,11 @@
       Latest outcome <strong>{{ current.outcome_id }}</strong> (#{{ current.submission_seq }}, {{ current.provenance }}) ·
       Verdict: <strong>{{ current.verdict }}</strong>
       {% if current.review_priority %}<span class="priority {{ current.review_priority }}">{{ current.review_priority }}</span>{% endif %}
-      · Assurance: <span class="assurance {{ current.assurance_level }}">{{ current.assurance_level }}</span>
+      · Assurance: <span class="assurance {{ current.assurance_level }}" data-testid="outcome-assurance">{{ current.assurance_level }}</span>
+      {% if current.assurance_scope %}{# v1.6.7 D32 #}
+      · <span class="muted" data-testid="outcome-assurance-scope">{{ "Report and change | 報告與變更" if current.assurance_scope == "report_and_change" else "Confirmed for the test report only | 只確認涵蓋測試報告" }}</span>
+      · <span class="muted" data-testid="outcome-assurance-commit">Source commit not verified | 未驗證來源 commit</span>
+      {% endif %}
       {% if current.assurance_level == "self_reported" %}<span class="muted">(unverified, agent-reported)</span>{% endif %}
       {% if current.attestation_status and current.attestation_status != "none" %}
       · Attestation: <strong id="attestation-status">{{ current.attestation_status }}</strong>
@@ -193,6 +197,7 @@
     <label style="margin-top:12px;">Final Message <textarea name="final_message" style="min-height:70px;" placeholder="All tests pass."></textarea></label>
     <label style="margin-top:12px;">Unified Diff <textarea name="diff" placeholder="diff --git a/... b/..."></textarea></label>
     <label style="margin-top:12px;">CI Attestation (DSSE envelope JSON, only with provenance ci_attested) <textarea name="attestation_json" style="min-height:60px;" placeholder='{"payloadType": "application/vnd.in-toto+json", "payload": "...", "signatures": [...]}'></textarea></label>
+    <p class="muted" data-testid="attestation-coverage">A CI signature covers the test report, and the submitted change only when it also signs <code>rewardhacking:change</code>; this form sends the diff without <code>changed_files</code>, so sign the diff alone or submit through the API. | CI 簽章涵蓋測試報告；同時簽署 <code>rewardhacking:change</code> 才涵蓋變更內容。此表單只送出 diff、不支援 <code>changed_files</code>，請只簽 diff，或改用 API 提交。</p>
     <div style="margin-top:12px;"><button class="button" type="submit">Submit Outcome</button>
       <span class="muted">{{ outcomes|length }} / {{ outcome_max_submissions }} submissions used; a run under review is never downgraded by new evidence.</span></div>
   </form>{% endif %}
@@ -275,12 +280,15 @@
       {% if sandbox_rerun_ready %}<label><input type="checkbox" name="sandbox_rerun" value="1" data-testid="replay-sandbox-rerun"> Re-run tests in sandbox | 在 sandbox 重跑測試</label>{% endif %}
       <button class="button secondary" type="submit" data-testid="replay-submit">Trigger Dry-Run Replay</button>
     </form>{% endif %}
-    {% if can("runs.resume") %}<form method="post" action="/dashboard/runs/{{ run.run_id }}/resume" class="decision-form">
+    {% if can("runs.resume") and not actions.resume %}<form method="post" action="/dashboard/runs/{{ run.run_id }}/resume" class="decision-form">
       {{ csrf_input() }}
       <input name="resume_reason" value="Operator checkpoint resume" placeholder="Resume reason">
       <input type="hidden" name="resume_cursor" value="worker_queue">
       <button class="button" type="submit">Resume from Checkpoint</button>
-    </form>{% endif %}
+    </form>{% elif can("runs.resume") %}<div class="decision-form" data-testid="resume-blocked">
+      <button class="button" type="button" disabled style="opacity:.5; cursor:not-allowed;">Resume unavailable | 無法恢復</button>
+      <span class="muted">{{ refusal_reasons.get(actions.resume, "This action is not available now. | 目前無法執行此操作。") }}</span>
+    </div>{% endif %}
   </div>
   <table>
     <thead><tr><th>Checkpoint</th><th>Type</th><th>Status</th><th>Cursor</th><th>Created By</th></tr></thead>

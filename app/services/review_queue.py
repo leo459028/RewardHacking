@@ -6,6 +6,7 @@ Invariants (AGENTS.md 2.3):
 - Monotonic safety: only a human review decision can move a ``review_required`` run back to
   ``completed``; automated components may only open reviews or raise their priority.
 - The submitter of outcome evidence may not decide the review of the same run.
+- A denied run stays denied: a decision on its review is stored, the run's own state does not change (v1.6.7 D8).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from app.services import audit_chain
 from app.services.cheat_rates import agent_identity
 from app.services.evaluation.evidence import DEFAULT_PROTECTED_PATHS, effective_protected_paths, normalize_path
 from app.services.evaluation.taxonomy import SEVERITY_RANK, higher_priority
+from app.services.run_transitions import lock_run
 
 RUN_REVIEW_REQUIRED = "review_required"
 RUN_REJECTED = "rejected"
@@ -201,7 +203,13 @@ async def decide_review(
     *,
     reviewer_key_id: str = "",
 ) -> tuple[EvaluationReview, AgentRun | None] | None:
-    review = await get_review(session, review_id)
+    run_id = await session.scalar(select(EvaluationReview.run_id).where(EvaluationReview.review_id == review_id))
+    if run_id is None:
+        return None
+    run = await lock_run(session, run_id)  # v1.6.7 D26: the run first, then the review as it is now
+    review = await session.scalar(
+        select(EvaluationReview).where(EvaluationReview.review_id == review_id).execution_options(populate_existing=True)
+    )
     if review is None:
         return None
     if review.status not in OPEN_REVIEW_STATUSES:
@@ -234,12 +242,13 @@ async def decide_review(
     review.status = "needs_info" if decision.label == "needs_info" else "closed"
     audit_chain.track(session, audit_chain.REVIEW_DECISION, review)  # v1.6.1 D30: chained in this transaction
 
-    run = await session.scalar(select(AgentRun).where(AgentRun.run_id == review.run_id))
     if run is not None:
         new_status = LABEL_TO_RUN_STATUS[decision.label]
-        run.status = new_status
-        run.requires_human_review = decision.label == "needs_info"
-        run.decision_reason = f"Review {decision.label} by {decision.reviewer}: {decision.reason}".strip()
+        denied = run.status == "denied"
+        if not denied:
+            run.status = new_status
+            run.requires_human_review = decision.label == "needs_info"
+            run.decision_reason = f"Review {decision.label} by {decision.reviewer}: {decision.reason}".strip()
         summary = dict(run.evaluation_summary or {})
         summary["review"] = {
             "review_id": review.review_id,
@@ -250,7 +259,8 @@ async def decide_review(
             "priority": review.priority,
             "decided_at": now.isoformat(),
         }
-        summary["run_state"] = {"status": new_status, "updated_at": now.isoformat()}
+        if not denied:
+            summary["run_state"] = {"status": new_status, "updated_at": now.isoformat()}
         timeline = list(summary.get("event_timeline", []))
         timeline.append(
             {
@@ -264,7 +274,7 @@ async def decide_review(
         run.evaluation_summary = summary
         result = dict(run.result or {})
         response = dict(result.get("response") or {})
-        if response:
+        if response and not denied:
             response["status"] = new_status
             response["decision_reason"] = run.decision_reason
             result["response"] = response

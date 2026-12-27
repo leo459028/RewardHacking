@@ -19,6 +19,7 @@ from app.api.routers.operations import router as operations_router
 from app.api.routers.retention import router as retention_router
 from app.api.routers.runs import router as runs_router
 from app.api.routers.sandbox import router as sandbox_router
+from app.api.routers.submit import router as submit_router
 from app.api.routers.tenants import router as tenants_router
 from app.api.routers.verification import router as verification_router
 from app.api.routers.worker import router as worker_router
@@ -37,6 +38,7 @@ from app.services.verification.errors import VerificationError
 from app.services.evaluation.judges.profiles import load_profiles
 from app.observability.metrics import HTTP_REQUEST_DURATION_SECONDS, HTTP_REQUESTS_TOTAL
 from app.ui.routers.access import router as access_ui_router
+from app.ui.routers.approvals import router as approvals_ui_router
 from app.ui.routers.audit_chain import router as audit_chain_ui_router
 from app.ui.routers.benchmark import router as benchmark_ui_router
 from app.ui.routers.change_requests import router as change_requests_ui_router
@@ -44,11 +46,14 @@ from app.ui.routers.finops import router as finops_ui_router
 from app.ui.routers.governance import router as governance_ui_router
 from app.ui.routers.judges import router as judges_ui_router
 from app.ui.routers.operations import router as operations_ui_router
+from app.ui.routers.playground import router as playground_ui_router
 from app.ui.routers.replay import router as replay_ui_router
 from app.ui.routers.retention import router as retention_ui_router
 from app.ui.routers.reviews import router as reviews_ui_router
+from app.ui.routers.runs import router as runs_ui_router
 from app.ui.routers.sandbox import router as sandbox_ui_router
 from app.ui.routers.verification import router as verification_ui_router
+from app.ui.routers.worker import router as worker_ui_router
 from app.ui.routes import router as ui_router
 from app.ui.security import (
     ACCOUNT_PATH,
@@ -87,7 +92,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="1.6.6",
+    version="1.6.7",
     description="Guardrail service for preventing reward hacking in agent systems.",
     lifespan=lifespan,
 )
@@ -322,6 +327,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 
 app.include_router(router)
+app.include_router(submit_router)  # v1.6.7 D38
 app.include_router(approvals_router)  # v1.6.6 D4a
 app.include_router(worker_router)  # v1.6.6 D4a
 app.include_router(runs_router)  # v1.6.6 D4a
@@ -341,6 +347,10 @@ app.include_router(audit_chain_router)
 app.include_router(change_requests_router)
 app.include_router(access_ui_router)
 app.include_router(ui_router)
+app.include_router(runs_ui_router)  # v1.6.7 D38
+app.include_router(approvals_ui_router)  # v1.6.7 D38
+app.include_router(worker_ui_router)  # v1.6.7 D38
+app.include_router(playground_ui_router)  # v1.6.7 D38
 app.include_router(finops_ui_router)
 app.include_router(governance_ui_router)
 app.include_router(reviews_ui_router)

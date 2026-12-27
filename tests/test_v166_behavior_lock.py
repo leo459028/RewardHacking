@@ -800,7 +800,10 @@ def test_platform_handles_dead_letters_of_its_own_tenant(world: World, action, a
 
 def test_resume_of_an_own_run(world: World):  # noqa: F811
     for role in OPERATORS:
-        run_id = world.both("execution_plan").a.run_id
+        failed = world.both("run", status="failed")  # v1.6.7: a completed run cannot be resumed
+        for tenant, run in ((world.a, failed.a), (world.b, failed.b)):
+            world.create("execution_plan", tenant, run_id=run.id)
+        run_id = failed.a.id
         world.client.event_publisher.events.clear()
         before = world.snapshot()
         body = expect(world.call(role, "POST", f"/v1/runs/{run_id}/resume", json={"resume_reason": "r"}), 200)

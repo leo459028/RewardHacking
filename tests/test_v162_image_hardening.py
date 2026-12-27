@@ -22,9 +22,8 @@ ALLOW_LIST = [
     "!app/",
     "!migrations/",
     "!alembic.ini",
-    "!requirements.txt",
-    "!requirements-otel.txt",
-    "!requirements-sandbox.txt",
+    "!requirements/lock/image.txt",  # v1.6.7 D19: the two lists the image can install, not the range files
+    "!requirements/lock/image-otel.txt",
     "!README.md",
     "!LICENSE",
     "!config/*.example.yaml",

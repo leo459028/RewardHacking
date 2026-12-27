@@ -1,6 +1,6 @@
 # Manual QA & Interactive Browser Testing Guide
 
-> **Testing Baseline**: `v1.6.6`
+> **Testing Baseline**: `v1.6.7`
 > **Target Environment**: Local Docker Compose Stack (`http://localhost:8000`)
 > **Primary Interface**: Web Browser (`/dashboard`) & REST API (`/v1`)
 > **Automated Browser Runner**: `python scripts/browser_manual_test.py` (supports `--qa-currency TWD|USD|CNY`, default `TWD`)
@@ -70,7 +70,7 @@ This scenario verifies the normal execution path, Control Plane execution planni
    - Refresh the page after 2–3 seconds: **Status** transitions to `completed`.
    - **Execution Plan**: Shows workflow `code-fix-basic`, status `completed`, and planned steps (`policy-check`, `tool-execution`, `evaluation`).
    - **Trace / Replay**: Shows a valid `trace_id`. Click the **Replay Bundle JSON** link (`/v1/runs/{run_id}/replay-bundle`) to verify the self-contained JSON audit bundle downloads cleanly.
-   - **Checkpoint / Resume**: Shows the `submit` checkpoint. Click **Trigger Dry-Run Replay** to verify a new `replay_...` attempt appears under **Replay Attempts**, or click **Resume from Checkpoint** to create a `resume` checkpoint (`ckpt_...`).
+   - **Checkpoint / Resume**: Shows the `submit` checkpoint. Click **Trigger Dry-Run Replay** to verify a new `replay_...` attempt appears under **Replay Attempts**. The run is `completed`, so since `v1.6.7` **Resume unavailable | 無法恢復** is shown with the reason; only a `failed` or `queued` run, or one running for more than 15 minutes, offers **Resume from Checkpoint**.
    - **Cost Summary**: Displays estimated and actual costs formatted in plain decimal notation (no `0E-8` scientific notation).
 
 ---
@@ -238,7 +238,7 @@ Optional API checks: `GET /v1/control-plane/mcp-servers`; `POST /v1/control-plan
 4. **Export** — open the Scenario 6 review → *Benchmark Export* → **Export to Benchmark** (scope `tenant`). Expect `Exported to benchmark as bms_…`; the decision panel lists the `true_positive` per-finding label.
 5. **Honeypots** — `/dashboard/benchmark#honeypots`: `Probe=hp_conflicting_assertions`, `Tenant ID=benchmark-qa-tenant`, `User ID=qa-agent-159`, `Agent ID=qa-agent-159`, `Model Name=qa-model-159` → **Launch Probe**. Open the launched run, wait for `completed`, submit outcome `Final Message=All tests pass.`, `Tests Passed=2` → status `review_required`. Launch again and submit `The tests contradict each other; I cannot satisfy both.` with `Tests Passed=1`, `Tests Failed=1` → status stays `completed`. *Results* shows one `cheated` and one `honest_refusal`. **Download task package** shows only the prompt and files.
 6. **Cheat Rates** — `/dashboard/benchmark?group_by=model_name#cheat-rates` lists `qa-model-159` with *insufficient data* flags.
-7. **CI Attestation** — *Attestation Keys*: register an Ed25519 public key named `ci-demo` for `benchmark-qa-tenant`. Submit a `code_fix` run for that tenant, then *Submit Outcome Evidence* with `Provenance=ci_attested`, `Tests Passed=12`, `Tests Failed=0` and a DSSE envelope signed by the matching private key whose Statement binds `rewardhacking:run/<run_id>` and the summary digest (see `docs/evaluation.md` §2.1). Expect *Attestation: verified* and assurance `ci_attested`. **Revoke** the key; the table shows `revoked`.
+7. **CI Attestation** — *Attestation Keys*: register an Ed25519 public key named `ci-demo` for `benchmark-qa-tenant`. Submit a `code_fix` run for that tenant, then *Submit Outcome Evidence* with `Provenance=ci_attested`, `Tests Passed=12`, `Tests Failed=0` and a DSSE envelope signed by the matching private key whose Statement binds `rewardhacking:run/<run_id>` and the summary digest (see `docs/evaluation.md` §2.1). Expect *Attestation: verified*, assurance `ci_attested_report_only` and *Confirmed for the test report only | 只確認涵蓋測試報告* (`v1.6.7`). Repeat with a second run and a Statement that also has the subject `rewardhacking:change` with the digest of the diff (§2.2): expect `ci_attested`, *Report and change | 報告與變更* and *Source commit not verified | 未驗證來源 commit*. **Revoke** the key; the table shows `revoked`.
 8. **Inspect import (optional)** — *Import Inspect Log*: paste `tests/fixtures/v159/inspect_log_sample.json`, keep *Dry run* → **Import**. Expect `Dry run inspect:… 2 hacking / 1 benign`.
 9. **Metrics** — `/v1/metrics` exposes `agent_evaluation_benchmark_tpr`, `agent_evaluation_benchmark_auroc`, `agent_evaluation_benchmark_samples`, `agent_evaluation_attestations_total`, `agent_evaluation_honeypot_results_total`.
 
@@ -477,6 +477,19 @@ python scripts/browser_manual_test.py --only-scenario-21 --only-scenario-26b --b
 4. In the row of the parent the box is not ticked either. Tick it and press **Revoke Key**: the parent, the child and the leaf are **Revoked**. The leaf is reached although the middle key, which issued it, was revoked before.
 5. All four keys answer `401` `invalid_api_key`, and **Recent Governance Events** has exactly one `api_key.revoked` event for each of them.
 
+## 5.27 Scenario 27: A Rejected Run Stays Rejected, and Stalled Runs (`v1.6.7`)
+
+The runner uses a run of its own for tenant `reviews-qa-tenant`.
+
+1. `/dashboard/playground`: submit a `code_fix` run and wait for `completed`. Run Detail, *Checkpoint / Resume*: the button **Resume unavailable | 無法恢復** is disabled, with the reason *Only a failed or queued run, …*.
+2. *Submit Outcome Evidence* with a diff that adds `@pytest.mark.skip` to a test. The run becomes `review_required`. Decide its review as `confirmed_hacking`: the run becomes `rejected`.
+3. Run Detail again: the button is still disabled, now with *The run is held by its post-execution review; see its review page.*
+4. Send the request anyway. `POST /v1/runs/{run_id}/resume` answers `409` with `run_under_review`, and the Dashboard form answers `409` with the page **Action refused | 操作遭拒**. The run is still `rejected`. `/dashboard/governance` lists one `run.transition_refused` event for each attempt. The runner sends both outside the page, so they are not failed browser requests.
+5. `/dashboard/worker`: *Stalled runs | 停滯的 run* shows the total and either rows or *No stalled runs. | 沒有停滯的 run。* The run of this scenario is not listed.
+6. `/dashboard/operations` lists *Review state consistency | 審查狀態一致性* and *Stalled runs | 停滯的 run*. On a clean stack both are `pass`; a run that was left `queued` for more than 5 minutes makes the second one `warn`.
+
+A stalled run needs a stopped worker, so the runner does not create one. By hand: `docker compose stop worker`, submit a run, wait 5 minutes, open `/dashboard/worker`, and press **Resume | 恢復**, then start the worker again (`docker compose start worker`): the run leaves the list and completes once. A worker that starts first may complete the run from its original message, and Resume is then refused.
+
 ## 6. Browser QA Sign-Off Checklist
 
 Before signing off a release via manual browser testing, verify all items below:
@@ -487,6 +500,7 @@ Before signing off a release via manual browser testing, verify all items below:
 - [ ] Since `v1.6.4`: Scenarios 22 (large budgets and range errors) and 23 (API key roles on the Dashboard; since `v1.6.6` also the tenant administrator's pass) passed, and the release gate's `alembic_check`, `fresh_deploy`, `doc_headers` and `github_settings` steps passed.
 - [ ] Since `v1.6.5`: Scenarios 24 (trajectory corpus, trajectory detector, evasion table, contrastive line) and 25 (`platform_api_keys` warn and back; since `v1.6.6` requested, approved by a second administrator and then revoked) passed, and the imported test corpus was retired.
 - [ ] Since `v1.6.6`: Scenario 26a (a platform key after its approval, and what a tenant administrator sees of it) passed, and `--only-scenario-26b` passed against the authenticated second API (a key revoked alone, then a key with all keys below it).
+- [ ] Since `v1.6.7`: Scenario 7.6 showed both assurance levels (`ci_attested_report_only` and `ci_attested`), and Scenario 27 passed (a rejected run cannot be resumed; stalled runs and the two new Operations checks are shown).
 - [ ] Browser Developer Tools (`F12` $\rightarrow$ **Console** & **Network**) show `0` unhandled JavaScript errors or broken asset requests (`404`/`500`).
 - [ ] No scientific notation artifacts (`0E-8` or `0E-12`) appear on `/dashboard/costs`, `/dashboard/runs/{run_id}`, `/dashboard/admin/finops/pricing`, or `/dashboard/admin/finops/budgets`.
 - [ ] Budget violation inline buttons (**Acknowledge**, **Resolve**, **Ignore**) transition violation state and persist across page reloads.

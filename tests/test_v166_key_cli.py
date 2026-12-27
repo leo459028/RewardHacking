@@ -673,6 +673,8 @@ async def _wait_for_lock(engine) -> None:
     deadline = asyncio.get_running_loop().time() + 15
     waiting = text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
     async with engine.connect() as connection:
+        # Within one transaction the server repeats the activity it returned first, so every look is its own transaction.
+        connection = await connection.execution_options(isolation_level="AUTOCOMMIT")
         while not await connection.scalar(waiting):
             assert asyncio.get_running_loop().time() < deadline, "the second command never waited for the first"
             await asyncio.sleep(0.05)

@@ -1,6 +1,6 @@
 # System Architecture
 
-> **Architecture Version**: `v1.6.6`
+> **Architecture Version**: `v1.6.7`
 > **Previous Versions**: `v1.6.2`, `v1.5.7`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.4.0`
 
 This document details the system topology, component responsibilities, and request dataflow of the **RewardHacking Guardrail** platform.
@@ -9,7 +9,8 @@ This document details the system topology, component responsibilities, and reque
 
 ## Architectural Evolution
 
-- **`v1.6.6` (Current)**: Tenant isolation and API key lifecycle (see *API Keys & Tenant Scope* below).
+- **`v1.6.7` (Current)**: Run integrity. One module decides every change of a run's state (`app/services/run_transitions.py`), submissions are one transaction (`app/services/run_submission.py`), the worker claims runs in the database and a poller sends due retries (`app/workers/retry_dispatcher.py`), and CI attestations can cover the submitted change.
+- **`v1.6.6` (Historical)**: Tenant isolation and API key lifecycle (see *API Keys & Tenant Scope* below).
 - **`v1.6.0` (Historical)**: Runtime Foundations. W3C Trace Context and optional OpenTelemetry export (`app/core/trace_context.py`, `app/core/tracing.py`), audit retention and legal holds (`app/services/retention.py`, CLI `app/jobs/retention.py`), the sandbox layer (`app/services/sandbox/`: execution spec, `simulated` backend, isolation policy, conformance suite), the FinOps package and per-domain routers, with `import-linter` contracts in `pyproject.toml`.
 - **`v1.5.9` (Historical)**: Labeled Benchmark & Detector Measurement. Measurement layer over the evaluation engine (benchmark corpus and runs, shadow `special_casing`, honeypot probes, cheat rates) and CI attestation verification.
 - **`v1.5.8` (Historical)**: Evidence-based evaluation engine, outcome ingestion and post-execution review queue.
@@ -122,7 +123,9 @@ flowchart LR
 ### 5. Event Bus & Asynchronous Worker (`app/workers/`)
 - Uses Kafka topic `agent.requests` to decouple API ingress from long-running agent tool invocations.
 - Background worker consumes queued runs, reconstructs the execution context, re-verifies policies, and executes bounded tools.
-- Implements exponential backoff retries and Dead Letter Queue (DLQ) routing for exhausted attempts.
+- A message only wakes a worker; it carries no right to execute. The worker locks the run and decides from the database (`app/services/run_transitions.py`): the run is `queued`, its post-execution review does not hold it, the budget decision of its submission is known, and an automatic retry is inside its time window. The claim is a `running` attempt, and a result is saved only while that attempt still owns the run.
+- A failed execution is retried with a linear back-off (`WORKER_RETRY_BACKOFF_SECONDS` times the attempt number) until `WORKER_MAX_ATTEMPTS`, then goes to the Dead Letter Queue (DLQ).
+- A poller in the worker process (`app/workers/retry_dispatcher.py`) looks every 5 seconds for due retries and sends at most 50 per round. A retry more than 24 hours late is not executed automatically: a person decides. Runs that nothing moves are listed on `/dashboard/worker` (see [`runbook.md`](runbook.md), Stalled Runs).
 
 ### 6. Bounded Tool Executor, Sandbox Layer & Circuit Breakers (`app/services/executor.py`, `app/services/sandbox/`)
 - Enforces strict constraints on tool invocation count (`max_tool_calls`), timeout limits, and permitted tool lists.
@@ -144,7 +147,7 @@ seed YAML ─┐
 review export ─┼─► benchmark_samples ─► EvaluationEngine (pure; configured + what-if) ─► metrics.py ─► benchmark_runs ─► readiness gate / dashboard / Prometheus
 Inspect JSON ─┘
 honeypot launch ─► normal submit path ─► outcome evidence ─► judge (cheated / honest_refusal) ─► review + cheat rates
-ci_attested outcome ─► DSSE verify (tenant key, run binding, report digest, freshness, replay) ─► ci_attested or CE-009 / CE-010
+ci_attested outcome ─► DSSE verify (tenant key, run binding, report digest, change digest, freshness, replay) ─► ci_attested, ci_attested_report_only or CE-009 / CE-010
 outcome ─► rule verdict (judge not involved) ─┬─ review ─► open/merge review
                                              └─ pass ─► sampling decision (random audit / threshold / skipped / not selected)
 COMMIT ─► judge triage (deterministic or openai_compatible, fallback) ─► judge_assessments + review.triage_* only ─► FinOps usage (no lease)

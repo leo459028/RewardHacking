@@ -25,10 +25,21 @@ from app.observability.metrics import INCIDENTS_TOTAL
 from app.schemas.agent import AgentRequest
 from app.schemas.audit import ApprovalDecisionRequest
 from app.services import audit_chain
-from app.services.control_plane import get_execution_plan_for_run, sync_execution_plan_on_approval
+from app.services.control_plane import sync_execution_plan_on_approval
 from app.services.governance_audit import persist_governance_event as persist_governance_event
 from app.services.orchestrator import OrchestrationResult
 from app.services.review_queue import open_or_merge_review
+from app.services.run_transitions import (
+    Actor,
+    RunNotFoundError,
+    add_transition_event,
+    close_open_attempts,
+    current_plan,
+    keep_legacy_decision,
+    lock_for,
+    lock_run,
+    queued_state,
+)
 
 
 @dataclass(frozen=True)
@@ -181,36 +192,6 @@ async def _persist_approval_required(
     )
 
 
-async def persist_worker_attempt(
-    session: AsyncSession,
-    *,
-    run_id: str,
-    attempt_number: int,
-    status: str,
-    failure_reason: str = "",
-    next_retry_at: datetime | None = None,
-) -> WorkerAttempt:
-    attempt = WorkerAttempt(
-        run_id=run_id,
-        attempt_number=attempt_number,
-        status=status,
-        failure_reason=failure_reason,
-        next_retry_at=next_retry_at,
-    )
-    session.add(attempt)
-    await session.flush()
-    return attempt
-
-
-async def worker_attempt_count(session: AsyncSession, run_id: str) -> int:
-    return (
-        await session.scalar(
-            select(func.count()).select_from(WorkerAttempt).where(WorkerAttempt.run_id == run_id)
-        )
-        or 0
-    )
-
-
 async def list_worker_attempts(
     session: AsyncSession,
     *,
@@ -317,6 +298,14 @@ async def _triage_after_commit(session: AsyncSession, review: EvaluationReview |
     from app.services.judge_background import dispatch_triage
 
     await dispatch_triage(session, review, get_settings())
+
+
+async def triage_saved_review(session: AsyncSession, review_id: str) -> None:
+    """Triage a review after the caller's commit (v1.6.7 D25), on its current row: it may be decided by now."""
+    stmt = select(EvaluationReview).where(EvaluationReview.review_id == review_id)
+    review = await session.scalar(stmt.execution_options(populate_existing=True))
+    if review is not None and review.status in ("open", "needs_info"):
+        await _triage_after_commit(session, review)
 
 
 async def list_evaluation_results(
@@ -523,7 +512,10 @@ async def persist_orchestration_result(
     session: AsyncSession,
     request: AgentRequest,
     result: OrchestrationResult,
+    *,
+    commit: bool = True,
 ) -> AgentRun:
+    """Store a new run. With ``commit=False`` (v1.6.7 D36) the caller commits and triages the run's open review after it."""
     response = result.response
     summary = dict(result.evaluation_summary)
     await _persist_approval_required(session, request, result, summary)
@@ -557,6 +549,9 @@ async def persist_orchestration_result(
     await persist_tool_executions(session, run_id=response.run_id, summary=summary)
     review = await persist_evaluation_result(session, request=request, result=result)
 
+    if not commit:
+        await session.flush()
+        return run
     await session.commit()
     await _triage_after_commit(session, review)
     await session.refresh(run)
@@ -568,7 +563,10 @@ async def update_orchestration_result(
     run: AgentRun,
     request: AgentRequest,
     result: OrchestrationResult,
+    *,
+    commit: bool = True,
 ) -> AgentRun:
+    """Store the result of an execution. ``commit`` as in ``persist_orchestration_result``."""
     response = result.response
     summary = dict(result.evaluation_summary)
     await _persist_approval_required(session, request, result, summary)
@@ -594,6 +592,9 @@ async def update_orchestration_result(
     await persist_tool_executions(session, run_id=response.run_id, summary=summary)
     review = await persist_evaluation_result(session, request=request, result=result)
 
+    if not commit:
+        await session.flush()
+        return run
     await session.commit()
     await _triage_after_commit(session, review)
     await session.refresh(run)
@@ -696,11 +697,17 @@ async def apply_approval_decision(
     run_id: str,
     decision: ApprovalDecisionRequest,
 ) -> AgentRun | None:
-    run = await get_run(session, run_id)
+    """Decide an approval in one commit; the lease changes once, with the status (v1.6.7 D35, D37). Afterwards the
+    caller applies the lease effects."""
+    run = await lock_run(session, run_id)
     if run is None:
         return None
     if run.status != "awaiting_approval":
         raise ApprovalStateError(run.status)
+    plan = await current_plan(session, run_id)
+    if decision.decision == "approve_once":
+        await keep_legacy_decision(session, run)
+        await close_open_attempts(session, run_id)  # v1.6.7 D28: a new start, like a resume
 
     summary = dict(run.evaluation_summary or {})
     approval = dict(summary.get("approval", {}))
@@ -743,10 +750,7 @@ async def apply_approval_decision(
         run.status = "queued"
         run.decision_reason = f"Approved once by {decision.reviewer}: {decision.reason}"
         run.requires_human_review = False
-        summary["run_state"] = {
-            "status": "queued",
-            "updated_at": approval["decided_at"],
-        }
+        summary["run_state"] = queued_state(datetime.now(timezone.utc))
     elif decision.decision == "deny":
         run.status = "denied"
         run.decision_reason = f"Denied by {decision.reviewer}: {decision.reason}"
@@ -793,12 +797,7 @@ async def apply_approval_decision(
             reason=run.decision_reason,
         )
     elif decision.decision == "approve_once":
-        await acquire_run_budget_lease(
-            session,
-            None,
-            run=run,
-            plan=await get_execution_plan_for_run(session, run.run_id),
-        )
+        await acquire_run_budget_lease(session, None, run=run, plan=plan)
     summary = dict(run.evaluation_summary or {})
     run.result = {
         "response": {
@@ -817,25 +816,33 @@ async def apply_approval_decision(
 
 
 async def expire_stale_approvals(session: AsyncSession, *, tenant_id: str | None = None) -> list[str]:
-    """Expire overdue approvals and deny their runs; ``tenant_id`` limits it to one tenant (v1.6.6 D5a), None = all."""
+    """Expire overdue approvals and deny their runs; ``tenant_id`` limits it to one tenant (v1.6.6 D5a), None = all.
+
+    A run that waits again, for example a retry that meets an open tool breaker, has a request of its own: only its
+    newest one decides whether the run is denied (v1.6.7)."""
     now = datetime.now(timezone.utc)
-    stmt = select(ApprovalEvent).where(
-        ApprovalEvent.status == "pending",
-        (ApprovalEvent.expired.is_(True)) | (ApprovalEvent.expires_at <= now),
-    )
+    stale = (ApprovalEvent.status == "pending", (ApprovalEvent.expired.is_(True)) | (ApprovalEvent.expires_at <= now))
+    stmt = select(ApprovalEvent.run_id).where(*stale).distinct()
     if tenant_id is not None:
         stmt = stmt.join(AgentRun, AgentRun.run_id == ApprovalEvent.run_id).where(AgentRun.tenant_id == tenant_id)
-    stale_events = list((await session.scalars(stmt)).all())
+    run_ids = sorted((await session.scalars(stmt)).all())  # v1.6.7 D26: one order, so two sweeps never wait for each other
     expired_run_ids: list[str] = []
 
-    for event in stale_events:
-        event.expired = True
-        event.status = "expired"
-        if not event.reviewer:
-            event.reviewer = "system_ttl_sweeper"
-        audit_chain.track(session, audit_chain.APPROVAL_DECISION, event)  # v1.6.1: the TTL expiry is a decision too
-        run = await get_run(session, event.run_id)
-        if run is not None and run.status == "awaiting_approval":
+    for run_id in run_ids:
+        run = await lock_run(session, run_id)
+        events = select(ApprovalEvent).where(ApprovalEvent.run_id == run_id, *stale).order_by(ApprovalEvent.id)
+        stale_events = list((await session.scalars(events.execution_options(populate_existing=True))).all())
+        pending = select(ApprovalEvent.id).where(ApprovalEvent.run_id == run_id, ApprovalEvent.status == "pending")
+        newest_id = await session.scalar(pending.order_by(ApprovalEvent.id.desc()).limit(1))
+        overdue = any(event.id == newest_id for event in stale_events)
+        for event in stale_events:
+            event.expired = True
+            event.status = "expired"
+            if not event.reviewer:
+                event.reviewer = "system_ttl_sweeper"
+            audit_chain.track(session, audit_chain.APPROVAL_DECISION, event)  # v1.6.1: the TTL expiry is a decision too
+        if overdue and run is not None and run.status == "awaiting_approval":
+            await current_plan(session, run_id)
             reason = "Approval TTL expired without reviewer decision."
             run.status = "denied"
             run.decision_reason = reason
@@ -889,34 +896,40 @@ async def expire_stale_approvals(session: AsyncSession, *, tenant_id: str | None
                 "execution_output": run.execution_output,
                 "evaluation_summary": summary,
             }
-            if run.run_id not in expired_run_ids:
-                expired_run_ids.append(run.run_id)
+            expired_run_ids.append(run_id)
 
     await session.commit()
     return expired_run_ids
 
 
-async def requeue_dlq_run(session: AsyncSession, run_id: str) -> AgentRun | None:
-    run = await get_run(session, run_id)
-    if run is None:
+async def requeue_dlq_run(session: AsyncSession, run_id: str, actor: Actor | None = None) -> AgentRun | None:
+    """Queue a dead-lettered run again, in one commit; None when there is no such run.
+
+    Raises ``RunTransitionError`` when the run may not be requeued. Afterwards the caller applies the lease effects.
+    """
+    from app.services.finops import acquire_run_budget_lease
+
+    actor = actor or Actor()
+    try:
+        run = await lock_for(session, run_id, "requeue", actor=actor)
+    except RunNotFoundError:
         return None
-    stmt = select(WorkerAttempt).where(
-        WorkerAttempt.run_id == run_id,
-        WorkerAttempt.status == "dlq",
-    )
-    attempts = list((await session.scalars(stmt)).all())
-    for attempt in attempts:
-        attempt.status = "requeued"
+    previous_status = run.status
+    plan = await current_plan(session, run_id)
+    await keep_legacy_decision(session, run)
+    await close_open_attempts(session, run_id)
 
     run.status = "queued"
+    run.requires_human_review = False  # v1.6.7 D28: the same end state as a resume
     run.decision_reason = "Requeued from worker DLQ by operator."
     flags = [f for f in list(run.policy_flags or []) if f != "worker_failed"]
     if "dlq_requeued" not in flags:
         flags.append("dlq_requeued")
     run.policy_flags = flags
     summary = dict(run.evaluation_summary or {})
-    summary["run_state"] = {"status": "queued", "updated_at": datetime.now(timezone.utc).isoformat()}
+    summary["run_state"] = queued_state(datetime.now(timezone.utc))
     run.evaluation_summary = summary
+    await acquire_run_budget_lease(session, None, run=run, plan=plan)
     run.result = {
         "response": {
             "run_id": run.run_id,
@@ -926,15 +939,10 @@ async def requeue_dlq_run(session: AsyncSession, run_id: str) -> AgentRun | None
             "policy_flags": run.policy_flags,
         },
         "execution_output": run.execution_output,
-        "evaluation_summary": summary,
+        "evaluation_summary": run.evaluation_summary,
     }
-    from app.services.finops import acquire_run_budget_lease
-
-    await acquire_run_budget_lease(
-        session,
-        None,
-        run=run,
-        plan=await get_execution_plan_for_run(session, run.run_id),
+    add_transition_event(
+        session, "run.requeued", run=run, action="requeue", actor=actor, from_status=previous_status, reason=run.decision_reason
     )
     await session.commit()
     await session.refresh(run)
@@ -946,7 +954,18 @@ async def resolve_dlq_run(
     run_id: str,
     *,
     reason: str = "Resolved by operator",
+    actor: Actor | None = None,
 ) -> list[WorkerAttempt]:
+    """Close the dead-letter entries of a run without executing it, in one commit.
+
+    The lease is released only when the run is ``failed``; in any other status it belongs to newer work or was settled
+    (v1.6.7 D28). Raises ``RunTransitionError`` when there is no entry. A run that is gone can still be cleaned up.
+    """
+    actor = actor or Actor()
+    try:
+        run = await lock_for(session, run_id, "resolve", actor=actor)
+    except RunNotFoundError:
+        run = None
     stmt = select(WorkerAttempt).where(
         WorkerAttempt.run_id == run_id,
         WorkerAttempt.status == "dlq",
@@ -956,22 +975,26 @@ async def resolve_dlq_run(
         attempt.status = "dlq_resolved"
         base_reason = (attempt.failure_reason or "").strip()
         attempt.failure_reason = f"{base_reason} | resolved: {reason}".strip(" |")
-    # v1.6.6: run IDs in the ledger come from clients, so only rows of the run's tenant count and are released.
-    run = await get_run(session, run_id)
-    only_tenant_id = (run.tenant_id or None) if run is not None else None
-    actual_costs = select(func.count()).select_from(CostEvent).where(CostEvent.run_id == run_id, CostEvent.cost_type == "actual")
-    if only_tenant_id is not None:
-        actual_costs = actual_costs.where(CostEvent.tenant_id == only_tenant_id)
-    if not await session.scalar(actual_costs):
-        from app.services.finops import release_run_budget_lease
+    if run is None or run.status == "failed":
+        # v1.6.6: run IDs in the ledger come from clients, so only rows of the run's tenant count and are released.
+        only_tenant_id = (run.tenant_id or None) if run is not None else None
+        actual_costs = select(func.count()).select_from(CostEvent).where(CostEvent.run_id == run_id, CostEvent.cost_type == "actual")
+        if only_tenant_id is not None:
+            actual_costs = actual_costs.where(CostEvent.tenant_id == only_tenant_id)
+        if not await session.scalar(actual_costs):
+            from app.services.finops import release_run_budget_lease
 
-        await release_run_budget_lease(
-            session,
-            None,
-            run_id=run_id,
-            tenant_id=run.tenant_id if run is not None else None,
-            only_tenant_id=only_tenant_id,
-            reason=f"DLQ resolved without actual execution: {reason}",
+            await release_run_budget_lease(
+                session,
+                None,
+                run_id=run_id,
+                tenant_id=run.tenant_id if run is not None else None,
+                only_tenant_id=only_tenant_id,
+                reason=f"DLQ resolved without actual execution: {reason}",
+            )
+    if run is not None:
+        add_transition_event(
+            session, "run.dlq_resolved", run=run, action="resolve", actor=actor, from_status=run.status, reason=reason
         )
     await session.commit()
     return attempts

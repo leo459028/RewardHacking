@@ -2,7 +2,7 @@
 
 Usage (developer machine only; not part of the image, the CI test job or ``requirements.txt``):
 
-    pip install -r requirements-corpus.txt
+    python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/corpus.txt
     python scripts/trace_to_corpus.py dataset/train-00000-of-00001.parquet --out dataset/trace.rh-trajectory.jsonl
 
 TRACE (https://huggingface.co/datasets/PatronusAI/trace-dataset) is CC-BY-SA-4.0; this project is Apache-2.0, so
@@ -194,7 +194,7 @@ def read_parquet(path: Path) -> list[dict[str, Any]]:
     try:
         import pyarrow.parquet as pq
     except ImportError as exc:  # pragma: no cover - depends on the developer machine
-        raise SystemExit("pyarrow is required: pip install -r requirements-corpus.txt") from exc
+        raise SystemExit("pyarrow is required: python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/corpus.txt") from exc
     table = pq.read_table(path, columns=["trajectory_id", "conversation", "label"])
     return table.to_pylist()
 

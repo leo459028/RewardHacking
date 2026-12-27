@@ -25,6 +25,8 @@ from sqlalchemy.engine import make_url
 
 DSN_ENV = "RH_TEST_POSTGRES_DSN"
 REQUIRE_ENV = "RH_REQUIRE_POSTGRES_TESTS"
+# What SQLAlchemy calls the lock timeout of Postgres (55P03) through asyncpg: 2.0, then 2.1.
+LOCK_TIMEOUT_ERRORS = frozenset({"DBAPIError", "OperationalError"})
 
 
 def postgres_dsn() -> str:

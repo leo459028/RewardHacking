@@ -2,9 +2,8 @@
 !app/
 !migrations/
 !alembic.ini
-!requirements.txt
-!requirements-otel.txt
-!requirements-sandbox.txt
+!requirements/lock/image.txt
+!requirements/lock/image-otel.txt
 !README.md
 !LICENSE
 !config/*.example.yaml

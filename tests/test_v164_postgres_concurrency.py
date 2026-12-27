@@ -40,6 +40,8 @@ async def _wait_until_waiting_on_lock(engine, pid: int) -> None:
     """Return once backend ``pid`` waits on a lock; fail (never pass) when it does not within the limit."""
     deadline = asyncio.get_running_loop().time() + WAIT_LIMIT_SECONDS
     async with engine.connect() as connection:
+        # Within one transaction the server repeats the activity it returned first, so every look is its own transaction.
+        connection = await connection.execution_options(isolation_level="AUTOCOMMIT")
         while True:
             state = await connection.scalar(text("SELECT wait_event_type FROM pg_stat_activity WHERE pid = :pid"), {"pid": pid})
             if state == "Lock":

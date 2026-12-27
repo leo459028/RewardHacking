@@ -189,9 +189,9 @@ def test_the_tenant_check_does_not_make_the_write_work_on_old_data(world: World,
         response = world.call("operator", "POST", f"/v1/approvals/{made.run_id}/decision", tenant=world.b, json=decision("deny"))
         expect(response, 409, "run_not_awaiting_approval")
     else:
-        expect(world.call("operator", "POST", f"/v1/worker/dlq/{made.run_id}/requeue", tenant=world.b), 200)
+        expect(world.call("operator", "POST", f"/v1/worker/dlq/{made.run_id}/requeue", tenant=world.b), 409, "run_not_in_dlq")
     row = world.row(AgentRun, run_id=made.run_id)
-    assert row.status == "queued" and row.evaluation_summary["written_by_other"] is True
+    assert row.status == "queued" and row.evaluation_summary == {"written_by_other": True}
 
 
 @pytest.mark.parametrize("role", WRITERS)

@@ -1,0 +1,2 @@
+# Input of requirements/lock/audit.txt: the tool that scripts/dependency_audit.py runs.
+pip-audit==2.10.1

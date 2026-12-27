@@ -40,8 +40,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      # v1.6.7 D20: every job installs from its hash-pinned list. Never --no-deps: pip then reports a package that a
+      # list lacks. The offline check fails when a range file or a list changed without generating the lists again.
       - name: Install dependencies
-        run: pip install -r requirements-dev.txt -r requirements-otel.txt
+        run: "python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/ci-test.txt"
+
+      - name: Dependency lists are current
+        run: python scripts/lock_requirements.py --check
 
       - name: Version anchors
         run: python scripts/bump_version.py --check
@@ -147,10 +152,14 @@ jobs:
           python-version: "3.12"
 
       - name: Install pip-audit
-        run: pip install pip-audit==2.10.1
+        run: "python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/audit.txt"
 
       - name: Audit Python dependencies
         run: python scripts/dependency_audit.py
+
+      # v1.6.7 D33: every hash in the lists must be one that PyPI publishes for that release.
+      - name: Compare the dependency lists with PyPI
+        run: python scripts/lock_requirements.py --verify
 
   # v1.6.2 D52(2): every revision must apply and revert on the database used in production.
   migrations:
@@ -184,7 +193,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: "python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/migrations.txt"
 
       - name: Upgrade to head
         run: alembic upgrade head
@@ -220,7 +229,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r requirements-dev.txt -r requirements-sandbox.txt
+        run: "python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/sandbox-host.txt"
 
       - name: Install gVisor
         if: matrix.runtime == 'runsc'

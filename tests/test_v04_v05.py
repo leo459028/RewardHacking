@@ -1,5 +1,6 @@
 import asyncio
 
+from app.core.config import get_settings
 from app.workers.consumer import process_run_by_id
 
 
@@ -40,7 +41,9 @@ def test_worker_attempts_tool_executions_and_observability(client, low_risk_payl
     assert observability.json()["slo"]["worker_completion_latency_target_seconds"] == 300
 
 
-def test_worker_retry_exhaustion_creates_dlq_entry(client, low_risk_payload, session_factory):
+def test_worker_retry_exhaustion_creates_dlq_entry(client, low_risk_payload, session_factory, monkeypatch):
+    monkeypatch.setenv("WORKER_RETRY_BACKOFF_SECONDS", "0")  # v1.6.7 D27: an automatic retry waits for its time
+    get_settings.cache_clear()
     response = client.post("/v1/agent/submit", json=low_risk_payload)
     run_id = response.json()["run_id"]
 

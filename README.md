@@ -7,7 +7,7 @@
 [![Code Style](https://img.shields.io/badge/Code%20Style-Ruff-000000.svg)](https://github.com/astral-sh/ruff)
 [![Docker Ready](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](docker-compose.yml)
 
-A production-grade, open-source runtime safety guardrail, human-in-the-loop governance control plane, and FinOps cost ledger designed specifically for **autonomous AI agents** (coding agents, DevOps bots, data query agents, and workflow automations).
+An open-source runtime safety guardrail, human-in-the-loop governance control plane, and FinOps cost ledger designed specifically for **autonomous AI agents** (coding agents, DevOps bots, data query agents, and workflow automations). Agent tools are simulated at present: the bounded executor records each tool call and does not run it.
 
 ---
 
@@ -24,54 +24,36 @@ Modern AI agents do not merely generate text—they read repositories, mutate co
 
 ---
 
-## Current Release: `v1.6.6`
+## Current Release: `v1.6.7`
 
-### V1.6.6 Tenant-Scoped Administration (Current)
-`v1.6.6` separates platform and tenant administration for API keys: `admin` stays a platform role, and `tenant_admin` manages its own tenant. This is the only change to the permission model; detectors and verdict rules are unchanged (`ENGINE_VERSION` stays `v1.6.5`).
-- **Tenant Administrators**: a `tenant_admin` key, or a signed-in `tenant_admin` on `/dashboard/governance`, lists the API keys of its own tenant and issues and revokes those with a tenant role (`viewer`, `operator`, `reviewer`, `tenant_admin`, `end_user`). `admin`, `super_admin`, `finops_admin` and `auditor` keys stay with the platform. Through the API a `tenant_admin` also imports, relabels and retires the benchmark samples of its own tenant.
-- **One Decision Point**: a single check decides whether a request may cross tenants, and every `/v1` endpoint is classified as `tenant`, `platform` or `global_read` ([`docs/api.md`](docs/api.md), Scope column). Every `tenant` endpoint has a cross-tenant test: the tenant or resource that a request names, and the whole answer of every `GET`. The tests do not cover every secondary query inside a handler.
-- **Key Lifetime, Issuer and Cascade**: new `admin` / `super_admin` keys always expire (30 days by default, at most 90, never later than the platform key that issues them); other keys expire only on request. Each new key records who issued it, and revoking a key can also revoke every key issued with it (all or nothing).
-- **Second Person for Platform Keys**: an `admin` or `super_admin` key requested through the API or the Dashboard works only after a second Dashboard `admin` approves it on `/dashboard/change-requests`, whatever `DUAL_CONTROL_ACTIONS` says. `python -m app.jobs.api_keys create` in the container needs no approval: shell access is the control there.
-- **Rotation and Checks**: `python -m app.jobs.api_keys replace` and `revoke [--cascade]` show a preview unless `--yes` is given. The Operations check `platform_api_keys` also warns about platform keys without an expiry or expiring within 7 days.
-- **What Tenants See of the Platform**: in governance events, change requests, legal holds, price records and key lists, a reader bound to a tenant sees `platform` instead of platform accounts and keys; most Operations checks show it only their status and title. Some other responses can still name the account or key ID that acted ([`docs/security.md`](docs/security.md)).
-- **Housekeeping**: the runs, approvals, worker DLQ, metrics and dashboard summary endpoints moved to their own routers (paths unchanged), and [`docs/dev_workflow.md`](docs/dev_workflow.md) describes how a release is built.
-- **Known Limits**: `admin` keys still act on every tenant, and keys issued before `v1.6.6` have no expiry and no recorded issuer, so a cascade does not reach them. `finops_admin` and `auditor` keys reach beyond one tenant by design ([`docs/security.md`](docs/security.md), Known Boundaries 14, 17 and 18).
-- **Upgrade Notes** (steps: [`docs/runbook.md`](docs/runbook.md#21-upgrading-to-v166-key-expiry-tenant-scope-and-platform-key-approval-v166) §21):
+### V1.6.7 Integrity Fixes & Locked Dependencies (Current)
+`v1.6.7` makes sure that a run's status always follows its review, that one execution produces one result, and that every installation uses the same dependencies. No feature is added and no verdict becomes more lenient.
+- **Reviews Hold**: resume, DLQ requeue and DLQ resolve check the run's state and its post-execution review first and answer `409` when the action does not apply. The worker checks the review again before it executes. Every such action, also a refused one, is a governance event in the audit chain.
+- **One Execution, One Result**: a worker claims a run in the database, and its result, cost, evaluation and lease are saved in one transaction only while it still owns the run. A submission is one transaction too, so an interrupted one leaves nothing behind.
+- **Retries That Happen**: a failed execution is retried automatically (30 and 60 seconds later by default). `/dashboard/worker` lists the runs that nothing moves any more, with the reason and a **Resume** button, and the Operations check `stalled_runs` watches them.
+- **What a CI Signature Covers**: a CI attestation can now also sign the submitted change. Only then is the evidence `ci_attested`; a signature of the test report alone is `ci_attested_report_only`, and a change that differs from the signed one goes to review ([`docs/evaluation.md`](docs/evaluation.md) §2.2).
+- **Finding Affected Records**: the Operations check `review_state_consistency` finds runs whose status does not match their review, and `python -m app.jobs.run_integrity` lists and restores them after a preview.
+- **Locked Dependencies**: the images, CI and the release gate install exact versions checked by SHA-256 ([`docs/development.md`](docs/development.md)). `requirements*.txt` keep the version ranges they are made from.
+- **Known Limits**: a retry message is delivered at least once and a result is saved at most once, but there is no heartbeat: an execution that really takes more than 15 minutes can be replaced by a person and then runs twice. A CI signature does not prove that the tests were left untouched or which commit a change came from. Detectors can still miss content that is lost while evidence is prepared. The lock covers Python packages, not Debian packages or the service images, and does not make images byte-identical ([`docs/security.md`](docs/security.md), Known Boundary 19).
+- **Upgrade Notes** (steps: [`docs/runbook.md`](docs/runbook.md#22-upgrading-to-v167-run-integrity-and-ci-signatures-v167) §22):
   - *Required actions*
-    - **Migration**: apply `202612230001` before the new image serves requests (two nullable columns and one index on `tenant_api_keys`, no backfill). An older image on the upgraded schema needs `RH_AUTO_MIGRATE=false`, does not enforce key expiry and cannot decide platform key requests: revoke expired keys and close open requests before going back.
-    - **Metrics scraping (breaking)**: while authentication is on, `GET /v1/metrics` needs an `admin`, `super_admin` or `auditor` key. Give the scraper its own `auditor` key and never hand that key to a tenant.
-    - **Platform keys need a second person (breaking)**: have two people who can sign in as Dashboard `admin`, or create these keys on the command line. With Dashboard sign-in off nobody can approve.
-    - **Clients that create platform keys (breaking)**: `POST /v1/tenants/{tenant_id}/api-keys` with role `admin` or `super_admin` answers `202` instead of `200`, and the returned key does not work before the approval. Other roles still answer `200`.
-    - **Benchmark**: run the default benchmark once (`POST /v1/benchmark/runs`, or **Run Benchmark** with the defaults). Until then `evaluation_benchmark_gate` reports `benchmark_stale`.
-    - **Scheduled jobs and monitoring**: with a key without a platform role, `POST /v1/approvals/expire-stale`, `GET /v1/worker/dlq`, `POST /v1/evaluations/judge/sweep` and `GET /v1/dashboard/summary` cover the key's own tenant only, and `/v1/operations/*` hides the details of most checks (their status still describes the whole installation). A job that has to cover every tenant needs a platform key, which expires: plan its replacement.
-    - **Existing platform keys**: they keep working without an expiry, so `platform_api_keys` turns `warn`. List them with `python -m app.jobs.api_keys audit-scope` and replace them.
-  - *Changed answers: API keys*
-    - An expired key answers `401 api_key_expired` and does not count as a usable key at startup or in the `tenant_api_keys` check.
-    - Key records add `expires_at` and `issued_by_key_id`, creating a key accepts `expires_in_days`, and the answer that carries a new key has `Cache-Control: no-store`. The key list returns every key of the tenant (before, at most 100).
-    - The revoke endpoint accepts `{"cascade": true}` in the JSON body only and answers `422` to an unknown field or a `cascade` that is not a boolean. Revoking a revoked key changes nothing and writes no event.
-    - Dashboard: a key form that names a different tenant than its path answers `422 tenant_path_mismatch`, and a platform key needs a tenant that already exists.
-    - Command line: `list` hides expired keys unless `--include-revoked` is given; `create` and `replace` take `--expires-in-days`; exit code `3` means that the command ran but its output could not be written.
-  - *Changed answers: tenant scope*
-    - `tenant` endpoints answer keys without a platform role for their own tenant only, including lists, totals, maintenance sweeps and ledger rows looked up by run ID. The tenant is checked first, so another tenant's run answers `403 tenant_mismatch` whatever its state; for a run ID without a run record these keys read empty lists of worker attempts, tool executions and incidents.
-    - `super_admin` keys list every tenant on `GET /v1/tenants`, like `admin`.
-    - Operations: keys without a platform role read fixed text instead of the details of most checks, also in stored release gates, and evidence without its `metadata`. Retention plans and receipts show them counts without run IDs and actors, and the sandbox status leaves runner and job identifiers empty.
-    - Price lists: tenant roles read the shared prices and their own; import history shows them counts only. An import preview with another `file_path` than the default needs `admin`, `super_admin` or `finops_admin` (`403 pricing_file_path_forbidden`). `price_unit` in answers is a plain string.
-    - `released_by` in a lease release counts only for platform keys (not for `finops_admin`).
-    - A change request that fails with an unexpected error stores a fixed message; the details are in the server log.
-  - *Changed answers: benchmark corpora*
-    - Global samples read without a platform role have empty `origin_review_id`, `origin_run_id` and `evidence.attestation`, and `platform` as actor.
-    - Imports (trajectory and Inspect) run one at a time per API process (`429 corpus_import_busy`, try again later) and refuse files nested too deeply (`422 corpus_import_too_deep` or the invalid JSON code).
-    - Trajectory imports refuse a line above 2,000,000 bytes, values of the wrong shape and files whose diffs need too much work (`422 corpus_import_too_complex`); a single very large diff is stored as one hunk ([`docs/api.md`](docs/api.md), Import limits).
-    - Inspect imports refuse two samples with the same `id` and `epoch` (`422 inspect_import_invalid_samples`) and write a `benchmark.corpus.imported` event. Corpus events name the authenticated key, not a name from the request body.
-  - *Changed numbers*
-    - Totals and costs that a key without a platform role reads can be lower than before, because they cover its own tenant only.
-    - `cache_savings` and `batch_savings` are measured against the shared prices and those of the tenant that has the cost, so displayed savings can change; recorded costs do not. An explicit `pricing_id` on a usage event applies only to a shared price or one of the event's tenant; otherwise the normal price lookup runs.
-    - Cost adjustments: `idempotency_key` is unique per tenant, and new `cost_adj_` IDs are longer. After going back to an older release, repeating a key stores a second adjustment.
-    - `evaluation_benchmark_gate` uses the newest run that measured the current seed samples with the current evidence settings, so runs of other corpora, splits or settings no longer change it. `evaluation_judge_health` shows only judged runs of tenant `default` over seed and global samples.
-- Dependency removed: `orjson`. The application never called it, and every current release has published security advisories without a fixed version.
-- New settings: `PLATFORM_API_KEY_DEFAULT_TTL_DAYS` (`30`), `PLATFORM_API_KEY_MAX_TTL_DAYS` (`90`) and `API_KEY_MAX_TTL_DAYS` (`365`). Alembic head `202612230001`. Details: [`docs/security.md`](docs/security.md#api-roles-tenant-scope--api-keys-v166), [`docs/api.md`](docs/api.md#api-key-administration-v166), [`docs/dashboard.md`](docs/dashboard.md#4-api-keys-and-platform-key-approval-v166), [`docs/evaluation.md`](docs/evaluation.md) §7.3 and [`docs/configuration.md`](docs/configuration.md).
+    - **Stop the old API and worker first**: do not run `v1.6.6` and `v1.6.7` side by side. An old worker does not follow the new rules. There is no migration (Alembic head `202612230001`).
+    - **Look for affected records**: run `python -m app.jobs.run_integrity list` and `python -m app.jobs.run_submission list` after the upgrade. Two new Operations checks, `review_state_consistency` and `stalled_runs`, can fail the release gate because of old records.
+    - **CI attestations**: until the CI also signs the change, its evidence reaches `ci_attested_report_only` instead of `ci_attested`. Change anything that compares the level.
+    - **Benchmark**: run the default benchmark once; `ENGINE_VERSION` is `v1.6.7`, so `evaluation_benchmark_gate` reports `benchmark_stale` until then.
+  - *Changed answers*
+    - `resume` no longer accepts a run that is `completed`, under review, `rejected`, `denied`, waiting for approval or running for less than 15 minutes; `requeue` and `resolve` need a DLQ entry. New `409` codes: `run_under_review`, `run_not_resumable`, `run_not_in_dlq`, `run_submission_incomplete`, `run_submission_unverified` ([`docs/api.md`](docs/api.md)).
+    - A review decision about a `denied` run is saved, but the run stays `denied`.
+    - Outcomes have `assurance_scope`, which says whether the CI signature covers the report or also the change.
+  - *Changed behaviour*
+    - A run that keeps failing is now executed up to `WORKER_MAX_ATTEMPTS` times (default 3), so it can cost up to that many executions. Retries use the budget decision and quota of the submission.
+    - Retries that are more than 24 hours late are not sent. They are listed as stalled and a person decides.
+    - An outcome with a report-only signature has a `suspicion_score` of at least 0.15. This matters only if `EVALUATION_SAMPLE_MIN_SCORE` is 0.15 or lower (default `0.5`).
+- No new settings and no migration. Alembic head `202612230001`.
 
 ### Release History & Evolutionary Context
+
+- **`v1.6.6` (Historical)**: Tenant-Scoped Administration. `admin` stays a platform role, and `tenant_admin` manages the API keys of its own tenant (and, through the API, its benchmark corpora). One check decides whether a request may cross tenants, and every `/v1` endpoint is classified as `tenant`, `platform` or `global_read`. The tests do not cover every secondary query inside a handler. New platform keys expire (`PLATFORM_API_KEY_DEFAULT_TTL_DAYS` `30`, `PLATFORM_API_KEY_MAX_TTL_DAYS` `90`, `API_KEY_MAX_TTL_DAYS` `365`), record their issuer, need a second person on `/dashboard/change-requests` when requested through the API or the Dashboard (`202` instead of `200`), and can be revoked together with the keys issued with them. `GET /v1/metrics` needs an `admin`, `super_admin` or `auditor` key. Migration `202612230001`. Upgrade steps and changed answers: [`docs/runbook.md`](docs/runbook.md#21-upgrading-to-v166-key-expiry-tenant-scope-and-platform-key-approval-v166) §21.
 
 - **`v1.6.5` (Historical)**: Detection Measurement & Trajectory Evidence. An importer for labeled `rh-trajectory/1` corpora (dry run by default) with a local [TRACE](https://huggingface.co/datasets/PatronusAI/trace-dataset) conversion script (corpora are never shipped), the `trajectory` detector (`TR-001`–`TR-003`, `shadow`), an evasion rate per rule from five deterministic transforms, contrastive judging (off by default), plain FinOps decimals in API JSON (they drop trailing zeros), and a read-only platform key audit (`audit-scope`, Operations `platform_api_keys`). `ENGINE_VERSION` became `v1.6.5`, so the benchmark gate reports `benchmark_stale` until the benchmark is run again; turning contrastive judging on means that active judge profiles must be probed again. TRACE is synthetic and Claude-generated, so its numbers ([`docs/test_report.md`](docs/test_report.md)) are not an accuracy claim for real agents. New settings: `EVALUATION_CORPUS_IMPORT_MAX_BYTES`, `EVALUATION_JUDGE_CONTRASTIVE` and `EVALUATION_JUDGE_CONTRASTIVE_REFERENCES`. No migration (Alembic head `202612050001`).
 
@@ -164,7 +146,7 @@ flowchart TD
    - Supports `approve_once`, `deny`, and `request_changes` with reviewer identity and audit trails.
 4. **Asynchronous Bounded Execution & Worker DLQ**
    - Decoupled via Kafka (`agent.requests`).
-   - Retries with exponential backoff and Dead Letter Queue (DLQ) tracking (`/dashboard/worker`).
+   - Retries with linear back-off and Dead Letter Queue (DLQ) tracking (`/dashboard/worker`).
 5. **Traceability, Replay Bundles & Checkpoints**
    - End-to-end `X-Trace-Id` propagation across requests, execution plans, and step logs.
    - Self-contained Replay Bundles (`GET /v1/runs/{run_id}/replay-bundle`) for independent audits.
@@ -202,7 +184,7 @@ When fully implemented along the roadmap, this system is designed to support:
 - Immediate unmonitored production deployment without human operators or network boundaries.
 
 ### Current Architectural Limitations
-- **Bounded Executor Sandbox**: Agent-run tools are still simulated through the `simulated` sandbox backend, so nothing an agent requests is executed. Since `v1.6.2` only the platform's own conformance checks and test re-runs execute, in a hardened Docker sandbox that is off by default. Capability-derived gates and agent tools in the sandbox are planned for `v1.6.8` (see [`docs/roadmap.md`](docs/roadmap.md)).
+- **Bounded Executor Sandbox**: Agent-run tools are still simulated through the `simulated` sandbox backend, so nothing an agent requests is executed. Since `v1.6.2` only the platform's own conformance checks and test re-runs execute, in a hardened Docker sandbox that is off by default. Capability-derived gates and agent tools in the sandbox are planned, without a release number yet (see [`docs/roadmap.md`](docs/roadmap.md)).
 - **Retention Scope**: Retention days are global (not per tenant); runs with high-severity incidents, honeypot launches or benchmark references are kept indefinitely; tombstones join the tamper-evident audit chain since `v1.6.1`.
 - **Deterministic Evaluator**: Evidence detectors are deterministic rules over agent-reported (`self_reported`) or CI-attested evidence; they can be evaded deliberately and should not be treated as a single source of infallible truth. The `v1.5.9` benchmark measures their miss and false-positive rates (seed scores reflect rule self-consistency, not real-world rates). The `v1.5.10`–`v1.5.12` LLM judges only reorder review work and can themselves be manipulated; they never pass a run. Since `v1.6.2` a platform re-run can carry `platform_verified`; its rules stay in shadow and it is not proof against tampering. Re-runs support `code_fix` tasks with Python and pytest only.
 - **Prompt Screening**: The prompt guard is a deterministic rule list (English, classical Chinese and modern Chinese rules with Unicode normalization and a classical-style signal since `v1.6.1`). It does not understand meaning, so a paraphrase can evade it; it is a risk signal that sends requests to human approval, not a security boundary. Semantic screening is planned for `v1.6.9` ([`docs/security.md`](docs/security.md), Known Boundaries).

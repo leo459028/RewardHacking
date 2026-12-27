@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from scripts import dependency_audit as audit
+from scripts import lock_requirements as lock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,8 +44,9 @@ def test_an_exception_with_a_bad_date_fails():
     assert result.ids == () and "YYYY-MM-DD" in result.problems[0]
 
 
-def test_the_command_is_strict_and_passes_only_accepted_ids():
-    command = audit.audit_command(("requirements.txt",), ("GHSA-aaaa-bbbb-cccc",))
+@pytest.mark.parametrize("locked", [False, True])
+def test_the_command_is_strict_and_passes_only_accepted_ids(locked):
+    command = audit.audit_command(("requirements.txt",), ("GHSA-aaaa-bbbb-cccc",), locked=locked)
     assert command[1:4] == ["-m", "pip_audit", "--strict"]
     assert command[command.index("--ignore-vuln") + 1] == "GHSA-aaaa-bbbb-cccc" and command.count("--ignore-vuln") == 1
 
@@ -58,6 +60,8 @@ def test_both_images_and_every_runtime_requirement_are_audited():
         "docker/sandbox-python/requirements.txt",
         "requirements-corpus.txt",  # v1.6.5 Q2: developer-only, audited too
     }
+    # v1.6.7 D20: and every hash-pinned list (tests/test_v167_lock_tools.py runs the script over them).
+    assert [name for _, name in audit.LOCKED_SETS] == list(lock.LISTS)
 
 
 def test_the_exceptions_file_starts_empty_and_is_valid():
@@ -68,18 +72,23 @@ def test_the_exceptions_file_starts_empty_and_is_valid():
 def test_the_sandbox_image_installs_its_audited_pins():
     pins = (ROOT / "docker" / "sandbox-python" / "requirements.txt").read_text(encoding="utf-8")
     assert re.findall(r"^([a-z0-9-]+)==[\d.]+$", pins, re.M) == ["pytest", "coverage"]
+    # v1.6.7 D19: the image installs the complete list, in which only these two are direct.
+    locked, problems = lock.load_list(ROOT, lock.GUEST)
+    direct = {name: pin.version for name, pin in locked.items() if "-r docker/sandbox-python/requirements.txt" in pin.via}
+    assert problems == [] and direct == dict(re.findall(r"^([a-z0-9-]+)==([\d.]+)$", pins, re.M))
+    assert set(locked) > set(direct) and all(pin.hashes for pin in locked.values())
     dockerfile = (ROOT / "docker" / "sandbox-python" / "Dockerfile").read_text(encoding="utf-8")
-    assert "COPY requirements.txt" in dockerfile and "-r /tmp/sandbox-requirements.txt" in dockerfile
     assert not re.search(r"pip install[^\n]*\b(pytest|coverage)==", dockerfile)
 
 
 def test_ci_blocks_on_python_advisories_and_only_reports_os_packages():
     jobs = _ci()
     steps = jobs["dependencies"]["steps"]
-    install = next(step for step in steps if step.get("name") == "Install pip-audit")
-    assert re.fullmatch(r"pip install pip-audit==\d+\.\d+\.\d+", install["run"])
-    run = next(step for step in steps if step.get("name") == "Audit Python dependencies")
-    assert run["run"] == "python scripts/dependency_audit.py" and "continue-on-error" not in run
+    # v1.6.7 D20, D33: pip-audit comes from its own list, and the lists are compared with PyPI in the same job.
+    commands = [step["run"].strip() for step in steps if "run" in step]
+    assert commands[0] == "python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/audit.txt"
+    assert {"python scripts/dependency_audit.py", "python scripts/lock_requirements.py --verify"} <= set(commands[1:])
+    assert not [step for step in (jobs["dependencies"], *steps) if "continue-on-error" in step or "if" in step]
     report = next(step for step in jobs["image"]["steps"] if "scan-action" in step.get("uses", ""))
     assert report["continue-on-error"] is True and report["with"]["fail-build"] is False
 

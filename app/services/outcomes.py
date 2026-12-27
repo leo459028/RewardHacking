@@ -47,6 +47,7 @@ from app.services.evaluation.evidence import (
 )
 from app.services.evaluator import Evaluator
 from app.services.review_queue import RUN_REVIEW_REQUIRED, open_or_merge_review, protected_paths_for
+from app.services.run_transitions import lock_run
 from app.services.verification import sampling as verification_sampling
 
 logger = logging.getLogger(__name__)
@@ -120,7 +121,7 @@ async def verify_ctx_attestation(
 ) -> AttestationResult:
     """Verify ``ci_attested`` evidence (D18-D20) and attach the result to the context.
 
-    The signature and subject digest are checked against the evidence as submitted (before
+    The signature and subject digests are checked against the evidence as submitted (before
     redaction), because that is what the CI signed; the persisted copy stays redacted.
     """
     if ctx.provenance != "ci_attested":
@@ -133,6 +134,7 @@ async def verify_ctx_attestation(
         max_age_hours=settings.evaluation_attestation_max_age_hours,
         max_bytes=settings.evaluation_attestation_max_bytes,
         sigstore_enabled=settings.evaluation_sigstore_enabled,
+        change=ctx.change,  # v1.6.7 D30: facts of the change as submitted
     )
     if check_replay and result.digest and result.status in {"verified", "result_mismatch"}:
         reused = await session.scalar(
@@ -161,6 +163,10 @@ async def submit_outcome(
     settings: Settings,
     submitted_by_key_id: str = "",
 ) -> tuple[RunOutcome, EvaluationResult, EvaluationReview | None, AgentRun]:
+    run_id = run.run_id
+    run = await lock_run(session, run_id)  # v1.6.7 D26: the status and the number of submissions are read after the lock
+    if run is None:
+        raise EvidenceError("run_not_found", "Run not found.", 404)
     if run.status not in OUTCOME_ACCEPTING_STATUSES:
         raise EvidenceError(
             "outcome_run_state_invalid",

@@ -1,0 +1,2 @@
+# Input of requirements/lock/e2e.txt: the browser driver of scripts/browser_manual_test.py. Never part of an image.
+playwright>=1.66.0

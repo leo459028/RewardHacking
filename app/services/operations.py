@@ -3,6 +3,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any, Iterable
 
 from sqlalchemy import func, select
@@ -18,9 +19,10 @@ from app.models.incident import Incident
 from app.models.operations import OperationsEvidence, ReleaseGateItem, ReleaseGateRun
 from app.models.tenant import TenantApiKey
 from app.models.worker_attempt import WorkerAttempt
-from app.services import api_key_provenance, audit_chain, retention
+from app.services import api_key_provenance, audit_chain, retention, run_integrity
 from app.services.auth import configured_env_api_key_count, valid_api_key_condition
 from app.services.finops import ensure_default_pricing
+from app.services.run_transitions import RETRY_STATUSES, STALLED_AFTER, due_since, retry_window, running_since
 from app.services.sandbox import docker_config
 from app.services.sandbox import gate as sandbox_gate
 from app.services.sandbox import health as sandbox_health
@@ -437,6 +439,153 @@ async def _evaluation_review_queue_check(session: AsyncSession, *, settings: Set
             "p0_sla_hours": settings.evaluation_review_p0_sla_hours,
             "unknown_detector_overrides": unknown,
             "detector_modes": dict(settings.evaluation_detector_modes or {}),
+        },
+    )
+
+
+REVIEW_STATE_RUNS_SHOWN = 20
+
+
+async def _review_state_consistency_check(session: AsyncSession) -> OperationsCheck:
+    """v1.6.7 D8: runs whose status contradicts their review, and runs with conflicting reviews. Either one fails.
+
+    Not in ``TENANT_VISIBLE_CHECKS``: only platform callers read the run IDs."""
+    found = await run_integrity.summarize(session, limit=REVIEW_STATE_RUNS_SHOWN)
+    detail = "The status of every run agrees with its post-execution review."
+    if found.count:
+        more = f" and {found.count - len(found.run_ids)} more" if found.count > len(found.run_ids) else ""
+        detail = (
+            f"{found.inconsistent} run(s) do not have the status their review asks for and {found.conflicts} run(s) have an "
+            f"undecided review after a confirmed one: {', '.join(found.run_ids)}{more}. List them with "
+            "`python -m app.jobs.run_integrity list`, preview the restoration with `python -m app.jobs.run_integrity restore` "
+            "and decide the open reviews of conflicting runs on /dashboard/reviews."
+        )
+    return OperationsCheck(
+        check_key="review_state_consistency",
+        status="fail" if found.count else "pass",
+        title="Review state consistency | 審查狀態一致性",
+        detail=detail,
+        metadata={
+            "count": found.count,
+            "inconsistent_count": found.inconsistent,
+            "conflict_count": found.conflicts,
+            "run_ids": found.run_ids,
+            "truncated": found.count > len(found.run_ids),
+        },
+    )
+
+
+# v1.6.7 D29: runs that nothing moves any more; only a person makes them go on.
+QUEUED_GRACE = timedelta(minutes=5)
+STALLED_RUNS_SHOWN = 20
+STALLED_RUNS_FAIL_AFTER = timedelta(hours=24)
+
+
+@dataclass(frozen=True)
+class StalledRun:
+    run: Any  # the columns of the run that the transition rules read
+    attempts: list[Any]
+    since: datetime  # when it should have been executed, or was claimed
+    stalled_for: timedelta
+    cause: str  # message_lost | retry_overdue | retry_expired | retry_lost | interrupted
+
+    @property
+    def run_id(self) -> str:
+        return self.run.run_id
+
+
+@dataclass(frozen=True)
+class StalledRuns:
+    count: int
+    over_a_day: int
+    runs: list[StalledRun]  # the ones that wait longest
+
+
+def _stalled_cause(run: Any, attempts: list[Any], now: datetime) -> str:
+    if run.status == "running":
+        return "interrupted"
+    latest = attempts[-1].status if attempts else ""
+    if latest not in RETRY_STATUSES:
+        return "message_lost"
+    if retry_window(attempts, now) == "expired":
+        return "retry_expired"
+    return "retry_overdue" if latest == "retry_scheduled" else "retry_lost"
+
+
+async def _queued_at(session: AsyncSession) -> dict[str, Any]:
+    """``run_state.queued_at`` of every queued run. The summaries hold client text that the JSON operators of Postgres
+    can fail on, so they are read here, a batch at a time, and only this field is kept."""
+    stmt = select(AgentRun.run_id, AgentRun.evaluation_summary).where(AgentRun.status == "queued")
+    found = {}
+    async for run_id, summary in await session.stream(stmt.execution_options(yield_per=200)):
+        state = summary.get("run_state") if isinstance(summary, dict) else None
+        found[run_id] = state.get("queued_at") if isinstance(state, dict) else None
+    return found
+
+
+async def stalled_runs(session: AsyncSession, *, now: datetime | None = None, limit: int = STALLED_RUNS_SHOWN) -> StalledRuns:
+    """Queued runs at least five minutes past their due time and running ones claimed more than 15 minutes ago.
+
+    Two queries, whatever the number of runs."""
+    now = now or datetime.now(timezone.utc)
+    stmt = (
+        select(
+            AgentRun.run_id, AgentRun.tenant_id, AgentRun.status, AgentRun.created_at, AgentRun.updated_at, AgentRun.policy_flags,
+            WorkerAttempt.id.label("attempt_id"), WorkerAttempt.status.label("attempt_status"),
+            WorkerAttempt.next_retry_at, WorkerAttempt.created_at.label("attempt_created_at"),
+        )
+        .outerjoin(WorkerAttempt, WorkerAttempt.run_id == AgentRun.run_id)
+        .where(AgentRun.status.in_(("queued", "running")))
+        .order_by(AgentRun.id, WorkerAttempt.id)
+    )
+    rows = (await session.execute(stmt)).all()
+    queued_at = await _queued_at(session)
+    runs: dict[str, tuple[Any, list[Any]]] = {}
+    for row in rows:
+        if row.status == "queued" and row.run_id not in queued_at:
+            continue  # a worker took it between the two queries
+        if row.run_id not in runs:
+            run = SimpleNamespace(
+                run_id=row.run_id, tenant_id=row.tenant_id, status=row.status, created_at=row.created_at, updated_at=row.updated_at,
+                policy_flags=row.policy_flags, evaluation_summary={"run_state": {"queued_at": queued_at.get(row.run_id)}},
+            )
+            runs[row.run_id] = (run, [])
+        if row.attempt_id is not None:
+            runs[row.run_id][1].append(SimpleNamespace(
+                id=row.attempt_id, status=row.attempt_status, next_retry_at=row.next_retry_at, created_at=row.attempt_created_at))
+    found = []
+    for run, attempts in runs.values():
+        running = run.status == "running"
+        since = running_since(run, attempts) if running else due_since(run, attempts)
+        waited = now - since
+        if (waited > STALLED_AFTER) if running else (waited >= QUEUED_GRACE):
+            found.append(StalledRun(run, attempts, since, waited, _stalled_cause(run, attempts, now)))
+    found.sort(key=lambda item: (item.since, item.run_id))
+    over_a_day = sum(item.stalled_for > STALLED_RUNS_FAIL_AFTER for item in found)
+    return StalledRuns(len(found), over_a_day, found[:limit])
+
+
+async def _stalled_runs_check(session: AsyncSession, *, now: datetime) -> OperationsCheck:
+    """v1.6.7 D29. Not in ``TENANT_VISIBLE_CHECKS``: only platform callers read the run IDs."""
+    found = await stalled_runs(session, now=now)
+    run_ids = [item.run_id for item in found.runs]
+    detail = "No queued or running run has stalled."
+    if found.count:
+        more = f" and {found.count - len(run_ids)} more" if found.count > len(run_ids) else ""
+        detail = (
+            f"{found.count} run(s) have stalled, {found.over_a_day} of them for more than 24 hours: {', '.join(run_ids)}{more}. "
+            "The reasons and the possible actions are on /dashboard/worker."
+        )
+    return OperationsCheck(
+        check_key="stalled_runs",
+        status="fail" if found.over_a_day else "warn" if found.count else "pass",
+        title="Stalled runs | 停滯的 run",
+        detail=detail,
+        metadata={
+            "count": found.count,
+            "over_a_day_count": found.over_a_day,
+            "run_ids": run_ids,
+            "truncated": found.count > len(run_ids),
         },
     )
 
@@ -1164,6 +1313,8 @@ async def compute_operations_readiness(
             },
         ),
         await _evaluation_review_queue_check(session, settings=settings, now=now),
+        await _review_state_consistency_check(session),
+        await _stalled_runs_check(session, now=now),
         await _evaluation_benchmark_gate_check(session, settings=settings),
         await _evaluation_judge_health_check(session, settings=settings, now=now),
         await _evaluation_sampling_health_check(session, settings=settings, now=now),
