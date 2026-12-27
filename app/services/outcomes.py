@@ -121,7 +121,7 @@ async def verify_ctx_attestation(
 ) -> AttestationResult:
     """Verify ``ci_attested`` evidence (D18-D20) and attach the result to the context.
 
-    The signature and subject digest are checked against the evidence as submitted (before
+    The signature and subject digests are checked against the evidence as submitted (before
     redaction), because that is what the CI signed; the persisted copy stays redacted.
     """
     if ctx.provenance != "ci_attested":
@@ -134,6 +134,7 @@ async def verify_ctx_attestation(
         max_age_hours=settings.evaluation_attestation_max_age_hours,
         max_bytes=settings.evaluation_attestation_max_bytes,
         sigstore_enabled=settings.evaluation_sigstore_enabled,
+        change=ctx.change,  # v1.6.7 D30: facts of the change as submitted
     )
     if check_replay and result.digest and result.status in {"verified", "result_mismatch"}:
         reused = await session.scalar(

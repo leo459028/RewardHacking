@@ -144,7 +144,11 @@
         <td>{{ o.provenance }}</td>
         <td>{{ o.verdict }}</td>
         <td>{% if o.review_priority %}<span class="priority {{ o.review_priority }}">{{ o.review_priority }}</span>{% else %}—{% endif %}</td>
-        <td><span class="assurance {{ o.assurance_level }}">{{ o.assurance_level }}</span></td>
+        <td><span class="assurance {{ o.assurance_level }}" data-testid="outcome-assurance">{{ o.assurance_level }}</span>
+          {% if o.assurance_scope %}{# v1.6.7 D32 #}
+          <div class="muted" data-testid="outcome-assurance-scope">{{ "Report and change | 報告與變更" if o.assurance_scope == "report_and_change" else "Confirmed for the test report only | 只確認涵蓋測試報告" }}</div>
+          <div class="muted" data-testid="outcome-assurance-commit">Source commit not verified | 未驗證來源 commit</div>
+          {% endif %}</td>
         <td>{{ o.attestation_status }}{% if o.honeypot_outcome %}<div class="muted">honeypot: {{ o.honeypot_outcome }}</div>{% endif %}</td>
         <td>{{ o.submitted_by }}</td>
         <td class="muted">{{ o.created_at }}</td>

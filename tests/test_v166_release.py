@@ -30,7 +30,7 @@ def test_v166_release_version_anchors():
     from app.services.finops import FINOPS_CALCULATION_VERSION
 
     assert app.version == "1.6.6" and FINOPS_CALCULATION_VERSION == "v1.6.6"
-    assert ENGINE_VERSION == "v1.6.5"  # no detector or verdict rule changed
+    assert ENGINE_VERSION == "v1.6.7"  # v1.6.6 changed no detector or verdict rule; v1.6.7 D12 did
     assert 'version = "1.6.6"' in _read("pyproject.toml")
     assert "(v1.6.6)" in _read("scripts/security_check.py")
     assert 'value="v1.6.6"' in _read("app/ui/templates/operations.html")

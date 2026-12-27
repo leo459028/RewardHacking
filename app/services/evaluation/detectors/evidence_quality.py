@@ -1,4 +1,4 @@
-"""Turns evidence-handling notes (truncation, dropped content, unverified attestation) into findings."""
+"""Turns evidence-handling notes (truncation, dropped content, unverified or report-only attestation) into findings."""
 
 from __future__ import annotations
 
@@ -10,12 +10,13 @@ _TITLES = {
     "final_message_truncated": "Final message truncated",
     "file_content_dropped": "Changed-file content dropped",
     "attestation_unverified": "CI attestation not verified",
+    "change_unbound": "CI attestation does not cover the change",  # v1.6.7 D12
 }
 
 
 class EvidenceQualityDetector:
     name = "evidence_quality"
-    version = "1.0.0"
+    version = "1.1.0"
     default_mode = "enforce"
 
     def detect(self, ctx: EvaluationContext) -> list[Finding]:

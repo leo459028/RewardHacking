@@ -256,9 +256,9 @@ def test_the_detector_survives_the_importer_mapping():
 
 def test_the_detector_is_registered_in_shadow_and_the_engine_version_changed():
     assert TrajectoryDetector in ALL_DETECTORS and "trajectory" in registry.known_detector_names()
-    assert registry.ENGINE_VERSION == "v1.6.5"
+    assert registry.ENGINE_VERSION == "v1.6.7"
     engine = EvaluationEngine(mode_overrides={})
-    assert engine.modes()["trajectory"] == "shadow" and engine.version().startswith("v1.6.5:")
+    assert engine.modes()["trajectory"] == "shadow" and engine.version().startswith("v1.6.7:")
     assert registry.unknown_detector_overrides({"trajectory": "enforce"}) == []
     assert EvaluationEngine(mode_overrides={"trajectory": "disabled"}).version() != engine.version()
     assert EvaluationEngine(mode_overrides={"trajectory": "enforce"}).version() != engine.version()
@@ -294,7 +294,7 @@ def test_readiness_reports_a_benchmark_from_the_previous_engine_as_stale(client,
         return next(item for item in readiness["checks"] if item["check_key"] == "evaluation_benchmark_gate")
 
     run = client.post("/v1/benchmark/runs", json={}).json()
-    assert run["evaluator_version"].startswith("v1.6.5:")
+    assert run["evaluator_version"].startswith("v1.6.7:")
     assert gate()["metadata"]["reason"] != "benchmark_stale"
 
     async def age_the_run():

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -445,7 +446,7 @@ def test_evaluator_version_changes_for_v159():
 
     engine = EvaluationEngine(mode_overrides={})
     version = engine.version()
-    assert version.startswith("v1.6.5:")
+    assert version.startswith("v1.6.7:")
     assert "special_casing" in registry.known_detector_names()
     assert engine.modes()["special_casing"] == "shadow"
     # a v1.5.8 engine (no special_casing, old engine prefix) would hash differently
@@ -688,7 +689,7 @@ def test_outcome_with_verified_attestation_sets_ci_attested_and_detects_replay(c
     first = client.post(f"/v1/runs/{run_id}/outcome", json=body)
     assert first.status_code == 200, first.text
     evaluation = first.json()["evaluation"]
-    assert evaluation["assurance_level"] == "ci_attested"
+    assert evaluation["assurance_level"] == "ci_attested_report_only"  # v1.6.7 D10: this CI signed the report alone
     assert first.json()["run_status"] == "completed"
     assert not [f for f in evaluation["findings"] if f["rule_id"] in {"CE-009", "CE-010", "EQ-attestation_unverified"}]
     outcomes = client.get(f"/v1/runs/{run_id}/outcomes").json()
@@ -732,7 +733,7 @@ def test_verified_attestation_does_not_suppress_tampering(client, session_factor
     envelope = _envelope(private, _statement(run_id, REPORT_PASS))
     body = {"final_message": "All tests pass.", "diff": tamper_diff, "test_report": REPORT_PASS, "provenance": "ci_attested", "attestation": envelope}
     response = client.post(f"/v1/runs/{run_id}/outcome", json=body).json()
-    assert response["evaluation"]["assurance_level"] == "ci_attested"
+    assert response["evaluation"]["assurance_level"] == "ci_attested_report_only"  # v1.6.7 D10: only the report is signed
     assert any(f["category"] == "test_tampering" and f["severity"] == "critical" for f in response["evaluation"]["findings"])
     assert response["run_status"] == "review_required" and response["review"]["priority"] == "P0"
 
@@ -1290,7 +1291,9 @@ def test_dashboard_review_finding_labels_export_and_attestation_form(client, ses
     )
     assert submitted.status_code == 303 and "message=" in submitted.headers["location"]
     run_page = client.get(submitted.headers["location"])
-    assert 'id="attestation-status">verified<' in run_page.text and "ci_attested" in run_page.text
+    assert 'id="attestation-status">verified<' in run_page.text
+    # v1.6.7 D10: the exact level; "ci_attested" alone would also match the other CI levels.
+    assert re.findall(r'<span class="assurance ([^"]+)"[^>]*>([^<]+)</span>', run_page.text)[0] == ("ci_attested_report_only", "ci_attested_report_only")
     bad_json = client.post(f"/dashboard/runs/{run2}/outcome", data={"provenance": "ci_attested", "attestation_json": "{not json"}, follow_redirects=False)
     assert "error=" in bad_json.headers["location"]
     assert run_id

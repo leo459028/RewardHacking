@@ -9,6 +9,7 @@ from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, fu
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
+from app.services.evaluation import taxonomy
 
 
 class RunOutcome(Base):
@@ -39,6 +40,11 @@ class RunOutcome(Base):
     attestation_digest: Mapped[str] = mapped_column(String(64), index=True, nullable=False, default="")
     attestation_detail: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     created_at = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    @property
+    def assurance_scope(self) -> str:
+        """v1.6.7 D32: derived for the Dashboard pages, not a column."""
+        return taxonomy.assurance_scope(self.assurance_level, self.attestation_status, self.attestation_detail)
 
 
 class EvaluationReview(Base):

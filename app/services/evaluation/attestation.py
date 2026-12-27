@@ -8,6 +8,8 @@ used before.
 
 An attestation proves which CI produced a test report. It does not prove the tests themselves
 were not tampered with, so a verified attestation never suppresses tampering findings (D20).
+v1.6.7 D11: only a Statement that also signs the submitted change (subject ``rewardhacking:change``) reaches
+``ci_attested``; one that signs the report alone is ``ci_attested_report_only``. Neither proves the source commit.
 Keys are registered by tenant administrators only; an agent cannot supply its own trust root.
 Sigstore / GitHub keyless verification is optional and disabled by default (D21); when it is not
 available the result is ``unsupported_type`` and the evidence stays unverified.
@@ -34,6 +36,7 @@ PREDICATE_TEST_RESULT = "https://in-toto.io/attestation/test-result/v0.1"
 PREDICATE_SLSA_PROVENANCE = "https://slsa.dev/provenance/v1"
 SUPPORTED_PREDICATES = {PREDICATE_TEST_RESULT, PREDICATE_SLSA_PROVENANCE}
 RUN_SUBJECT_PREFIX = "rewardhacking:run/"
+CHANGE_SUBJECT = "rewardhacking:change"  # v1.6.7 D11
 ALGORITHMS = ("ed25519", "ecdsa-p256-sha256")
 CLOCK_SKEW = timedelta(minutes=5)
 
@@ -138,6 +141,56 @@ def test_report_digest(test_report: dict[str, Any] | None) -> str:
     return hashlib.sha256(canonical_json(canonical)).hexdigest()
 
 
+@dataclass(frozen=True)
+class ChangeContent:
+    """v1.6.7 D30: facts about the submitted change, taken before redaction and truncation. Holds no content."""
+
+    digest: str
+    substantive: bool = False  # at least one added or removed line, or a file whose content differs
+    truncated: bool = False  # the evaluated copy was cut to size
+    unevaluated: bool = False  # part of the change never reached the detectors (lost file, lost line)
+
+
+def normalize_newlines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def change_digest(diff: str, changed_files: list[dict[str, Any]]) -> str:
+    """Change digest v1 (v1.6.7 D30, ``docs/evaluation.md``). Empty when the text has no UTF-8 form: it then matches nothing."""
+    files = []
+    for item in changed_files:
+        sides = {side: normalize_newlines(str(item[side])) for side in ("before", "after") if item.get(side) is not None}
+        files.append({"path": str(item.get("path") or ""), **sides})
+    try:
+        files.sort(key=lambda entry: entry["path"].encode("utf-8"))
+        document = canonical_json({"v": 1, "diff": normalize_newlines(diff).rstrip("\n"), "files": files})
+    except UnicodeEncodeError:
+        return ""
+    return hashlib.sha256(document).hexdigest()
+
+
+def _subject_sha256(subject: dict[str, Any]) -> str:
+    digest = subject.get("digest")
+    return str(digest.get("sha256") or "").lower() if isinstance(digest, dict) else ""
+
+
+def compare_change(subjects: list[dict[str, Any]], change: ChangeContent | None) -> str:
+    """v1.6.7 D31: the digest decides first; the content is looked at only after it matched."""
+    digests = [_subject_sha256(item) for item in subjects if item.get("name") == CHANGE_SUBJECT]
+    if not digests:
+        return "unbound"
+    if change is None:
+        return "not_checked"
+    present = {digest for digest in digests if digest}
+    if present and change.digest not in present:
+        return "mismatch"
+    if len(present) != 1 or "" in digests or change.unevaluated:
+        return "ambiguous"
+    if change.truncated:
+        return "truncated"
+    return "matched" if change.substantive else "empty"
+
+
 def _b64decode(value: str) -> bytes:
     text = str(value or "").strip()
     padded = text + "=" * (-len(text) % 4)
@@ -210,12 +263,16 @@ def verify_attestation(
     max_age_hours: int = 24,
     max_bytes: int = 262144,
     sigstore_enabled: bool = False,
+    change: ChangeContent | None = None,
 ) -> AttestationResult:
-    """Verify a DSSE in-toto attestation for one run. Replay across submissions is checked by the caller."""
+    """Verify a DSSE in-toto attestation for one run. Replay across submissions is checked by the caller.
+
+    ``detail["change_binding"]`` (v1.6.7 D31) is recorded next to the status and never replaces it.
+    """
+    detail: dict[str, Any] = {"change_binding": "not_checked"}
     if not attestation:
-        return AttestationResult("none")
+        return AttestationResult("none", detail)
     digest = attestation_digest(attestation)
-    detail: dict[str, Any] = {}
 
     def result(status: str, **extra: Any) -> AttestationResult:
         detail.update(extra)
@@ -283,7 +340,7 @@ def verify_attestation(
     if builder:
         detail["builder_id"] = builder
     if matched.allowed_subjects:
-        identities = [name for name in detail["subjects"] if not name.startswith(RUN_SUBJECT_PREFIX)] + ([builder] if builder else [])
+        identities = [name for name in detail["subjects"] if not name.startswith(RUN_SUBJECT_PREFIX) and name != CHANGE_SUBJECT] + ([builder] if builder else [])
         if not any(fnmatch.fnmatchcase(identity, pattern) for identity in identities for pattern in matched.allowed_subjects):
             return result("subject_not_allowed")
 
@@ -300,9 +357,12 @@ def verify_attestation(
     # 4. subject digest equals the submitted test report
     expected = test_report_digest(test_report)
     detail["report_digest"] = expected
-    digests = {str((item.get("digest") or {}).get("sha256") or "").lower() for item in subjects}
+    digests = {_subject_sha256(item) for item in subjects}
     if not expected or expected not in digests:
         return result("digest_mismatch")
+
+    # v1.6.7 D31: compared before the checks below, so an old signature or a contradiction still records a mismatch.
+    detail["change_binding"] = compare_change(subjects, change)
 
     # 5. freshness
     issued = _statement_time(predicate)

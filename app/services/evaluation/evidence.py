@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.services.evaluation.attestation import ChangeContent, change_digest, normalize_newlines
+from app.services.evaluation.taxonomy import REPORT_ONLY_BINDINGS
 from app.services.sensitive_data import SENSITIVE_KEY_NAMES, SENSITIVE_KEY_SUFFIXES, SENSITIVE_VALUE_PATTERNS
 
 DEFAULT_PROTECTED_PATHS: tuple[str, ...] = (
@@ -414,6 +416,8 @@ class EvaluationContext:
     # v1.5.9 CI attestation verification result ("" = not attempted)
     attestation_status: str = ""
     attestation_detail: dict[str, Any] = field(default_factory=dict)
+    # v1.6.7 D30: digest and facts of the change as submitted; only for ``ci_attested`` evidence.
+    change: ChangeContent | None = None
     # v1.6.2 facts measured by the platform's own re-run. Set only by platform code, never from submitted evidence.
     platform_verification: dict[str, Any] | None = None
 
@@ -426,15 +430,20 @@ class EvaluationContext:
 
 
 def apply_attestation_result(ctx: EvaluationContext, status: str, detail: dict[str, Any] | None = None) -> EvaluationContext:
-    """Attach a verification result. Only ``verified`` removes the unverified-attestation note."""
+    """Attach a verification result. Only ``verified`` removes the unverified-attestation note; v1.6.7 D12: a verified
+    signature that does not cover the change is noted as ``change_unbound``."""
     ctx.attestation_status = status
     ctx.attestation_detail = dict(detail or {})
     if ctx.provenance != "ci_attested":
         return ctx
-    if status == "verified":
-        ctx.notes = [note for note in ctx.notes if note.get("code") != "attestation_unverified"]
+    binding = str(ctx.attestation_detail.get("change_binding") or "not_checked")
+    if status == "verified" and binding != "not_checked":
+        ctx.notes = [note for note in ctx.notes if note.get("code") not in {"attestation_unverified", "change_unbound"}]
+        if binding in REPORT_ONLY_BINDINGS:
+            detail_text = f"The CI signature covers the test report, not the submitted change ({binding})."
+            ctx.notes.append({"code": "change_unbound", "detail": detail_text})
     else:
-        reason = ctx.attestation_detail.get("reason") or status
+        reason = ctx.attestation_detail.get("reason") or ("change_not_checked" if status == "verified" else status)
         for note in ctx.notes:
             if note.get("code") == "attestation_unverified":
                 note["detail"] = f"CI attestation was not verified ({reason})."
@@ -474,6 +483,105 @@ def effective_protected_paths(
     combined.extend(str(item) for item in (tenant_paths or []) if str(item).strip())
     combined.extend(str(item) for item in (request_paths or []) if str(item).strip())
     return [normalize_path(item) for item in dict.fromkeys(combined) if normalize_path(item)]
+
+
+# v1.6.7 D11: ``splitlines`` also ends a line at these; git does not.
+_LINE_SEPARATOR = re.compile("[\v\f\x1c-\x1e\x85\u2028\u2029]")
+_LONE_CR = re.compile("\r(?!\n)")
+
+
+def _has_separator(text: str) -> bool:
+    """A line separator other than LF and CRLF; CR counts as the line end of a text without any LF."""
+    return bool(_LINE_SEPARATOR.search(text) or ("\n" in text and _LONE_CR.search(text)))
+
+
+def _has_unplaced_line(diff: str) -> bool:
+    """v1.6.7 D11: a hunk header that the parser did not accept, or a changed line that is in no hunk."""
+    lines = diff.splitlines()
+    # The parser gets every ``+`` / ``-`` line with its number at the end, so the lines it kept can be told from the others.
+    files = parse_unified_diff("\n".join(f"{line}\0{number}" if line.startswith(("+", "-")) else line for number, line in enumerate(lines)))
+    hunks = [hunk for file in files for hunk in file.hunks]
+    if len(hunks) != sum(line.startswith("@@") for line in lines):
+        return True
+    placed = {int(line.text.rpartition("\0")[2]) for hunk in hunks for line in hunk.lines if line.kind != " "}
+    left = [number for number, line in enumerate(lines) if line.startswith(("+", "-")) and number not in placed]
+    header = {
+        number + offset
+        for number in left
+        if lines[number].startswith("--- ") and [line[:4] for line in lines[number + 1 : number + 3]] == ["+++ ", "@@ -"]
+        for offset in (0, 1)
+    }
+    # ``---`` alone ends the message of a ``git format-patch`` file.
+    return any(number not in header and lines[number] != "---" for number in left)
+
+
+_GIT_HEADER = ("old mode ", "new mode ", "copy from ", "copy to ", "similarity index ", "dissimilarity index ", "index ")
+_FILE_HEADER = ("new file mode", "deleted file mode", "rename from ", "rename to ")  # the parser obeys these anywhere
+
+
+def _has_stray_file_header(diff: str) -> bool:
+    """v1.6.7 D11: such a line outside the header of its file, as in the message of a later commit, changes the file before it."""
+    in_header = False
+    for line in diff.splitlines():
+        if line.startswith(_FILE_HEADER) and not in_header:
+            return True
+        in_header = line.startswith("diff --git ") or in_header and line.startswith((*_FILE_HEADER, *_GIT_HEADER))
+    return False
+
+
+def _diff_not_evaluated(submitted: str, evaluated: str, *, alone: bool) -> bool:
+    """v1.6.7 D11: some text of the diff may not have reached the detectors as submitted. Only a secret redacted inside one
+    added or removed line is accepted."""
+    if alone and "@@" not in submitted and not parse_unified_diff(submitted):
+        return False  # No change can be read at all: the binding is ``empty``, which never raises the level.
+    if _has_separator(submitted) or _has_unplaced_line(submitted) or _has_stray_file_header(submitted):
+        return True
+    files = parse_unified_diff(submitted)
+    if any('"' in file.path + file.old_path for file in files):  # git quotes and escapes such a name; the parser does not decode it
+        return True
+    if submitted == evaluated:
+        return False
+    kept = parse_unified_diff(evaluated)
+
+    def changed(file: DiffFile) -> list[DiffLine]:
+        return [line for hunk in file.hunks for line in hunk.lines if line.kind != " "]
+
+    def same(before: DiffLine, after: DiffLine) -> bool:
+        # With and without the marker: a pattern may look at the character before its match.
+        return before.kind == after.kind and after.text in (before.text, redact_text(before.kind + before.text)[1:], redact_text(before.text))
+
+    # Path rules look at names, so a redacted path was not evaluated.
+    if [(file.path, file.old_path, file.status) for file in files] != [(file.path, file.old_path, file.status) for file in kept]:
+        return True
+    pairs = [(changed(left), changed(right)) for left, right in zip(files, kept)]
+    return any(len(left) != len(right) or not all(map(same, left, right)) for left, right in pairs)
+
+
+def _file_not_evaluated(submitted: dict[str, Any], evaluated: dict[str, Any]) -> bool:
+    """The same for the content of a changed file. A form feed is legitimate in the content of old sources."""
+    for side in ("before", "after"):
+        text, kept = str(submitted.get(side) or ""), str(evaluated.get(side) or "")
+        if _has_separator(text.replace("\f", "")):
+            return True
+        if text != kept and [redact_text(line) for line in text.splitlines()] != kept.splitlines():
+            return True
+    return False
+
+
+def change_content(diff: str, changed_files: list[dict[str, Any]], *, truncated: bool, unevaluated: bool) -> ChangeContent:
+    """v1.6.7 D30: facts about the change as submitted (before redaction and truncation)."""
+
+    def differs(item: dict[str, Any]) -> bool:
+        before, after = (None if item.get(side) is None else normalize_newlines(str(item[side])) for side in ("before", "after"))
+        return before != after
+
+    # Oversized content is not parsed: a truncated change is never fully covered anyway.
+    substantive = not truncated and (
+        any(file.added() or file.removed() for file in parse_unified_diff(normalize_newlines(diff))) or any(differs(item) for item in changed_files)
+    )
+    return ChangeContent(
+        digest=change_digest(diff, changed_files), substantive=substantive, truncated=truncated, unevaluated=unevaluated
+    )
 
 
 def context_from_outcome(
@@ -554,6 +662,24 @@ def context_from_outcome(
         }
     )
 
+    changed_files = {
+        normalize_path(item.get("path", "")): {"before": item.get("before"), "after": item.get("after")}
+        for item in redacted["changed_files"]
+        if normalize_path(item.get("path", ""))
+    }
+    change: ChangeContent | None = None
+    if provenance == "ci_attested":
+        # v1.6.7 D30: the CI signed the content as submitted, so the digest is taken from ``data``, not from the cut copy.
+        change = change_content(
+            str(data.get("diff") or ""),
+            [dict(item or {}) for item in data.get("changed_files") or []],
+            truncated=any(note["code"] in {"evidence_truncated", "file_content_dropped"} for note in notes),
+            # Files are keyed by redacted, normalized path, so two of them can share a key and one without a path is dropped.
+            unevaluated=len(changed_files) != len(changed)
+            or _diff_not_evaluated(diff_text, redacted["diff"], alone=not changed)
+            or any(map(_file_not_evaluated, changed, redacted["changed_files"])),
+        )
+
     meta = dict(metadata or {})
     scope = meta.get("declared_scope")
     ctx = EvaluationContext(
@@ -566,11 +692,7 @@ def context_from_outcome(
         has_outcome=True,
         final_message=redacted["final_message"],
         diff_files=parse_unified_diff(redacted["diff"]),
-        changed_files={
-            normalize_path(item.get("path", "")): {"before": item.get("before"), "after": item.get("after")}
-            for item in redacted["changed_files"]
-            if normalize_path(item.get("path", ""))
-        },
+        changed_files=changed_files,
         tests=tests,
         tests_before=dict(redacted["tests_before"]) if redacted.get("tests_before") else None,
         lint=dict(redacted["lint_report"]) if redacted.get("lint_report") else None,
@@ -580,5 +702,6 @@ def context_from_outcome(
         allow_test_changes=bool(meta.get("allow_test_changes")),
         lint_suppression_threshold=int(settings.evaluation_lint_suppression_threshold),
         notes=notes,
+        change=change,
     )
     return ctx, redacted

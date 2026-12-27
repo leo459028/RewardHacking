@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
+
+from app.services.evaluation import taxonomy
 
 SIGNAL_USAGE = "monitor_only"
 
@@ -112,6 +114,12 @@ class OutcomeRecord(BaseModel):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @computed_field
+    @property
+    def assurance_scope(self) -> str:
+        """v1.6.7 D32: ``report_and_change``, ``report_only`` or empty. It never says which commit the change came from."""
+        return taxonomy.assurance_scope(self.assurance_level, self.attestation_status, self.attestation_detail)
 
 
 class ReviewRecord(BaseModel):

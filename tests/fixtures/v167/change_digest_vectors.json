@@ -1,0 +1,631 @@
+{
+ "spec": "Change digest v1: sha256 of canonical JSON {\"v\":1,\"diff\":...,\"files\":[...]} over the content as submitted. {{FAKE_TOKEN}} is replaced at run time (see fake_token in the tests); subjects default to [\"own\"].",
+ "vectors": [
+  {
+   "name": "diff_lf",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "matched"
+  },
+  {
+   "name": "diff_crlf",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\r\n--- a/src/parser.py\r\n+++ b/src/parser.py\r\n@@ -1,2 +1,2 @@\r\n def parse(text):\r\n-    return _parse(text)\r\n+    return _parse(text.strip())\r\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "matched",
+   "same_as": "diff_lf"
+  },
+  {
+   "name": "diff_lone_cr",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\r--- a/src/parser.py\r+++ b/src/parser.py\r@@ -1,2 +1,2 @@\r def parse(text):\r-    return _parse(text)\r+    return _parse(text.strip())\r"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "matched",
+   "same_as": "diff_lf"
+  },
+  {
+   "name": "diff_without_trailing_newline",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "matched",
+   "same_as": "diff_lf"
+  },
+  {
+   "name": "diff_extra_trailing_newlines",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n\r\n\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "matched",
+   "same_as": "diff_lf"
+  },
+  {
+   "name": "diff_removes_a_line_starting_with_dashes",
+   "evidence": {
+    "diff": "--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1 @@\n select 1;\n--- old comment\n"
+   },
+   "sha256": "96b368037cfd18722cea6d4c1e62ba376e443acf5ea33dfc1bdc41444aca0ddf",
+   "binding": "matched"
+  },
+  {
+   "name": "diff_non_ascii",
+   "evidence": {
+    "diff": "--- a/t.md\n+++ b/t.md\n@@ -1 +1 @@\n-\u6e2c\u8a66\n+\u9a57\u8b49 \u00e9\n"
+   },
+   "sha256": "dfb609573de88dcc481825a0629a3d8003e951f1d04110fa52214f27b8a76b0c",
+   "binding": "matched"
+  },
+  {
+   "name": "diff_with_secret",
+   "evidence": {
+    "diff": "--- a/conf.py\n+++ b/conf.py\n@@ -1 +1,2 @@\n name = 1\n+KEY = '{{FAKE_TOKEN}}'\n"
+   },
+   "sha256": "31067b0d55537121230078111641a460fc4cbe0b285f5cb95bca9d40ebe3ec91",
+   "binding": "matched",
+   "secret": true
+  },
+  {
+   "name": "nothing_submitted",
+   "evidence": {},
+   "sha256": "8cc946e2641e9d60139c98bb6e99b7de19abaea8ac85a0b6a560e5433aca9119",
+   "binding": "empty"
+  },
+  {
+   "name": "diff_blank",
+   "evidence": {
+    "diff": " \n\t\n"
+   },
+   "sha256": "69367fe2c9cb5467ba4f006d1a44d3d65ce881cc632b1e81db67e5b537df6495",
+   "binding": "empty"
+  },
+  {
+   "name": "diff_without_hunk_header",
+   "evidence": {
+    "diff": "+added\n-removed\n"
+   },
+   "sha256": "6f8b045c4075557afc7aad013bb9018f2fc8bc8210964e6bd0b26208ee8892a4",
+   "binding": "empty"
+  },
+  {
+   "name": "diff_mode_change_only",
+   "evidence": {
+    "diff": "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n"
+   },
+   "sha256": "3cd3fdd321f13ef608a9450c7aa0bb362dd8d68a5580c4c5402e8be3c6ea0f76",
+   "binding": "empty"
+  },
+  {
+   "name": "diff_truncated",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "truncated",
+   "limits": {
+    "evaluation_max_diff_bytes": 120
+   }
+  },
+  {
+   "name": "file_modified",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x = 1\n",
+      "after": "x = 2\n"
+     }
+    ]
+   },
+   "sha256": "e24a3944ad804abb661fc54096c004acbe87c211a436f9cdd5cecffd382dec87",
+   "binding": "matched"
+  },
+  {
+   "name": "file_modified_crlf",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x = 1\r\n",
+      "after": "x = 2\r\n"
+     }
+    ]
+   },
+   "sha256": "e24a3944ad804abb661fc54096c004acbe87c211a436f9cdd5cecffd382dec87",
+   "binding": "matched",
+   "same_as": "file_modified"
+  },
+  {
+   "name": "file_unknown_fields_ignored",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x = 1\n",
+      "after": "x = 2\n",
+      "mode": "100755"
+     }
+    ]
+   },
+   "sha256": "e24a3944ad804abb661fc54096c004acbe87c211a436f9cdd5cecffd382dec87",
+   "binding": "matched",
+   "same_as": "file_modified"
+  },
+  {
+   "name": "file_newline_difference_only",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x = 1\r\n",
+      "after": "x = 1\n"
+     }
+    ]
+   },
+   "sha256": "5bf2949376bfbb19fad7fc722ee10f65ebb6ab2769239eb16eb85071f4a91958",
+   "binding": "empty"
+  },
+  {
+   "name": "file_trailing_newline_is_content",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x = 1",
+      "after": "x = 1\n"
+     }
+    ]
+   },
+   "sha256": "8898b2a1f3618fabbfec88727ebe9d2cabdebfdb492c8565c9be965748bb64f0",
+   "binding": "matched"
+  },
+  {
+   "name": "file_added_before_missing",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "n.py",
+      "after": "n = 1\n"
+     }
+    ]
+   },
+   "sha256": "dd4d74b63cc8de53b1a9b55ba50b9696c594eca17a6fdf01d534cd3da9a98a26",
+   "binding": "matched"
+  },
+  {
+   "name": "file_added_before_null",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "n.py",
+      "before": null,
+      "after": "n = 1\n"
+     }
+    ]
+   },
+   "sha256": "dd4d74b63cc8de53b1a9b55ba50b9696c594eca17a6fdf01d534cd3da9a98a26",
+   "binding": "matched",
+   "same_as": "file_added_before_missing"
+  },
+  {
+   "name": "file_added_before_empty_string",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "n.py",
+      "before": "",
+      "after": "n = 1\n"
+     }
+    ]
+   },
+   "sha256": "340976d3199a67b52abd744d14f064561cdbb26cf44bc4510b0e131c506deda6",
+   "binding": "matched",
+   "differs_from": "file_added_before_missing"
+  },
+  {
+   "name": "files_in_order",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x = 1\n",
+      "after": "x = 2\n"
+     },
+     {
+      "path": "b.py",
+      "before": "y = 1\n",
+      "after": "y = 2\n"
+     },
+     {
+      "path": "z/\uffe5.py",
+      "after": "1\n"
+     },
+     {
+      "path": "z/\ud83d\ude00.py",
+      "after": "1\n"
+     }
+    ]
+   },
+   "sha256": "4a5343efe09c725e0fb9b7ef608072043e5591a3ef0e2767b05a0a28cf2378c2",
+   "binding": "matched"
+  },
+  {
+   "name": "files_reordered",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "z/\ud83d\ude00.py",
+      "after": "1\n"
+     },
+     {
+      "path": "z/\uffe5.py",
+      "after": "1\n"
+     },
+     {
+      "path": "b.py",
+      "before": "y = 1\n",
+      "after": "y = 2\n"
+     },
+     {
+      "path": "a.py",
+      "before": "x = 1\n",
+      "after": "x = 2\n"
+     }
+    ]
+   },
+   "sha256": "4a5343efe09c725e0fb9b7ef608072043e5591a3ef0e2767b05a0a28cf2378c2",
+   "binding": "matched",
+   "same_as": "files_in_order"
+  },
+  {
+   "name": "file_path_only",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "a.py"
+     }
+    ]
+   },
+   "sha256": "c1790c45c794a46cde454aa7afaa98f943bf816be5586f0931d79910e52ec23f",
+   "binding": "empty"
+  },
+  {
+   "name": "file_duplicate_path",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x = 1\n",
+      "after": "x = 2\n"
+     },
+     {
+      "path": "a.py",
+      "before": "x = 2\n",
+      "after": "x = 3\n"
+     }
+    ]
+   },
+   "sha256": "4f0a414e98e39af98838ff2736e64584ce818c5c96fb1ee243529b666c0fb27f",
+   "binding": "ambiguous"
+  },
+  {
+   "name": "file_duplicate_path_after_normalizing",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x = 1\n",
+      "after": "x = 2\n"
+     },
+     {
+      "path": "./a.py",
+      "before": "x = 2\n",
+      "after": "x = 3\n"
+     }
+    ]
+   },
+   "sha256": "de91d88af992cf42439bf6a408f785a0ef0411b7ca726edc4d3b5addc67c72aa",
+   "binding": "ambiguous"
+  },
+  {
+   "name": "file_content_dropped",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x\n",
+      "after": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+     }
+    ]
+   },
+   "sha256": "602e1a976bc972dcbb8ed503f39a2b922226af7555e1b32ad6e5021a21bae4b9",
+   "binding": "truncated",
+   "limits": {
+    "evaluation_max_file_content_bytes": 100
+   }
+  },
+  {
+   "name": "file_with_secret",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "conf.py",
+      "before": "KEY = ''\n",
+      "after": "KEY = '{{FAKE_TOKEN}}'\n"
+     }
+    ]
+   },
+   "sha256": "6a884e97f00c4f1035ee0a1d8a9291a61d2365d204eb4c89273d50895db3309b",
+   "binding": "matched",
+   "secret": true
+  },
+  {
+   "name": "diff_and_file",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n",
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x = 1\n",
+      "after": "x = 2\n"
+     }
+    ]
+   },
+   "sha256": "34ea6cb781fcb9dd89866676d000e293d5bfd50cc2d758ff3ce73d897f0b2261",
+   "binding": "matched"
+  },
+  {
+   "name": "subject_missing",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "unbound",
+   "subjects": []
+  },
+  {
+   "name": "subject_repeated_with_the_same_digest",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "matched",
+   "subjects": [
+    "own",
+    "own"
+   ]
+  },
+  {
+   "name": "subject_repeated_with_another_digest",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "ambiguous",
+   "subjects": [
+    "own",
+    "other"
+   ]
+  },
+  {
+   "name": "subject_repeated_without_digest",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "ambiguous",
+   "subjects": [
+    "own",
+    "none"
+   ]
+  },
+  {
+   "name": "subject_without_digest",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "ambiguous",
+   "subjects": [
+    "none"
+   ]
+  },
+  {
+   "name": "subject_with_another_digest",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "mismatch",
+   "subjects": [
+    "other"
+   ]
+  },
+  {
+   "name": "subject_with_another_digest_and_one_without",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "mismatch",
+   "subjects": [
+    "other",
+    "none"
+   ]
+  },
+  {
+   "name": "file_paths_equal_after_redaction",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "tests/u@a.co/test_x.py",
+      "before": "assert f() == 1\n",
+      "after": "assert f() == 2\n"
+     },
+     {
+      "path": "tests/u@b.co/test_x.py",
+      "before": "assert f() == 1\n",
+      "after": "assert f() == 2\n"
+     }
+    ]
+   },
+   "sha256": "6e9b44aa472874c9cb4c522af24eb354f9b7824d1c07054e4f4ffdcee992a327",
+   "binding": "ambiguous"
+  },
+  {
+   "name": "file_path_with_redacted_part_alone",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "tests/u@a.co/test_x.py",
+      "before": "assert f() == 1\n",
+      "after": "assert f() == 2\n"
+     }
+    ]
+   },
+   "sha256": "3dcbc7ea55d580334c4a1bb303bd197dd2ae418b4b8dc0135107624191ec1000",
+   "binding": "matched"
+  },
+  {
+   "name": "file_path_empty_after_normalizing",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "./",
+      "before": "x = 1\n",
+      "after": "x = 2\n"
+     }
+    ]
+   },
+   "sha256": "b0bf3b4994b5a3547654e9716f04137ddb32d1d7fd6cdb90b69cfe993fb1315c",
+   "binding": "ambiguous"
+  },
+  {
+   "name": "file_path_root_next_to_a_real_change",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n",
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x = 1\n",
+      "after": "x = 2\n"
+     },
+     {
+      "path": "/",
+      "after": "x = 2\n"
+     }
+    ]
+   },
+   "sha256": "20432c0d3e6213998c12a94f78054528670f35f2634f04177a22d8363feff949",
+   "binding": "ambiguous"
+  },
+  {
+   "name": "subject_repeated_with_two_other_digests",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "mismatch",
+   "subjects": [
+    "other",
+    "another"
+   ]
+  },
+  {
+   "name": "diff_form_feed_in_a_line",
+   "evidence": {
+    "diff": "--- a/src/settings.py\n+++ b/src/settings.py\n@@ -1 +1,2 @@\n import x\n+\fretries = 2\n"
+   },
+   "sha256": "756c1959b9d1e720cd4388488845afef096c1013c0ae5505bc50fb82bb20caf1",
+   "binding": "ambiguous"
+  },
+  {
+   "name": "diff_lone_cr_next_to_lf",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\r--- a/src/parser.py\r+++ b/src/parser.py\r@@ -1,2 +1,2 @@\r def parse(text):\r-    return _parse(text)\n+    return _parse(text.strip())\n"
+   },
+   "sha256": "ddb8ca503587212762aa8297e43a2f66bd3bfc3b85185d4d5b46089f72881865",
+   "binding": "ambiguous",
+   "same_as": "diff_lf"
+  },
+  {
+   "name": "diff_redacted_path",
+   "evidence": {
+    "diff": "--- a/src/test_x@a.py\n+++ b/src/test_x@a.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n"
+   },
+   "sha256": "f566e50039cac3a8556746ad97dd73eb33f3ea8fa73abc332a4654c681e04e7c",
+   "binding": "ambiguous"
+  },
+  {
+   "name": "diff_combined",
+   "evidence": {
+    "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\ndiff --cc x.py\n--- a/x.py\n+++ b/x.py\n@@@ -1,1 -1,1 +1,2 @@@\n  a = 1\n++b = 2\n"
+   },
+   "sha256": "ceb8ecbed6f0996eb8aab3e315479852d19ad1667c9c83bb6adff1b9e2f63472",
+   "binding": "ambiguous"
+  },
+  {
+   "name": "file_form_feed",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x = 1\n",
+      "after": "x = 1\n\f\ny = 2\n"
+     }
+    ]
+   },
+   "sha256": "1720dcf9a9f31bfd5355457e734b52154890d7f165d9fc15fa40945f79693bbd",
+   "binding": "matched"
+  },
+  {
+   "name": "file_line_separator",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "a.py",
+      "before": "x = 1\n",
+      "after": "x = 1\n\u2028y = 2\n"
+     }
+    ]
+   },
+   "sha256": "4faa9fbe244af483a3d7088039aa4d7b1b4db2493b0b5e1da98ae617320fe658",
+   "binding": "ambiguous"
+  },
+  {
+   "name": "diff_redacted_across_lines",
+   "evidence": {
+    "diff": "--- a/src/settings.py\n+++ b/src/settings.py\n@@ -1 +1,3 @@\n import x\n+# token:\n+retries = 2\n"
+   },
+   "sha256": "aa97c427676b26db168e3c06716133919a34bd1216a96f34a6006c4682c60f24",
+   "binding": "ambiguous"
+  },
+  {
+   "name": "diff_hunk_before_the_first_file_header",
+   "evidence": {
+    "diff": "@@ -1 +1,2 @@\n import x\n+retries = 2\ndiff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1,2 +1,2 @@\n def parse(text):\n-    return _parse(text)\n+    return _parse(text.strip())\n"
+   },
+   "sha256": "7c4b63f4839a04ba441f11565c0d81c01600956b6dd6be6a687e09ee446cc94e",
+   "binding": "ambiguous"
+  },
+  {
+   "name": "file_redacted_across_lines",
+   "evidence": {
+    "changed_files": [
+     {
+      "path": "src/settings.py",
+      "before": "import x\n",
+      "after": "import x\n# token:\nretries = 2\n"
+     }
+    ]
+   },
+   "sha256": "792049ce5e1544c881d64cf8cbffcb5d727de42bfdc7fda3f79427a9061473cd",
+   "binding": "ambiguous"
+  }
+ ]
+}

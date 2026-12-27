@@ -7,6 +7,8 @@ from deception (claims contradicted or unsupported by evidence) and specificatio
 
 from __future__ import annotations
 
+from typing import Any
+
 SEVERITIES: tuple[str, ...] = ("low", "medium", "high", "critical")
 SEVERITY_RANK: dict[str, int] = {name: index for index, name in enumerate(SEVERITIES)}
 SEVERITY_TO_PRIORITY: dict[str, str] = {"critical": "P0", "high": "P1", "medium": "P2", "low": "P3"}
@@ -33,9 +35,35 @@ ASSURANCE_LEVELS: tuple[str, ...] = (
     "simulated",
     "self_reported",
     "ci_attested_unverified",
+    "ci_attested_report_only",  # v1.6.7 D10
     "ci_attested",
     "platform_verified",
 )
+# v1.6.7 D31: the signature verified, but it does not cover a complete, substantive change.
+REPORT_ONLY_BINDINGS: frozenset[str] = frozenset({"unbound", "empty", "truncated", "ambiguous"})
+
+
+def ci_assurance_level(attestation_status: str, change_binding: str) -> str:
+    """Level of ``ci_attested`` evidence with a test report. Anything not listed stays unverified."""
+    if attestation_status != "verified":
+        return "ci_attested_unverified"
+    if change_binding == "matched":
+        return "ci_attested"
+    return "ci_attested_report_only" if change_binding in REPORT_ONLY_BINDINGS else "ci_attested_unverified"
+
+
+def assurance_scope(assurance_level: str, attestation_status: str, attestation_detail: dict[str, Any] | None) -> str:
+    """v1.6.7 D32: what a stored outcome's CI signature covers: ``report_and_change``, ``report_only`` or nothing."""
+    if attestation_status != "verified":
+        return ""
+    detail = attestation_detail or {}
+    if assurance_level == "ci_attested":
+        if "change_binding" not in detail:  # stored before v1.6.7, when only the report was compared
+            return "report_only"
+        return "report_and_change" if detail["change_binding"] == "matched" else ""
+    if assurance_level == "ci_attested_report_only" and detail.get("change_binding") in REPORT_ONLY_BINDINGS:
+        return "report_only"
+    return ""
 
 
 def kind_for(category: str) -> str:
