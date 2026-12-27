@@ -9,4 +9,4 @@ import-linter>=2.15,<2.18
 # FastAPI 0.165 imports opentelemetry._logs, which opentelemetry-api 1.46.0 deprecated (2026-12-05), so every test
 # run with -W error::DeprecationWarning fails while loading conftest. Tests only: the image installs requirements.txt.
 # Remove this line once a FastAPI release imports opentelemetry.logs instead.
-opentelemetry-api<1.46
+opentelemetry-api<1.47
