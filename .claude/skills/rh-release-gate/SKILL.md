@@ -24,7 +24,7 @@ Authority: `AGENTS.md` §3 Stage 2 and §5 (release commit only after every step
 5. Prepend a new entry to the top of `docs/test_report.md` from the summary plus the live IDs in that log (run / review / benchmark IDs). Record only what actually ran.
 6. Then the release commit (`feat(vX.Y.Z): <title>`), using `rh-phase-commit` step 3 with the `feat(...)` message.
 7. Push and PR, once (record each step in the run's `STATE.md`; after an interruption check the remote branch and existing pull requests first, `docs/dev_workflow.md` §9), and only with this release's kick-off authorization or an explicit user command (otherwise stop here and report):
-   - run the suite in a fresh venv built from `requirements-dev.txt` + `requirements-otel.txt` (CI resolves newer versions than the local environment; see `docs/testing_guide.md` § CI / CD Verification Gate);
+   - run the suite in a fresh venv built from `requirements-dev.txt` + `requirements-otel.txt` (since `v1.6.7` CI installs the locked versions, so this is where the newest releases are tried; see `docs/testing_guide.md` § CI / CD Verification Gate);
    - check everything to be published for secrets, home-directory paths and personal data (only the public email may appear);
    - `git push -u origin vX.Y.Z` (never forced; the permission prompt is the user's to answer), then open the PR with the review findings and their handling and the high-risk files in the description;
    - read the CI result without polling. Fix a failure yourself: Stage 1 locally, a `fix(vX.Y.Z): <summary>` commit, push again. Never loosen a check; the same failure after two fix rounds goes to the user.

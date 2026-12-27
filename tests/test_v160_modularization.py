@@ -115,7 +115,7 @@ def test_leaf_modules_import_nothing_from_the_app(path):
 def test_architecture_contracts_pass():
     executable = shutil.which("lint-imports")
     if executable is None:
-        pytest.skip("import-linter is not installed (pip install -r requirements-dev.txt)")
+        pytest.skip("import-linter is not installed (see docs/development.md)")
     # The banner is UTF-8 whatever the console code page is (cp950 on a Traditional Chinese Windows).
     result = subprocess.run([executable], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-2000:]

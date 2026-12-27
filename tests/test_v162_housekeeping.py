@@ -69,15 +69,16 @@ def test_roadmap_keeps_capability_gates_with_sandboxed_agent_tools():
     roadmap = _read("docs/roadmap.md")
     current = _section(roadmap, "### `v1.6.2` (Completed)", "### `v1.6.3` (")  # v1.6.3: Current, then Completed
     # 2026-11-19 moved the gates to v1.6.4; on 2026-11-24 they were split from the detection theme into v1.6.6;
-    # on 2026-12-05 tenant-scoped administration and agent reporting went ahead of them, so they are v1.6.8.
-    following = roadmap.split("### `v1.6.8` (tentative number): Runtime Safety", 1)[1].split("\n### ", 1)[0]
+    # on 2026-12-05 tenant-scoped administration and agent reporting went ahead of them (v1.6.8); since 2026-12-25 the
+    # theme waits without a number, because v1.6.7 became the integrity release.
+    following = roadmap.split("### Waiting: Runtime Safety: Capability Gates & Sandboxed Agent Tools", 1)[1].split("\n### ", 1)[0]
     assert "Capability-Derived Gates" not in current and "`stdio` MCP" not in current
     assert "Capability-Derived Gates" in following and "`stdio` MCP" in following
 
 
 def test_security_known_boundary_names_the_new_release_for_capability_gates():
     security = _read("docs/security.md")
-    assert "instead of requester-declared constraints for `v1.6.8`" in security
+    assert "instead of requester-declared constraints for the Runtime Safety theme" in security
 
 
 def test_starlette_httpx_deprecation_is_an_error():

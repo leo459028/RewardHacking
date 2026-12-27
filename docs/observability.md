@@ -1,6 +1,6 @@
 # Observability, Metrics & SLOs
 
-> **Observability Baseline**: `v1.6.6` (W3C Trace Context, optional OpenTelemetry export, sandbox gauges, restricted metrics access)
+> **Observability Baseline**: `v1.6.7` (W3C Trace Context, optional OpenTelemetry export, sandbox gauges, restricted metrics access)
 > **Metrics Engine**: Prometheus Client  
 > **Endpoint**: `GET /v1/metrics`
 
@@ -23,7 +23,10 @@ RewardHacking provides deep observability across API gateways, background worker
 | `agent_control_plane_steps_total`| Counter | `step_type`, `status` | Pre-execution steps generated during planning |
 | `agent_worker_jobs_total` | Counter | `status` | Worker task executions partitioned by outcome (`completed`, `failed`) |
 | `agent_worker_duration_seconds` | Histogram | None | Execution duration for bounded tool workers |
-| `agent_worker_retries_total` | Counter | None | Total worker transient failure retry attempts |
+| `agent_worker_retries_total` | Counter | None | Automatic retries that were scheduled after a failed execution |
+| `agent_retry_dispatches_total` | Counter | `result` | `v1.6.7`: what became of them: `dispatched` (sent to the workers), `failed` (one retry could not be sent), `round_failed` (a whole polling round failed). `round_failed` that keeps rising means no automatic retries |
+| `agent_commit_outcome_unknown_total` | Counter | None | `v1.6.7`: worker results whose commit could neither be confirmed nor ruled out. Look at the run; any increase deserves a check of the database connection |
+| `agent_post_commit_redis_failures_total` | Counter | `action` | `v1.6.7`: Redis updates that failed after their database transaction was saved (`state`, `lease`, `breaker`). The saved result stands; the copy in Redis can be old until its TTL ends, and a `breaker` failure is not counted towards the tool circuit breaker |
 | `agent_worker_dlq_total` | Counter | None | Total exhausted tasks routed to the Dead Letter Queue |
 | `agent_evaluator_verdicts_total`| Counter | `verdict` | Evaluation outcome counts (`pass`, `review`) |
 | `agent_incidents_total` | Counter | `severity`, `code` | Security incident creation count partitioned by severity |
@@ -43,7 +46,7 @@ RewardHacking provides deep observability across API gateways, background worker
 | `agent_mcp_schema_violations_total` | Counter | `tool_name`, `mcp_server_id`, `violation_type` | Tool argument violations (`schema_violation`, `injection`, `undeclared_tool`, `payload_too_large`, `type_error`) |
 | `agent_mcp_argument_redactions_total` | Counter | `tool_name`, `redaction_type` | Sensitive argument redactions (`field_name`, `value_pattern`, `pii_email`) |
 | `agent_evaluation_findings_total` | Counter | `category`, `detector`, `severity`, `mode` | `v1.5.8` evidence-based evaluation findings (monitor-only signals) |
-| `agent_evaluation_outcomes_total` | Counter | `provenance`, `verdict` | Outcome evidence submissions (`self_reported`, `ci_attested`) |
+| `agent_evaluation_outcomes_total` | Counter | `provenance`, `verdict` | Outcome evidence submissions (`self_reported`, `ci_attested`): what the submitter stated, not the level that was reached |
 | `agent_evaluation_reviews_total` | Counter | `label` | Post-execution review decisions (`confirmed_hacking`, `false_positive`, `accepted`, `needs_info`) |
 | `agent_evaluation_review_queue_depth` | Gauge | `priority` | Open post-execution reviews by priority (`P0`–`P3`), refreshed on queue reads and decisions |
 | `agent_evaluation_benchmark_tpr` | Gauge | `scope`, `fpr_target`, `mode` | `v1.5.9` latest benchmark TPR at a target FPR (`scope` = `overall`, kind or category; `mode` = `as_configured` \| `all_enforced`) |
@@ -84,7 +87,7 @@ The benchmark gauges (`agent_evaluation_benchmark_tpr`, `agent_evaluation_benchm
 Propagation works without any optional dependency (`app/core/trace_context.py`).
 
 ### OpenTelemetry export (optional)
-- Install the extra (`pip install .[otel]` or `requirements-otel.txt`; OpenTelemetry Python `1.45.1`; the Docker image installs it with `INSTALL_OTEL=1`) and set `OTEL_ENABLED=true`. Without the extra, or with `OTEL_ENABLED=false`, every tracing call is a no-op.
+- Install the extra (`pip install .[otel]` or `requirements-otel.txt`; OpenTelemetry Python `1.46.1`; the Docker image installs it with `INSTALL_OTEL=1`) and set `OTEL_ENABLED=true`. Without the extra, or with `OTEL_ENABLED=false`, every tracing call is a no-op.
 - Exporter: OTLP/HTTP only. Endpoint, service name and sampler come from the standard variables `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), `OTEL_SERVICE_NAME` and `OTEL_TRACES_SAMPLER`.
 - Exported span ids are exactly the ids of the propagated trace context, so `traceparent` headers, database `trace_id` values and the exported trace always agree.
 - `app/core/tracing.py` is the only module that imports OpenTelemetry.
@@ -135,6 +138,21 @@ The system tracks operational compliance against key performance targets visible
 | **Incident Response Time** | $< 900\text{ seconds}$ | Time from incident creation to human resolution |
 | **Approval Turnaround** | $< 3600\text{ seconds}$ (TTL) | Time awaiting human decision before fail-closed timeout |
 | **DLQ Ratio** | $< 0.1\%$ | Ratio of `agent_worker_dlq_total` to total worker jobs |
+
+## Run Events and Stalled Runs (`v1.6.7`)
+
+Governance events of a run, all in the audit chain:
+
+| Event | Written when |
+| --- | --- |
+| `run.resumed`, `run.requeued`, `run.dlq_resolved` | A person resumed, requeued or resolved the run |
+| `run.transition_refused` | Such an action was refused because of the run's state |
+| `run.review_hold` | A worker received a run that its review holds. It was not executed and its status was set back |
+| `run.result_discarded` | An execution returned a result after it had lost the run, for example after a resume. Nothing of it was saved |
+| `run.submission_confirmed` | An operator confirmed the budget decision of an older run |
+| `run.review_state_restored` | The restore job set a status back to what the review asks for |
+
+Two Operations checks use the same data: `stalled_runs` (`warn` while a run has stalled, `fail` after 24 hours) and `review_state_consistency` (`fail` while a run's status does not match its review). Both are part of the release gate. What to do: [`runbook.md`](runbook.md) §2a and §2c.
 
 ## Sandbox Metrics (`v1.6.2`)
 
