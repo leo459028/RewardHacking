@@ -1,7 +1,7 @@
 .PHONY: install test run lint migrate
 
 install:
-	pip install -r requirements-dev.txt
+	python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/ci-test.txt
 
 test:
 	pytest -q

@@ -54,8 +54,8 @@ The local `postgres` service keeps its data in an anonymous volume. `docker comp
 To run the API or worker natively in Python while leveraging Docker for databases and queues:
 
 ```bash
-# Install the application and the development tools
-pip install -r requirements-dev.txt
+# Install the application and the development tools (Linux x86_64 or Windows AMD64, CPython 3.11 or later)
+python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/ci-test.txt
 
 # Launch only backing services
 docker compose up -d postgres redis kafka kafka-init

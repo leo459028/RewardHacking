@@ -315,4 +315,5 @@ def test_ci_checks_version_anchors_and_whitespace_on_full_history():
     runs = "\n".join(step.get("run", "") for step in steps)
     assert "python scripts/bump_version.py --check" in runs
     assert 'git diff --check "origin/$BASE_REF...HEAD"' in runs and 'git diff --check "$BEFORE_SHA" "$GITHUB_SHA"' in runs
-    assert "pip install -r requirements-dev.txt -r requirements-otel.txt" in runs
+    installs = [line for line in runs.splitlines() if "pip install" in line]  # v1.6.7 D20
+    assert installs == ["python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/ci-test.txt"]

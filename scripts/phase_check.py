@@ -8,7 +8,8 @@ Usage:
         --trailer "Co-Authored-By: Name <email>"
 
 Checks run in order and stop at the first failure: ruff, lint-imports, git diff --check, the secret scan
-(``scripts/security_check.py``, v1.6.5 D6; no skip flag), pytest (-W error::DeprecationWarning). ``--commit`` stages only the listed paths after every check passed, refuses
+(``scripts/security_check.py``, v1.6.5 D6; no skip flag), the offline check of the dependency lists
+(``scripts/lock_requirements.py --check``, v1.6.7 D33; no skip flag), pytest (-W error::DeprecationWarning). ``--commit`` stages only the listed paths after every check passed, refuses
 git-ignored working files (docs/plan/, docs/handoff.md, .env) and downloaded datasets (dataset/, *.parquet), prints ``git diff --cached --stat`` and commits only
 when staging succeeded. It never pushes, resets or amends.
 """
@@ -43,6 +44,7 @@ def check_steps(test_files: list[str], full: bool) -> list[list[str]]:
         ["lint-imports"],
         ["git", "diff", "--check"],
         [sys.executable, "scripts/security_check.py"],  # v1.6.5 D6: catch secrets before Stage 2
+        [sys.executable, "scripts/lock_requirements.py", "--check"],  # v1.6.7 D33
         pytest_cmd,
     ]
 

@@ -36,8 +36,9 @@ All contributors and participants are expected to adhere to our [Code of Conduct
 
 3. **Install dependencies**:
    ```bash
-   pip install -r requirements-dev.txt
+   python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/ci-test.txt
    ```
+   The list fixes every version and its hashes for Linux x86_64 and Windows AMD64 with CPython 3.11 or later. Windows PowerShell commands, the other lists and how to update them: [`docs/development.md`](docs/development.md).
 
 4. **Set up local environment variables**:
    ```bash
@@ -72,7 +73,7 @@ We use [Ruff](https://github.com/astral-sh/ruff) for fast Python linting and cod
   ```bash
   lint-imports
   ```
-- Helper scripts (`v1.6.0`): `python scripts/phase_check.py <tests>` runs ruff, `lint-imports`, `git diff --check` and the given tests; `python scripts/bump_version.py X.Y.Z` (or `--check`) updates or verifies the release version anchors; `python scripts/release_gate.py --out <file>` runs the full release gate (secret scan, lint, full tests, Docker migration, browser E2E) and writes a Markdown summary.
+- Helper scripts (`v1.6.0`): `python scripts/phase_check.py <tests>` runs ruff, `lint-imports`, `git diff --check`, the secret scan, the check of the dependency lists and the given tests; `python scripts/bump_version.py X.Y.Z` (or `--check`) updates or verifies the release version anchors; `python scripts/release_gate.py --out <file>` runs the full release gate (secret scan, lint, dependency lists, full tests, Docker migration, browser E2E) and writes a Markdown summary.
 - Ensure comprehensive type annotations and clear function docstrings.
 - Never hardcode secrets, API keys, or credentials. Run the built-in secret scanner:
   ```bash
