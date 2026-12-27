@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import HTTPException, Request
 
 from app.services.auth import AuthContext, require_tenant_scope
+from app.services.run_transitions import Actor
 
 
 def _query_tenant(tenant_id: str | None, auth_context: AuthContext) -> str | None:
@@ -24,6 +25,11 @@ def _event_actor(auth_context: AuthContext) -> str:
     """v1.6.4 D13: the governance event actor. Blank while API authentication is off: the caller is unknown then, and
     api_key_provenance reports such keys as ``no_actor`` (v1.6.3) instead of crediting a Dashboard user."""
     return _actor(auth_context) if auth_context.enabled else ""
+
+
+def _transition_actor(auth_context: AuthContext, *, claimed_by: str = "") -> Actor:
+    """v1.6.7 D7: who changes a run's state. ``auth_disabled`` names nobody; ``claimed_by`` is what the client filled in."""
+    return Actor(key_id=_actor(auth_context) if auth_context.enabled else "auth_disabled", claimed_by=claimed_by)
 
 
 def _trace_id(request: Request) -> str:

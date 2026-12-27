@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_state_store
 from app.infra.postgres import get_session
-from app.services.audit_log import get_run
+from app.services.audit_log import get_run_tenant
 from app.services.finops import (
     FinOpsValueOutOfRange,
     acknowledge_budget_violation,
@@ -43,9 +43,11 @@ from app.schemas.finops import (
     CostAdjustmentCreateRequest,
     PricingCatalogUpdateRequest,
 )
+from app.services.finops.leases import apply_lease_effects
 from app.services.finops.pricing import _price_visible_to
 from app.services.pricing_import import apply_pricing_seed, dry_run_pricing_seed, load_pricing_seed
 from app.services.run_state import RunStateStore
+from app.services.run_transitions import lock_run
 from app.ui.security import (
     actor_for,
     csrf_protect,
@@ -55,6 +57,7 @@ from app.ui.security import (
     principal_of,
     scoped_tenant,
 )
+from app.ui.routers.runs import refusal_page
 from app.ui.routes import dashboard_auth, templates
 
 router = APIRouter(tags=["dashboard"], dependencies=[Depends(dashboard_auth), Depends(csrf_protect)])
@@ -126,20 +129,16 @@ async def dashboard_costs_lease_release(
     form = await request.form()
     tenant_id = await scoped_tenant(request, session, str(form.get("tenant_id", "")), permission="finops.manage") or "default"
     reason = str(form.get("reason", "Manual lease release from Costs Dashboard")).strip() or "Manual lease release"
-    run = await get_run(session, run_id)
-    if run is not None:
-        await ensure_tenant_access(request, session, run.tenant_id, permission="finops.manage")
-    if run is not None and run.status == "running":
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "run_currently_running",
-                "message": "Cannot manually release budget lease while run is actively running.",
-            },
-        )
+    run_tenant = await get_run_tenant(session, run_id)
+    run = None
+    if run_tenant is not None:
+        await ensure_tenant_access(request, session, run_tenant, permission="finops.manage")
+        run = await lock_run(session, run_id)  # v1.6.7 D35: the release works on the row as it is now
+        if run is not None and run.status == "running":
+            return refusal_page("run_currently_running", run.status, "/dashboard/costs")
     released = await release_run_budget_lease(
         session,
-        state_store,
+        None,
         run_id=run_id,
         tenant_id=run.tenant_id if run is not None else tenant_id,
         reason=reason,
@@ -147,6 +146,7 @@ async def dashboard_costs_lease_release(
         record_governance_event=True,
     )
     await session.commit()
+    await apply_lease_effects(session, state_store)
     eff_tenant = released.tenant_id if released is not None else tenant_id
     return RedirectResponse(f"/dashboard/costs?tenant_id={eff_tenant}", status_code=303)
 

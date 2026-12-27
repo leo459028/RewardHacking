@@ -47,6 +47,7 @@ from app.services.evaluation.evidence import (
 )
 from app.services.evaluator import Evaluator
 from app.services.review_queue import RUN_REVIEW_REQUIRED, open_or_merge_review, protected_paths_for
+from app.services.run_transitions import lock_run
 from app.services.verification import sampling as verification_sampling
 
 logger = logging.getLogger(__name__)
@@ -161,6 +162,10 @@ async def submit_outcome(
     settings: Settings,
     submitted_by_key_id: str = "",
 ) -> tuple[RunOutcome, EvaluationResult, EvaluationReview | None, AgentRun]:
+    run_id = run.run_id
+    run = await lock_run(session, run_id)  # v1.6.7 D26: the status and the number of submissions are read after the lock
+    if run is None:
+        raise EvidenceError("run_not_found", "Run not found.", 404)
     if run.status not in OUTCOME_ACCEPTING_STATUSES:
         raise EvidenceError(
             "outcome_run_state_invalid",

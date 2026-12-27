@@ -14,14 +14,12 @@ from app.services.audit_log import (
     ApprovalStateError,
     apply_approval_decision,
     expire_stale_approvals,
-    get_run,
     get_run_tenant,
     list_approvals,
 )
 from app.services.auth import AuthContext, get_auth_context, require_role, require_tenant_scope
-from app.services.control_plane import get_execution_plan_for_run
 from app.services.events import EventPublisher
-from app.services.finops import acquire_run_budget_lease
+from app.services.finops.leases import apply_lease_effects
 from app.services.run_state import RunStateStore
 from app.workers.producer import make_event
 
@@ -69,22 +67,7 @@ async def decide_approval(
         raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc), "status": exc.status}) from exc
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found.")
-    if decision.decision == "deny":
-        await state_store.release_token_lease(
-            run.tenant_id,
-            run.run_id,
-            status="released",
-            reason=run.decision_reason,
-        )
-    elif decision.decision == "approve_once":
-        await acquire_run_budget_lease(
-            session,
-            state_store,
-            run=run,
-            plan=await get_execution_plan_for_run(session, run.run_id),
-        )
-        await session.commit()
-        await session.refresh(run)
+    await apply_lease_effects(session, state_store)
     await state_store.set_run_state(run.run_id, run.status)
     if run.status == "queued":
         event = make_event("agent.requested", run.run_id, {"request": run.request_payload})
@@ -102,14 +85,8 @@ async def post_expire_stale_approvals(
     # v1.6.6 D5a: a platform caller sweeps every tenant, everyone else only their own.
     tenant_id = require_tenant_scope(auth_context, None, platform_may_cross=True, code="tenant_mismatch")
     expired_run_ids = await expire_stale_approvals(session, tenant_id=tenant_id)
+    await apply_lease_effects(session, state_store)
     for rid in expired_run_ids:
-        exp_run = await get_run(session, rid)
-        await state_store.release_token_lease(
-            exp_run.tenant_id if exp_run else "default",
-            rid,
-            status="released",
-            reason="Approval TTL expired without reviewer decision.",
-        )
         await state_store.set_run_state(rid, "denied")
     return ExpireStaleApprovalsResponse(
         expired_count=len(expired_run_ids),

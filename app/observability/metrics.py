@@ -295,6 +295,13 @@ CHANGE_REQUESTS_TOTAL = Counter(
     ["action", "status"],
 )
 
+# v1.6.7 D25, D37: the database result stands, only its copy in Redis is missing (lease, breaker or state)
+AGENT_POST_COMMIT_REDIS_FAILURES_TOTAL = Counter(
+    "agent_post_commit_redis_failures_total",
+    "Redis updates that failed after their database transaction was committed, by kind",
+    ["action"],
+)
+
 # v1.6.2 sandbox runtime: read from the database at scrape time (app/services/verification/metrics.py)
 SANDBOX_JOBS = Gauge("sandbox_jobs", "Sandbox jobs currently stored, by kind and status", ["kind", "status"])
 VERIFICATION_RUNS = Gauge("verification_runs", "Platform re-runs currently stored, by status", ["status"])

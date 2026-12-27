@@ -21,10 +21,10 @@ from app.services.audit_log import (
     get_run,
     list_approvals,
 )
-from app.services.control_plane import get_execution_plan_for_run
-from app.services.finops import acquire_run_budget_lease
+from app.services.finops.leases import apply_lease_effects
 from app.services.run_state import RunStateStore
 from app.services.access.permissions import PLATFORM_VIEW
+from app.ui.routers.runs import refusal_page
 from app.ui.routes import dashboard_auth, templates
 from app.ui.security import (
     actor_for,
@@ -57,14 +57,8 @@ async def dashboard_expire_stale_approvals(
     state_store: RunStateStore = Depends(get_state_store),
 ):
     expired_run_ids = await expire_stale_approvals(session)
+    await apply_lease_effects(session, state_store)
     for rid in expired_run_ids:
-        exp_run = await get_run(session, rid)
-        await state_store.release_token_lease(
-            exp_run.tenant_id if exp_run else "default",
-            rid,
-            status="released",
-            reason="Approval TTL expired without reviewer decision.",
-        )
         await state_store.set_run_state(rid, "denied")
     return HTMLResponse(
         '<meta http-equiv="refresh" content="0; url=/dashboard/approvals">'
@@ -92,24 +86,10 @@ async def dashboard_approval_decision(
     try:
         run = await apply_approval_decision(session, run_id, decision)
     except ApprovalStateError as exc:
-        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc), "status": exc.status}) from exc
+        return refusal_page(exc.code, exc.status, "/dashboard/approvals")
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found.")
-    if decision.decision == "deny":
-        await state_store.release_token_lease(
-            run.tenant_id,
-            run.run_id,
-            status="released",
-            reason=run.decision_reason,
-        )
-    elif decision.decision == "approve_once":
-        await acquire_run_budget_lease(
-            session,
-            state_store,
-            run=run,
-            plan=await get_execution_plan_for_run(session, run.run_id),
-        )
-        await session.commit()
+    await apply_lease_effects(session, state_store)
     await state_store.set_run_state(run.run_id, run.status)
     if run.status == "queued":
         event = make_event("agent.requested", run.run_id, {"request": run.request_payload})

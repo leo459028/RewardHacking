@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.common import _query_tenant, raise_if_purged, run_missing
+from app.api.common import _query_tenant, _transition_actor, raise_if_purged, run_missing
 from app.api.deps import get_event_publisher, get_state_store
 from app.core.config import get_settings
 from app.infra.postgres import get_session
@@ -22,8 +22,9 @@ from app.services.auth import AuthContext, get_auth_context, is_platform, requir
 from app.services.checkpoint import checkpoint_to_dict, list_run_checkpoints, resume_run_from_checkpoint
 from app.services.control_plane import get_execution_plan_for_run, list_execution_plan_steps, step_to_dict
 from app.services.events import EventPublisher
-from app.services.finops import acquire_run_budget_lease, record_checkpoint_usage
+from app.services.finops.leases import apply_lease_effects
 from app.services.run_state import RunStateStore
+from app.services.run_transitions import RunNotFoundError, RunTransitionError
 from app.workers.producer import make_event
 
 router = APIRouter(prefix="/v1", tags=["agent"])
@@ -200,21 +201,22 @@ async def post_run_resume(
     _query_tenant(run.tenant_id, auth_context)
     plan = await get_execution_plan_for_run(session, run_id)
     steps = await list_execution_plan_steps(session, run_id)
-    checkpoint = await resume_run_from_checkpoint(
-        session,
-        run=run,
-        plan=plan,
-        steps=steps,
-        resume_reason=payload.resume_reason,
-        resume_cursor=payload.resume_cursor,
-        created_by=payload.created_by,
-    )
-    await session.refresh(run)
-    await record_checkpoint_usage(session, run=run, plan=plan, checkpoint=checkpoint)
-    await acquire_run_budget_lease(session, state_store, run=run, plan=plan)
-    await session.commit()
-    await session.refresh(run)
-    await session.refresh(checkpoint)
+    try:
+        checkpoint = await resume_run_from_checkpoint(
+            session,
+            run=run,
+            plan=plan,
+            steps=steps,
+            resume_reason=payload.resume_reason,
+            resume_cursor=payload.resume_cursor,
+            created_by=payload.created_by,
+            actor=_transition_actor(auth_context, claimed_by=payload.created_by),
+        )
+    except RunTransitionError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail) from exc
+    except RunNotFoundError as exc:
+        raise await run_missing(session, run_id, auth_context) from exc
+    await apply_lease_effects(session, state_store)
     await state_store.set_run_state(run.run_id, run.status)
     event = make_event("agent.requested", run.run_id, {"request": run.request_payload})
     await event_publisher.publish(get_settings().kafka_request_topic, run.run_id, event)

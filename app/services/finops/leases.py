@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models.agent_run import AgentRun
@@ -16,6 +19,7 @@ from app.models.finops import (
 )
 from app.models.governance_event import GovernanceEvent
 from app.observability.metrics import (
+    AGENT_POST_COMMIT_REDIS_FAILURES_TOTAL,
     FINOPS_TOKEN_LEASES_TOTAL,
 )
 from app.schemas.finops import (
@@ -36,6 +40,52 @@ from app.services.finops.settlement import (
 )
 from app.services.run_state import RunStateStore
 
+logger = logging.getLogger(__name__)
+
+_LEASE_EFFECTS = "lease_effects"
+
+
+async def _copy_to_store(session: AsyncSession, state_store: RunStateStore | None, method: str, *args: Any, **kwargs: Any) -> None:
+    """v1.6.7 D37: the copy in Redis follows the database. Without ``state_store`` the call is recorded on the session
+    for ``apply_lease_effects``; callers that still pass one write at once, before their commit."""
+    if state_store is None:
+        session.info.setdefault(_LEASE_EFFECTS, []).append((method, args, kwargs))
+    else:
+        await getattr(state_store, method)(*args, **kwargs)
+
+
+async def apply_lease_effects(session: AsyncSession, state_store: RunStateStore | None) -> None:
+    """Write the recorded lease changes to Redis. Call it after the commit: the result is already final, so a failure
+    is only logged and counted."""
+    for method, args, kwargs in session.info.pop(_LEASE_EFFECTS, []):
+        if state_store is None:
+            continue
+        try:
+            await getattr(state_store, method)(*args, **kwargs)
+        except Exception:  # noqa: BLE001
+            AGENT_POST_COMMIT_REDIS_FAILURES_TOTAL.labels(action="lease").inc()
+            logger.exception("the lease copy was not updated after the commit (%s)", method)
+
+
+@event.listens_for(Session, "after_rollback")
+def _drop_lease_effects(session: Session) -> None:
+    session.info.pop(_LEASE_EFFECTS, None)
+
+
+def _same_tenant(left: str | None, right: str | None) -> bool:
+    return (left or "default") == (right or "default")
+
+
+def _require_own_plan(run: AgentRun, plan: ExecutionPlan | None) -> None:
+    if plan is not None and (plan.run_id != run.run_id or not _same_tenant(plan.tenant_id, run.tenant_id)):
+        raise ValueError("The execution plan does not belong to the run and its tenant.")
+
+
+async def _own_estimates(session: AsyncSession, run: AgentRun) -> list[CostEvent]:
+    """The estimated rows of the run's tenant. Run IDs in the ledger come from clients and may be shared."""
+    costs = await _list_cost_events(session, run_id=run.run_id)
+    return [c for c in costs if c.cost_type == "estimated" and _same_tenant(c.tenant_id, run.tenant_id)]
+
 
 async def acquire_run_budget_lease(
     session: AsyncSession,
@@ -44,14 +94,14 @@ async def acquire_run_budget_lease(
     run: AgentRun,
     plan: ExecutionPlan | None = None,
 ) -> TokenBudgetLeaseRecord:
+    _require_own_plan(run, plan)
     settings = get_settings()
     base_currency = settings.finops_base_currency
     ttl_seconds = int(settings.finops_token_lease_ttl_seconds)
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(seconds=ttl_seconds)
 
-    costs = await _list_cost_events(session, run_id=run.run_id)
-    est_costs = [c for c in costs if c.cost_type == "estimated"]
+    est_costs = await _own_estimates(session, run)
     lease_id = f"lease_{run.run_id}"
     estimated_base_cost = _money(sum((_pre_tax_base_cost(c) for c in est_costs), Decimal("0")))
     estimated_tokens = sum(
@@ -109,8 +159,7 @@ async def acquire_run_budget_lease(
             summary["execution_plan"] = exec_plan_dict
             run.evaluation_summary = summary
 
-    if state_store is not None:
-        await state_store.acquire_token_lease(lease_dict, ttl_seconds=ttl_seconds)
+    await _copy_to_store(session, state_store, "acquire_token_lease", lease_dict, ttl_seconds=ttl_seconds)
     FINOPS_TOKEN_LEASES_TOTAL.labels(tenant_id=run.tenant_id, action="acquired").inc()
     await session.flush()
 
@@ -139,9 +188,9 @@ async def settle_run_budget_lease(
     run: AgentRun,
     plan: ExecutionPlan | None = None,
 ) -> None:
+    _require_own_plan(run, plan)
     now = datetime.now(timezone.utc)
-    costs = await _list_cost_events(session, run_id=run.run_id)
-    est_costs = [c for c in costs if c.cost_type == "estimated"]
+    est_costs = await _own_estimates(session, run)
     already_settled = all(
         str((c.metadata_payload or {}).get("lease_status") or "") == "settled"
         for c in est_costs
@@ -163,13 +212,9 @@ async def settle_run_budget_lease(
             old_route["token_lease"] = lease_info
             plan.model_route = old_route
 
-    if state_store is not None:
-        await state_store.release_token_lease(
-            run.tenant_id,
-            run.run_id,
-            status="settled",
-            reason="worker_completed",
-        )
+    await _copy_to_store(
+        session, state_store, "release_token_lease", run.tenant_id, run.run_id, status="settled", reason="worker_completed"
+    )
     if not already_settled:
         FINOPS_TOKEN_LEASES_TOTAL.labels(tenant_id=run.tenant_id, action="settled").inc()
     await session.flush()
@@ -190,21 +235,30 @@ async def release_run_budget_lease(
 
     ``tenant_id`` only names the tenant of the lease. v1.6.6 D5a: ``only_tenant_id`` limits the release to that tenant's
     ledger rows, run, execution plan and stored lease; run IDs in the ledger come from clients and may be shared.
+    v1.6.7 D37: while the run exists the release is always limited to the run's tenant. Only for a run that is gone
+    can the platform release the rows of every tenant.
     """
     if only_tenant_id == "":
         raise ValueError("only_tenant_id must not be empty.")
     settings = get_settings()
     base_currency = settings.finops_base_currency
     now = datetime.now(timezone.utc)
-    costs = await _list_cost_events(session, run_id=run_id, tenant_id=only_tenant_id)
-    est_costs = [c for c in costs if c.cost_type == "estimated"]
-    run_stmt = select(AgentRun).where(AgentRun.run_id == run_id)
+    run = await session.scalar(select(AgentRun).where(AgentRun.run_id == run_id))
     plan_stmt = select(ExecutionPlan).where(ExecutionPlan.run_id == run_id)
-    if only_tenant_id is not None:
-        run_stmt = run_stmt.where(AgentRun.tenant_id == only_tenant_id)
-        plan_stmt = plan_stmt.where(ExecutionPlan.tenant_id == only_tenant_id)
-    run = await session.scalar(run_stmt)
-    eff_tenant_id = only_tenant_id or tenant_id or (run.tenant_id if run is not None else (est_costs[0].tenant_id if est_costs else "default"))
+    if run is not None:
+        if only_tenant_id is not None and not _same_tenant(only_tenant_id, run.tenant_id):
+            return None
+        est_costs = await _own_estimates(session, run)
+        eff_tenant_id = run.tenant_id
+    else:
+        costs = await _list_cost_events(session, run_id=run_id, tenant_id=only_tenant_id)
+        est_costs = [c for c in costs if c.cost_type == "estimated"]
+        eff_tenant_id = only_tenant_id or tenant_id or (est_costs[0].tenant_id if est_costs else "default")
+        if only_tenant_id is not None:
+            plan_stmt = plan_stmt.where(ExecutionPlan.tenant_id == only_tenant_id)
+    plan = await session.scalar(plan_stmt)
+    if run is not None:
+        _require_own_plan(run, plan)
 
     if not est_costs and run is None:
         return None
@@ -236,7 +290,6 @@ async def release_run_budget_lease(
         meta["lease_released_at"] = now.isoformat()
         item.metadata_payload = meta
 
-    plan = await session.scalar(plan_stmt)
     if plan is not None:
         old_route = dict(plan.model_route or {})
         lease_info = dict(old_route.get("token_lease") or {"lease_id": lease_id})
@@ -253,8 +306,7 @@ async def release_run_budget_lease(
                 summary["execution_plan"] = exec_plan_dict
                 run.evaluation_summary = summary
 
-    if state_store is not None:
-        await state_store.release_token_lease(eff_tenant_id, run_id, status="released", reason=reason)
+    await _copy_to_store(session, state_store, "release_token_lease", eff_tenant_id, run_id, status="released", reason=reason)
     if est_costs and not already_released:
         FINOPS_TOKEN_LEASES_TOTAL.labels(tenant_id=eff_tenant_id, action="released").inc()
     if record_governance_event:

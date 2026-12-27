@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
+from markupsafe import escape
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -30,12 +31,16 @@ from app.services.checkpoint import (
     list_run_checkpoints,
     resume_run_from_checkpoint,
 )
-from app.services.finops import (
-    acquire_run_budget_lease,
-    record_checkpoint_usage,
-    run_cost_summary,
-)
+from app.services.finops import run_cost_summary
+from app.services.finops.leases import apply_lease_effects
 from app.services.run_state import RunStateStore
+from app.services.run_transitions import (
+    Actor,
+    RunNotFoundError,
+    RunTransitionError,
+    allowed_actions,
+    review_hold,
+)
 from app.ui.routes import dashboard_auth, templates
 from app.ui.security import (
     actor_for,
@@ -48,6 +53,38 @@ from app.ui.security import (
 from app.workers.producer import make_event
 
 router = APIRouter(tags=["dashboard"], dependencies=[Depends(dashboard_auth), Depends(csrf_protect)])
+
+# v1.6.7 D6: why an action is not offered, or why a form post was refused.
+REFUSAL_FALLBACK = "This action is not available now. | 目前無法執行此操作。"
+REFUSAL_REASONS = {
+    "run_under_review": "The run is held by its post-execution review; see its review page. | "
+    "此執行受事後審查限制，請查看審查頁面。",
+    "run_not_resumable": "Only a failed or queued run can be resumed. | 只有失敗或排隊中的執行可以恢復。",
+    "run_not_in_dlq": "The run has no dead-letter entry that this action applies to. | "
+    "此執行沒有可套用此操作的死信紀錄。",
+    "run_missing": "The run no longer exists. | 此執行已不存在。",
+    "run_currently_running": "The lease of a running run cannot be released. | 執行中的 run 無法釋放租約。",
+    "run_not_awaiting_approval": "Only a run that awaits approval can be decided. | 只有等待核准的執行可以決定。",
+}
+
+
+def refusal_page(code: str, status: str, back_url: str) -> HTMLResponse:
+    """The 409 answer to a form post as a page to read. It loads nothing: a refusal has rolled the session back."""
+    reason = REFUSAL_REASONS.get(code, REFUSAL_FALLBACK)
+    return HTMLResponse(
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Action refused | 操作遭拒</title></head>'
+        '<body style="font-family: sans-serif; margin: 32px;"><h1>Action refused | 操作遭拒</h1>'
+        f'<p role="alert" data-testid="refusal-reason">{escape(reason)}</p>'
+        f'<p><code data-testid="refusal-code">{escape(code)}</code> · status | 狀態 <code>{escape(status)}</code></p>'
+        f'<p><a href="{escape(back_url)}">Back | 返回</a></p></body></html>',
+        status_code=409,
+    )
+
+
+def transition_actor(request: Request, claimed_by: str = "") -> Actor:
+    """v1.6.7 D7: the signed-in account; ``auth_disabled`` without a sign-in. The form's name is only a claim."""
+    principal = principal_of(request)
+    return Actor(key_id="auth_disabled" if principal.synthetic else principal.actor, claimed_by=claimed_by.strip()[:128])
 
 
 @router.get("/dashboard/runs", response_class=HTMLResponse, dependencies=needs("dashboard.view", view="runs"))
@@ -110,6 +147,7 @@ async def dashboard_run_detail(
     replay_attempts = await list_replay_attempts(session, run_id=run_id)
     # v1.6.6 D5a: run IDs in the ledger come from clients; a tenant-bound user sees only the rows of the run's tenant.
     cost_summary = await run_cost_summary(session, run_id=run_id, tenant_id=None if principal_of(request).is_platform else run.tenant_id)
+    actions = allowed_actions(run, attempts, hold=await review_hold(session, run_id))
     from app.services.outcomes import list_outcomes
     from app.services.review_queue import list_reviews
 
@@ -125,6 +163,8 @@ async def dashboard_run_detail(
         "run_detail.html",
         {
             "run": run,
+            "actions": actions,
+            "refusal_reasons": REFUSAL_REASONS,
             "outcomes": outcomes,
             "latest_outcome": latest_outcome,
             "run_reviews": run_reviews,
@@ -165,19 +205,22 @@ async def dashboard_run_resume(
     await ensure_tenant_access(request, session, run.tenant_id, permission="runs.resume")
     plan = await get_execution_plan_for_run(session, run_id)
     steps = await list_execution_plan_steps(session, run_id)
-    checkpoint = await resume_run_from_checkpoint(
-        session,
-        run=run,
-        plan=plan,
-        steps=steps,
-        resume_reason=str(form.get("resume_reason", "Resumed from dashboard")),
-        resume_cursor=str(form.get("resume_cursor", "worker_queue")),
-        created_by=actor_for(request, "dashboard-operator"),
-    )
-    await session.refresh(run)
-    await record_checkpoint_usage(session, run=run, plan=plan, checkpoint=checkpoint)
-    await acquire_run_budget_lease(session, state_store, run=run, plan=plan)
-    await session.commit()
+    try:
+        await resume_run_from_checkpoint(
+            session,
+            run=run,
+            plan=plan,
+            steps=steps,
+            resume_reason=str(form.get("resume_reason", "Resumed from dashboard")),
+            resume_cursor=str(form.get("resume_cursor", "worker_queue")),
+            created_by=actor_for(request, "dashboard-operator"),
+            actor=transition_actor(request, str(form.get("created_by", ""))),
+        )
+    except RunTransitionError as exc:
+        return refusal_page(exc.code, exc.status, f"/dashboard/runs/{run_id}")
+    except RunNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Run not found.") from exc
+    await apply_lease_effects(session, state_store)
     await state_store.set_run_state(run.run_id, run.status)
     event = make_event("agent.requested", run.run_id, {"request": run.request_payload})
     await event_publisher.publish(get_settings().kafka_request_topic, run.run_id, event)

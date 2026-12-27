@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+
+from sqlalchemy import update
+
+from app.models.agent_run import AgentRun
+
 
 def test_submit_persists_checkpoint_and_checkpoint_api(client, low_risk_payload):
     response = client.post(
@@ -25,7 +31,7 @@ def test_submit_persists_checkpoint_and_checkpoint_api(client, low_risk_payload)
     assert checkpoint["state_payload"]["replay_ready"] is True
 
 
-def test_resume_creates_resume_checkpoint_and_requeues_run(client, low_risk_payload):
+def test_resume_creates_resume_checkpoint_and_requeues_run(client, session_factory, low_risk_payload):
     review_payload = {
         **low_risk_payload,
         "constraints": {
@@ -42,14 +48,24 @@ def test_resume_creates_resume_checkpoint_and_requeues_run(client, low_risk_payl
     run_id = submit_response.json()["response"]["run_id"]
     assert submit_response.json()["response"]["status"] == "awaiting_approval"
 
-    resume_response = client.post(
-        f"/v1/runs/{run_id}/resume",
-        json={
-            "resume_reason": "Manual reviewer approved a safe retry.",
-            "resume_cursor": "worker_queue",
-            "created_by": "qa-reviewer",
-        },
-    )
+    resume_request = {
+        "resume_reason": "Manual reviewer approved a safe retry.",
+        "resume_cursor": "worker_queue",
+        "created_by": "qa-reviewer",
+    }
+    # v1.6.7: a resume does not replace the approval; only failed and queued runs are resumed.
+    refused = client.post(f"/v1/runs/{run_id}/resume", json=resume_request)
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "run_not_resumable")
+    assert client.get(f"/v1/runs/{run_id}").json()["status"] == "awaiting_approval"
+    assert [item["checkpoint_type"] for item in client.get(f"/v1/runs/{run_id}/checkpoints").json()] == ["submit"]
+
+    async def fail_the_run() -> None:
+        async with session_factory() as session:
+            await session.execute(update(AgentRun).where(AgentRun.run_id == run_id).values(status="failed"))
+            await session.commit()
+
+    asyncio.run(fail_the_run())
+    resume_response = client.post(f"/v1/runs/{run_id}/resume", json=resume_request)
 
     assert resume_response.status_code == 200
     body = resume_response.json()
@@ -60,7 +76,8 @@ def test_resume_creates_resume_checkpoint_and_requeues_run(client, low_risk_payl
     assert body["checkpoint"]["state_payload"]["resume_reason"] == "Manual reviewer approved a safe retry."
 
     checkpoints = client.get(f"/v1/runs/{run_id}/checkpoints").json()
-    assert [item["checkpoint_type"] for item in checkpoints] == ["submit", "resume"]
+    # The record of the submission's budget decision is not a step of the run.
+    assert [item["checkpoint_type"] for item in checkpoints if item["checkpoint_type"] != "budget_decision"] == ["submit", "resume"]
 
 
 def test_replay_creates_safe_replay_attempt_without_external_execution(client, low_risk_payload):

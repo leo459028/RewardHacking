@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models.agent_run import AgentRun
 from app.models.checkpoint import ReplayAttempt, RunCheckpoint
 from app.models.control_plane import ExecutionPlan
+from app.models.finops import UsageEvent
 from app.models.incident import Incident
 from app.observability.metrics import (
     INCIDENTS_TOTAL,
@@ -27,6 +29,7 @@ from app.services.finops.core import (
 )
 from app.services.finops.leases import (
     acquire_run_budget_lease,
+    apply_lease_effects,
     release_run_budget_lease,
     settle_run_budget_lease,
 )
@@ -115,7 +118,12 @@ async def record_submit_usage(
     plan: ExecutionPlan | None,
     result: object | None = None,
     state_store: RunStateStore | None = None,
+    commit: bool = True,
 ) -> BudgetEnforcementOutcome:
+    """Record the estimates of a submission, decide its budget and take or release its lease.
+
+    v1.6.7 D36, D37: with ``commit=False`` the caller commits and then calls ``apply_lease_effects``.
+    """
     if run.status == "denied":
         return BudgetEnforcementOutcome(decision="allow")
     request = AgentRequest.model_validate(run.request_payload)
@@ -214,24 +222,43 @@ async def record_submit_usage(
         result=result,
         events=events,
         enforce_active_guardrails=True,
+        commit=commit,
     )
+    await _lease_after_decision(session, run=run, plan=plan, outcome=outcome)
+    if commit:
+        await session.commit()
+        await apply_lease_effects(session, state_store)
+    return outcome
+
+
+async def _lease_after_decision(
+    session: AsyncSession, *, run: AgentRun, plan: ExecutionPlan | None, outcome: BudgetEnforcementOutcome
+) -> None:
     if run.status == "denied" or outcome.decision == "fail_closed":
         await release_run_budget_lease(
             session,
-            state_store,
+            None,
             run_id=run.run_id,
             tenant_id=run.tenant_id,
             only_tenant_id=run.tenant_id or None,
             reason=outcome.reason or run.decision_reason or "finops_fail_closed",
         )
     elif run.status in {"queued", "awaiting_approval"}:
-        await acquire_run_budget_lease(
-            session,
-            state_store,
-            run=run,
-            plan=plan,
-        )
-    await session.commit()
+        await acquire_run_budget_lease(session, None, run=run, plan=plan)
+
+
+async def decide_budget_from_ledger(session: AsyncSession, *, run: AgentRun, plan: ExecutionPlan | None) -> BudgetEnforcementOutcome:
+    """v1.6.7 D40: decide the budget of a run on the ledger rows it already has.
+
+    Writes no usage or cost row and does not commit. Only a run that still can execute is changed: a budget decision
+    never moves a denied, held, running or completed run.
+    """
+    if run.status not in {"queued", "awaiting_approval", "failed"}:
+        return BudgetEnforcementOutcome(decision="allow")
+    outcome = await _check_budgets(session, run=run, plan=plan)
+    if get_settings().finops_budget_enforcement_enabled:
+        await apply_budget_enforcement_to_run(session, run=run, plan=plan, result=None, outcome=outcome)
+    await _lease_after_decision(session, run=run, plan=plan, outcome=outcome)
     return outcome
 
 
@@ -242,7 +269,9 @@ async def record_actual_usage(
     plan: ExecutionPlan | None,
     is_failed_retry: bool = False,
     state_store: RunStateStore | None = None,
+    commit: bool = True,
 ) -> None:
+    """Record what an execution used and settle the lease. ``commit`` as in ``record_submit_usage``."""
     request = AgentRequest.model_validate(run.request_payload)
     workflow_id = plan.workflow_id if plan is not None else request.task_type
     trace_id = (plan.trace_id if plan is not None else request.metadata.get("trace_id", "")) or ""
@@ -339,9 +368,9 @@ async def record_actual_usage(
             metadata=dict(cost_meta_base),
         ),
     ]
-    outcome = await _record_events_and_budget(session, run=run, plan=plan, events=events)
+    outcome = await _record_events_and_budget(session, run=run, plan=plan, events=events, commit=commit)
     if run.status in {"completed", "failed", "review_required", "rejected"}:
-        await settle_run_budget_lease(session, state_store, run=run, plan=plan)
+        await settle_run_budget_lease(session, None, run=run, plan=plan)
     if outcome.decision == "fail_closed":
         flags = list(run.policy_flags or [])
         if "finops_runtime_budget_exceeded" not in flags:
@@ -356,7 +385,9 @@ async def record_actual_usage(
             )
         )
         INCIDENTS_TOTAL.labels(severity="high", code="finops_runtime_budget_exceeded").inc()
-    await session.commit()
+    if commit:
+        await session.commit()
+        await apply_lease_effects(session, state_store)
 
 
 async def record_checkpoint_usage(
@@ -365,7 +396,12 @@ async def record_checkpoint_usage(
     run: AgentRun,
     plan: ExecutionPlan | None,
     checkpoint: RunCheckpoint,
+    commit: bool = True,
 ) -> None:
+    """Record the write of a checkpoint, once: ``resume_run_from_checkpoint`` already does it for its own (v1.6.7 D37)."""
+    recorded = select(UsageEvent.id).where(UsageEvent.run_id == run.run_id, UsageEvent.tenant_id == run.tenant_id)
+    if await session.scalar(recorded.where(UsageEvent.checkpoint_id == checkpoint.checkpoint_id).limit(1)) is not None:
+        return
     workflow_id = plan.workflow_id if plan is not None else run.task_type
     trace_id = (plan.trace_id if plan is not None else checkpoint.trace_id) or ""
     await _record_events_and_budget(
@@ -387,6 +423,7 @@ async def record_checkpoint_usage(
                 metadata={"checkpoint_type": checkpoint.checkpoint_type},
             )
         ],
+        commit=commit,
     )
 
 
@@ -427,6 +464,7 @@ async def _record_events_and_budget(
     plan: ExecutionPlan | None = None,
     result: object | None = None,
     enforce_active_guardrails: bool = False,
+    commit: bool = True,
 ) -> BudgetEnforcementOutcome:
     for event in events:
         usage = _usage_from_payload(event)
@@ -442,5 +480,6 @@ async def _record_events_and_budget(
             result=result,
             outcome=outcome,
         )
-    await session.commit()
+    if commit:
+        await session.commit()
     return outcome
