@@ -10,6 +10,37 @@
 </div>
 
 <section class="panel">
+  <h2>Stalled runs <span class="heading-note">停滯的 run</span></h2>
+  <p class="muted">Total | 總數: <strong data-testid="stalled-count">{{ stalled_count }}</strong>. The runs that wait longest are listed first, up to 20. | 等最久的排在最前面，最多列出 20 筆。</p>
+  <table data-testid="stalled-runs">
+    <thead><tr><th>Run</th><th>Status</th><th>Due / claimed since | 應執行或領取時間</th><th>Stalled for | 停滯時間</th><th>Reason | 原因</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for item in stalled %}
+      <tr>
+        <td><a href="/dashboard/runs/{{ item.run_id }}">{{ item.run_id }}</a></td>
+        <td><span class="status {{ item.status }}">{{ item.status }}</span></td>
+        <td>{{ item.since }}</td>
+        <td>{{ item.stalled_for }}</td>
+        <td>{{ item.cause }}</td>
+        <td>
+          {% if item.refusal %}<div data-testid="stalled-help">
+            <span class="muted">{{ item.help }}</span>
+            {% if item.refusal == "run_submission_unverified" %}<code>python -m app.jobs.run_submission confirm --run {{ item.run_id }} --reviewer &lt;name&gt; --reason &lt;text&gt;</code>{% endif %}
+          </div>{% elif can("runs.resume") %}<form method="post" action="/dashboard/runs/{{ item.run_id }}/resume" class="decision-form" style="display:inline-block;">
+            {{ csrf_input() }}
+            <input type="hidden" name="resume_reason" value="Resumed from the list of stalled runs">
+            <button class="button" type="submit">Resume | 恢復</button>
+          </form>{% endif %}
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">No stalled runs. | 沒有停滯的 run。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
   <h2>Dead Letter Queue <span class="heading-note">死信佇列</span></h2>
   <table>
     <thead><tr><th>Run</th><th>Attempt</th><th>Reason</th><th>Created</th><th>Actions</th></tr></thead>

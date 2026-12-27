@@ -62,7 +62,7 @@ REFUSAL_FALLBACK = "This action is not available now. | 目前無法執行此操
 REFUSAL_REASONS = {
     "run_under_review": "The run is held by its post-execution review; see its review page. | "
     "此執行受事後審查限制，請查看審查頁面。",
-    "run_not_resumable": "Only a failed or queued run can be resumed. | 只有失敗或排隊中的執行可以恢復。",
+    "run_not_resumable": "Only a failed or queued run, or one that has been running for more than 15 minutes, can be resumed. | 只有失敗、排隊中，或執行超過 15 分鐘的執行可以恢復。",
     "run_not_in_dlq": "The run has no dead-letter entry that this action applies to. | "
     "此執行沒有可套用此操作的死信紀錄。",
     "run_submission_incomplete": "The budget decision of the submission was missing and was made now; look at the current "

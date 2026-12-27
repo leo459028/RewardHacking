@@ -308,6 +308,13 @@ AGENT_COMMIT_OUTCOME_UNKNOWN_TOTAL = Counter(
     "Worker results whose commit could not be confirmed or ruled out",
 )
 
+# v1.6.7 D14: ``agent_worker_retries_total`` counts the retries that were scheduled, this one what became of them
+AGENT_RETRY_DISPATCHES_TOTAL = Counter(
+    "agent_retry_dispatches_total",
+    "Automatic retries sent to the workers (dispatched, failed) and polling rounds that failed (round_failed)",
+    ["result"],
+)
+
 # v1.6.2 sandbox runtime: read from the database at scrape time (app/services/verification/metrics.py)
 SANDBOX_JOBS = Gauge("sandbox_jobs", "Sandbox jobs currently stored, by kind and status", ["kind", "status"])
 VERIFICATION_RUNS = Gauge("verification_runs", "Platform re-runs currently stored, by status", ["status"])

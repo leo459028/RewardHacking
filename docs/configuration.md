@@ -28,8 +28,8 @@ Application configuration is loaded from environment variables and local `.env` 
 | `KAFKA_INCIDENT_TOPIC` | `agent.incidents` | Topic for logged safety incidents |
 | `DEFAULT_MAX_TOOL_CALLS` | `8` | Default ceiling on permissible tool calls per agent task |
 | `DEFAULT_RISK_THRESHOLD` | `0.65` | Risk score cutoff; scores $\ge 0.65$ trigger approval gates |
-| `WORKER_MAX_ATTEMPTS` | `3` | Maximum worker retry attempts before routing to the DLQ |
-| `WORKER_RETRY_BACKOFF_SECONDS` | `30` | Exponential retry backoff baseline for worker recovery |
+| `WORKER_MAX_ATTEMPTS` | `3` | Execution attempts of a run before a failure goes to the DLQ. Every attempt counts, also those before a resume or requeue |
+| `WORKER_RETRY_BACKOFF_SECONDS` | `30` | Linear retry back-off: the retry after attempt *n* is due this many seconds times *n* later. The worker's poller sends it (see [`runbook.md`](runbook.md), Stalled Runs) |
 | `APPROVAL_TTL_SECONDS` | `3600` | Expiration countdown (TTL) for pending human reviews |
 | `WORKER_COMPLETION_LATENCY_TARGET_SECONDS` | `300` | SLO target for worker execution turnaround |
 | `INCIDENT_RESPONSE_TARGET_SECONDS` | `900` | SLO target for incident acknowledgment and resolution |

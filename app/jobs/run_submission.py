@@ -18,6 +18,8 @@ Output is one JSON object. Exit codes:
     0  done, or nothing to do (the decision exists already)
     1  not applicable: the run is undecided, finished, denied, being executed or held by its review
     2  refused input, nothing was changed; the JSON carries the error code
+    3  the command failed, for example without a database; with ``--apply`` the result may be unknown: repeat the command
+       without ``--apply`` to see it
 
     docker compose exec -T api python -m app.jobs.run_submission list
 """
@@ -45,6 +47,7 @@ from app.services.run_transitions import current_plan, review_holds, submission_
 
 EXIT_NOT_APPLICABLE = 1
 EXIT_REFUSED = 2
+EXIT_FAILED = 3
 MAX_REVIEWER_LENGTH = 128
 MAX_REASON_LENGTH = 2000
 LIST_CHUNK = 500
@@ -172,7 +175,6 @@ def main(
     state_store: RunStateStore | None = None,
 ) -> int:
     args = build_parser().parse_args(argv)
-    settings = settings or get_settings()
 
     async def _run() -> tuple[int, dict[str, Any]]:
         if session_factory is not None and state_store is not None:
@@ -180,15 +182,20 @@ def main(
         from app.infra import postgres
         from app.infra.redis import get_redis
 
-        postgres.init_engine(settings)
-        redis = get_redis(settings)
+        current = settings or get_settings()  # inside the try below: an invalid setting is quoted in its error
+        postgres.init_engine(current)
+        redis = get_redis(current)
         try:
             return await run_command(args, postgres.SessionLocal, RedisRunStateStore(redis))
         finally:
             await redis.aclose()
             await postgres.close_engine()
 
-    code, payload = asyncio.run(_run())
+    try:
+        code, payload = asyncio.run(_run())
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - only the type: the text of an error can quote a row
+        message = f"The command failed ({type(exc).__name__}). Repeat it without --apply to see the current state."
+        code, payload = EXIT_FAILED, {"action": args.command, "error": {"code": "run_submission_job_failed", "message": message}}
     sys.stdout.write(json.dumps(payload, sort_keys=True) + "\n")
     return code
 

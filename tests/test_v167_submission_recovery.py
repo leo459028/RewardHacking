@@ -6,6 +6,7 @@ before it, like a resume; a run without a plan is decided like the others; ``lis
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -117,6 +118,57 @@ def test_an_approved_run_executes_after_a_confirmation(world: World, cli, status
     assert [item["key"] for item in world.client.event_publisher.events] == [run_id]
     assert work(world.client, world.session_factory, run_id) == "completed"
     assert attempt_statuses(world, run_id) == [ended, "completed"] and dlq_check(world)[1] == 0
+
+
+@pytest.mark.parametrize("status", ["queued", "failed", "awaiting_approval"])
+def test_a_new_wait_for_approval_gets_a_new_request(world: World, cli, status):  # noqa: F811
+    """An overdue request of an earlier wait would deny the run at the next sweep, before anyone could decide."""
+    run_id = old_run(world, status)
+    past = datetime.now(timezone.utc) - timedelta(days=2)
+    add(world.session_factory, ApprovalEvent(run_id=run_id, status="pending", expires_at=past), policy(world.a.tenant_id, "require_approval"))
+    assert cli(*confirm(run_id, "--apply"))[1]["status"] == "awaiting_approval"
+    same_wait = status == "awaiting_approval"  # nobody answered in time, so the sweep still ends it
+    rows = sorted(world.rows(ApprovalEvent, run_id=run_id), key=lambda row: row.id)
+    assert len(rows) == (1 if same_wait else 2)
+    shown = world.row(AgentRun, run_id=run_id).evaluation_summary["approval"]
+    limit = datetime.fromisoformat(shown["expires_at"]).replace(tzinfo=None)
+    assert shown["expired"] is same_wait and limit == rows[-1].expires_at.replace(tzinfo=None)
+    response = world.call("operator", "POST", "/v1/approvals/expire-stale")
+    assert response.json()["run_ids"] == ([run_id] if same_wait else [])
+    assert world.row(AgentRun, run_id=run_id).status == ("denied" if same_wait else "awaiting_approval")
+
+
+# --- a command that fails ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", ["list", "confirm"])
+def test_a_failure_is_not_reported_as_not_applicable(world: World, monkeypatch, capsys, command):  # noqa: F811
+    run_id = old_run(world)
+
+    async def broken(*args: Any, **kwargs: Any):
+        raise RuntimeError("DETAIL: secret-row-content")
+
+    monkeypatch.setattr(job, "submission_states" if command == "list" else "confirm_submission", broken)
+    capsys.readouterr()
+    argv = ["list"] if command == "list" else confirm(run_id, "--apply")
+    code = job.main(argv, session_factory=world.session_factory, state_store=world.client.state_store)
+    out, err = capsys.readouterr()
+    body = json.loads(out)
+    assert code == 3 and "secret-row-content" not in out + err
+    assert body["action"] == command and body["error"]["code"] == "run_submission_job_failed"
+    assert "RuntimeError" in body["error"]["message"]
+
+
+def test_an_invalid_setting_is_a_failure_too(monkeypatch, capsys):
+    monkeypatch.setenv("APPROVAL_TTL_SECONDS", "secret-setting")
+    get_settings.cache_clear()
+    try:
+        code = job.main(["list"])
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+    out, err = capsys.readouterr()
+    assert code == 3 and json.loads(out)["error"]["code"] == "run_submission_job_failed" and "secret-setting" not in out + err
 
 
 # --- a run without a plan ---------------------------------------------------------------------------------------------

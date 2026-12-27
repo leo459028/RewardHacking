@@ -390,17 +390,19 @@ async def apply_budget_enforcement_to_run(
 
     if outcome.decision == "require_approval":
         reason = outcome.reason or "Budget policy requires human approval before execution."
+        already_waiting = run.status == "awaiting_approval"
         run.status = "awaiting_approval"
         run.decision_reason = reason
         run.requires_human_review = True
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=get_settings().approval_ttl_seconds)
         existing_approval = await session.scalar(
-            select(ApprovalEvent).where(
-                ApprovalEvent.run_id == run.run_id,
-                ApprovalEvent.status == "pending",
-            )
+            select(ApprovalEvent)
+            .where(ApprovalEvent.run_id == run.run_id, ApprovalEvent.status == "pending")
+            .order_by(ApprovalEvent.id.desc())
+            .limit(1)
         )
-        if existing_approval is None:
+        # v1.6.7: a request from an earlier wait may be overdue already, so a new wait gets a request of its own.
+        if existing_approval is None or not already_waiting:
             existing_approval = ApprovalEvent(
                 run_id=run.run_id,
                 status="pending",
@@ -411,6 +413,10 @@ async def apply_budget_enforcement_to_run(
             )
             session.add(existing_approval)
             await session.flush()
+        elif existing_approval.expires_at is not None:  # the summary shows the time limit of the request it reuses
+            expires_at = existing_approval.expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
         approval_id_str = f"appr_{existing_approval.id}"
         for violation in outcome.violations:
             if violation.decision == "require_approval":
@@ -451,7 +457,7 @@ async def apply_budget_enforcement_to_run(
             "reviewer": "",
             "reason": reason,
             "expires_at": expires_at.isoformat(),
-            "expired": False,
+            "expired": expires_at <= datetime.now(timezone.utc),
         }
         if result is not None and hasattr(result, "response"):
             result.response.status = "awaiting_approval"

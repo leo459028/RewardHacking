@@ -122,7 +122,9 @@ flowchart LR
 ### 5. Event Bus & Asynchronous Worker (`app/workers/`)
 - Uses Kafka topic `agent.requests` to decouple API ingress from long-running agent tool invocations.
 - Background worker consumes queued runs, reconstructs the execution context, re-verifies policies, and executes bounded tools.
-- Implements exponential backoff retries and Dead Letter Queue (DLQ) routing for exhausted attempts.
+- A message only wakes a worker; it carries no right to execute. The worker locks the run and decides from the database (`app/services/run_transitions.py`): the run is `queued`, its post-execution review does not hold it, the budget decision of its submission is known, and an automatic retry is inside its time window. The claim is a `running` attempt, and a result is saved only while that attempt still owns the run.
+- A failed execution is retried with a linear back-off (`WORKER_RETRY_BACKOFF_SECONDS` times the attempt number) until `WORKER_MAX_ATTEMPTS`, then goes to the Dead Letter Queue (DLQ).
+- A poller in the worker process (`app/workers/retry_dispatcher.py`) looks every 5 seconds for due retries and sends at most 50 per round. A retry more than 24 hours late is not executed automatically: a person decides. Runs that nothing moves are listed on `/dashboard/worker` (see [`runbook.md`](runbook.md), Stalled Runs).
 
 ### 6. Bounded Tool Executor, Sandbox Layer & Circuit Breakers (`app/services/executor.py`, `app/services/sandbox/`)
 - Enforces strict constraints on tool invocation count (`max_tool_calls`), timeout limits, and permitted tool lists.

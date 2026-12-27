@@ -58,6 +58,7 @@ from app.services.run_transitions import (
     saved_result,
     still_owner,
 )
+from app.workers.retry_dispatcher import retry_dispatcher
 
 logger = logging.getLogger(__name__)
 
@@ -466,17 +467,18 @@ async def run_worker() -> None:
     )
     await consumer.start()
     try:
-        async for message in consumer:
-            if postgres.SessionLocal is None:
-                raise RuntimeError("SessionLocal is not initialized")
-            await process_message(
-                message.value,
-                message.headers,
-                session_factory=postgres.SessionLocal,
-                state_store=state_store,
-                event_publisher=event_publisher,
-                topic=settings.kafka_request_topic,
-            )
+        if postgres.SessionLocal is None:
+            raise RuntimeError("SessionLocal is not initialized")
+        async with retry_dispatcher(postgres.SessionLocal, event_publisher):  # v1.6.7 D14
+            async for message in consumer:
+                await process_message(
+                    message.value,
+                    message.headers,
+                    session_factory=postgres.SessionLocal,
+                    state_store=state_store,
+                    event_publisher=event_publisher,
+                    topic=settings.kafka_request_topic,
+                )
     finally:
         await consumer.stop()
         await close_engine()

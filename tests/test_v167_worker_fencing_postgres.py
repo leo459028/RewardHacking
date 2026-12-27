@@ -8,6 +8,7 @@ A race counts only when it happened: the second side is seen waiting for the row
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -719,8 +720,8 @@ def test_t56_without_an_answer_nothing_more_is_written(client, session_factory, 
     (record,) = [item for item in caplog.records if "commit outcome unknown" in item.getMessage()]
     message = record.getMessage()
     assert run_id in message and "attempt " in message and "Crash" in message and "secret row" not in message
-    expected = {"lock_timeout": "DBAPIError", "error": "ConnectionError", "hangs": "TimeoutError"}[check]
-    assert f"check failed with {expected}" in message
+    expected = {"lock_timeout": pg.LOCK_TIMEOUT_ERRORS, "error": {"ConnectionError"}, "hangs": {"TimeoutError"}}[check]
+    assert re.search(r"check failed with (\w+)", message).group(1) in expected
     actions = {"token lease copy", "judge triage"} if status == "review_required" else {"tool breaker count"}
     assert {name for name in ("token lease copy", "judge triage", "tool breaker count") if name in message} == actions
     assert "run state display" in message and "event publication" in message and "still running" not in message

@@ -94,9 +94,69 @@ scrape_configs:
 - **Mitigation Steps**:
   1. Query DLQ records: `GET /v1/worker/dlq` or open `/dashboard/worker`. Since `v1.6.6` a key without a platform role sees and handles only its own tenant's runs, here and in `POST /v1/approvals/expire-stale`.
   2. Inspect the failure reason and tool transcript on the Run Detail page (`/dashboard/runs/{run_id}`).
-  3. If transient tool issues have resolved, click **Requeue Run** on `/dashboard/worker` (`POST /v1/worker/dlq/{run_id}/requeue`) or resume from checkpoint via `/dashboard/runs/{run_id}` (`POST /v1/runs/{run_id}/resume`).
+  3. If transient tool issues have resolved, click **Requeue Run** on `/dashboard/worker` (`POST /v1/worker/dlq/{run_id}/requeue`) or resume from checkpoint via `/dashboard/runs/{run_id}` (`POST /v1/runs/{run_id}/resume`). Earlier attempts still count, so a run that has used up `WORKER_MAX_ATTEMPTS` goes back to the DLQ on its next failure.
   4. If the failure is permanently triaged, click **Resolve DLQ** (`POST /v1/worker/dlq/{run_id}/resolve`) to clear the `worker_dlq` readiness gate.
   5. For stale pending approvals blocking the `expired_approvals` check, click **Expire Stale Approvals** on `/dashboard/approvals` (`POST /v1/approvals/expire-stale`).
+
+---
+
+### 2a. Stalled Runs (`v1.6.7`)
+
+**How retries work.** A failed execution puts the run back to `queued`. The retry is due 30 seconds after attempt 1 and 60 seconds after attempt 2 (`WORKER_RETRY_BACKOFF_SECONDS` times the attempt number). After `WORKER_MAX_ATTEMPTS` (default: 3) the run is `failed` and in the DLQ. A poller inside the worker process looks every 5 seconds and sends at most 50 due retries per round, so no worker means no retries. A retry more than 24 hours late is never sent or executed automatically. A message only wakes a worker: the database decides whether the run may execute, so a duplicate or late message does not execute a run twice.
+
+**The list.** `/dashboard/worker` shows under *Stalled runs* the total and the 20 that wait longest. It holds `queued` runs that are 5 minutes or more past their due time (runs still in back-off are not listed) and `running` runs claimed more than 15 minutes ago. The Operations check `stalled_runs` warns while the list is not empty and fails once a run has stalled for more than 24 hours.
+
+| Reason shown | What to do |
+| --- | --- |
+| Queued, but no worker has taken it; its message may be lost. | Check the worker and Kafka (`docker compose logs worker`). A backlog clears by itself; otherwise **Resume**. |
+| Its automatic retry is due and was not sent. | Check the worker's log and Kafka: the poller sends it once they work again. To run it now, **Resume**. |
+| Its automatic retry was sent, but no worker has taken it. | The poller does not send it again. Check the worker and Kafka, then **Resume**. |
+| Its automatic retry is more than 24 hours late and is not executed any more. | Decide whether the old request should still run. If so, **Resume**. If not, leave it: the list offers no action that closes it. |
+| Its worker has not finished for more than 15 minutes and was probably interrupted. | Check the worker, then **Resume**. A result that the old execution still returns is discarded (governance event `run.result_discarded`). |
+
+A row that cannot be resumed shows the reason instead of the button: a post-execution review holds the run (decide the review), its budget decision is missing (open the run and resume it, which makes the decision first, then act on the new status), or the decision cannot be verified (2b).
+
+**Resume, requeue, resolve.**
+
+- **Resume** (the list, Run Detail, or `POST /v1/runs/{run_id}/resume`): for a `failed` or `queued` run, or a `running` one claimed more than 15 minutes ago. It queues the run again, closes its open attempts and sends a new message. It does not wait for the back-off, and the 24-hour limit does not apply.
+- **Requeue Run** (`POST /v1/worker/dlq/{run_id}/requeue`): the same for a `failed` run with a DLQ entry.
+- **Resolve DLQ** (`POST /v1/worker/dlq/{run_id}/resolve`): closes the DLQ entry and executes nothing. The run keeps its status; its token lease is released only if the run is `failed`. A run that is no longer `failed` but still has a DLQ entry offers only this.
+
+A refused action answers `409` with a code: `run_under_review`, `run_not_resumable`, `run_not_in_dlq`, `run_submission_incomplete` (the missing budget decision was made now; look at the status and repeat if it still applies) or `run_submission_unverified` (2b).
+
+---
+
+### 2b. Budget Decisions of Older Runs (`v1.6.7`)
+
+A run from before `v1.6.7` may lack a verifiable budget decision, for example when its submission was interrupted, or when it was resumed, approved or requeued before the upgrade and has not finished. Such a run is not executed until the decision is made or confirmed. The command prints one JSON object:
+
+```bash
+docker compose exec -T api python -m app.jobs.run_submission list
+docker compose exec -T api python -m app.jobs.run_submission confirm --run <run_id> --reviewer <name> --reason <text>
+docker compose exec -T api python -m app.jobs.run_submission confirm --run <run_id> --reviewer <name> --reason <text> --apply
+```
+
+- `list` (read-only, `--tenant <id>` optional) shows the open runs without a verified decision. `undecided` runs have no ledger rows: the next resume, requeue or approval makes the decision first. `unverified` runs have ledger rows but nothing shows a decision: confirm them. Runs held by their review are only counted (`held_by_review`).
+- `confirm` without `--apply` changes nothing. It shows the run's usage and cost rows and the estimates the platform would have recorded; compare them.
+- `confirm --apply` decides the budget on the existing rows (allowed, approval needed or denied), adds no usage or cost row, and records the decision and the `run.submission_confirmed` event. Nothing is executed: resume, requeue or approve the run afterwards. An interrupted `running` run is put back to `queued` first.
+- Exit codes: `0` done or nothing to do; `1` not applicable (the run is undecided, finished, denied, being executed or held by its review); `2` input refused, nothing changed; `3` the command failed, for example without a database (the JSON names only the error type). After a failed `confirm --apply` the result may be unknown: run `confirm` without `--apply` to see it.
+
+---
+
+### 2c. Run Status and Review Consistency (`v1.6.7`)
+
+The job lists and restores affected records: runs whose status does not match their post-execution review. It prints one JSON object without run content.
+
+```bash
+docker compose exec -T api python -m app.jobs.run_integrity list
+docker compose exec -T api python -m app.jobs.run_integrity restore
+docker compose exec -T api python -m app.jobs.run_integrity restore --apply --preview <sha256>
+```
+
+- `list` is read-only. `restore` without `--apply` writes nothing: for each run it shows the current status, the status its reviews ask for, those reviews and what would happen, then the SHA-256 of the preview.
+- `restore --apply --preview <sha256>` sets those runs to `review_required` or `rejected`, closes their open attempts (DLQ entries only for `rejected`) and records `run.review_state_restored`. It changes no review and dispatches nothing. If the affected records differ from the preview, nothing is written (`preview_outdated`): read a new preview.
+- A run is skipped with a reason when it needs no restore or cannot have one now, for example while it is still executing. A conflict (an undecided review next to a confirmed one) is never restored: decide the review. Runs under `unknown` have no known commit result: read a new preview.
+- Exit codes: `0` done (`restore`: every run can be or was restored); `1` a run is skipped, unknown or in conflict, or the job was interrupted; `2` refused or the job could not run.
 
 ---
 

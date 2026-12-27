@@ -42,7 +42,7 @@ from tests.v166_fixtures import (
 
 UNDER_REVIEW = (
     "The run is held by its post-execution review; see its review page. | 此執行受事後審查限制，請查看審查頁面。")
-NOT_RESUMABLE = "Only a failed or queued run can be resumed. | 只有失敗或排隊中的執行可以恢復。"
+NOT_RESUMABLE = "Only a failed or queued run, or one that has been running for more than 15 minutes, can be resumed. | 只有失敗、排隊中，或執行超過 15 分鐘的執行可以恢復。"
 NOT_IN_DLQ = "The run has no dead-letter entry that this action applies to. | 此執行沒有可套用此操作的死信紀錄。"
 
 

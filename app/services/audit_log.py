@@ -816,7 +816,10 @@ async def apply_approval_decision(
 
 
 async def expire_stale_approvals(session: AsyncSession, *, tenant_id: str | None = None) -> list[str]:
-    """Expire overdue approvals and deny their runs; ``tenant_id`` limits it to one tenant (v1.6.6 D5a), None = all."""
+    """Expire overdue approvals and deny their runs; ``tenant_id`` limits it to one tenant (v1.6.6 D5a), None = all.
+
+    A run that waits again, for example a retry that meets an open tool breaker, has a request of its own: only its
+    newest one decides whether the run is denied (v1.6.7)."""
     now = datetime.now(timezone.utc)
     stale = (ApprovalEvent.status == "pending", (ApprovalEvent.expired.is_(True)) | (ApprovalEvent.expires_at <= now))
     stmt = select(ApprovalEvent.run_id).where(*stale).distinct()
@@ -829,13 +832,16 @@ async def expire_stale_approvals(session: AsyncSession, *, tenant_id: str | None
         run = await lock_run(session, run_id)
         events = select(ApprovalEvent).where(ApprovalEvent.run_id == run_id, *stale).order_by(ApprovalEvent.id)
         stale_events = list((await session.scalars(events.execution_options(populate_existing=True))).all())
+        pending = select(ApprovalEvent.id).where(ApprovalEvent.run_id == run_id, ApprovalEvent.status == "pending")
+        newest_id = await session.scalar(pending.order_by(ApprovalEvent.id.desc()).limit(1))
+        overdue = any(event.id == newest_id for event in stale_events)
         for event in stale_events:
             event.expired = True
             event.status = "expired"
             if not event.reviewer:
                 event.reviewer = "system_ttl_sweeper"
             audit_chain.track(session, audit_chain.APPROVAL_DECISION, event)  # v1.6.1: the TTL expiry is a decision too
-        if stale_events and run is not None and run.status == "awaiting_approval":
+        if overdue and run is not None and run.status == "awaiting_approval":
             await current_plan(session, run_id)
             reason = "Approval TTL expired without reviewer decision."
             run.status = "denied"

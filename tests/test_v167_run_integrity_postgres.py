@@ -544,7 +544,10 @@ def test_the_check_waits_for_a_commit_that_is_still_ending(migrated_dsn, monkeyp
         return run_id, done, await state(factory, run_id)
 
     run_id, done, end = _run(migrated_dsn, scenario)
-    unknown = [{"run_id": run_id, "error": "DBAPIError"}]
-    expected = restored_from(run_id, "completed", "review_required")
-    assert done == (expected if in_time else {"restored": [], "skipped": [], "unknown": unknown})
+    if in_time:
+        assert done == restored_from(run_id, "completed", "review_required")
+    else:
+        (unknown,) = done.pop("unknown")
+        assert done == {"restored": [], "skipped": []}
+        assert unknown.pop("error") in pg.LOCK_TIMEOUT_ERRORS and unknown == {"run_id": run_id}
     assert (end.status, end.events) == ("review_required", [RESTORED])

@@ -7,7 +7,7 @@
 [![Code Style](https://img.shields.io/badge/Code%20Style-Ruff-000000.svg)](https://github.com/astral-sh/ruff)
 [![Docker Ready](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](docker-compose.yml)
 
-A production-grade, open-source runtime safety guardrail, human-in-the-loop governance control plane, and FinOps cost ledger designed specifically for **autonomous AI agents** (coding agents, DevOps bots, data query agents, and workflow automations).
+An open-source runtime safety guardrail, human-in-the-loop governance control plane, and FinOps cost ledger designed specifically for **autonomous AI agents** (coding agents, DevOps bots, data query agents, and workflow automations). Agent tools are simulated at present: the bounded executor records each tool call and does not run it.
 
 ---
 
@@ -164,7 +164,7 @@ flowchart TD
    - Supports `approve_once`, `deny`, and `request_changes` with reviewer identity and audit trails.
 4. **Asynchronous Bounded Execution & Worker DLQ**
    - Decoupled via Kafka (`agent.requests`).
-   - Retries with exponential backoff and Dead Letter Queue (DLQ) tracking (`/dashboard/worker`).
+   - Retries with linear back-off and Dead Letter Queue (DLQ) tracking (`/dashboard/worker`).
 5. **Traceability, Replay Bundles & Checkpoints**
    - End-to-end `X-Trace-Id` propagation across requests, execution plans, and step logs.
    - Self-contained Replay Bundles (`GET /v1/runs/{run_id}/replay-bundle`) for independent audits.
