@@ -595,6 +595,8 @@ def _pg_run(dsn: str, scenario):
 async def _wait_for_lock(engine, pid: int) -> None:
     deadline = asyncio.get_running_loop().time() + 15
     async with engine.connect() as connection:
+        # Within one transaction the server repeats the activity it returned first, so every look is its own transaction.
+        connection = await connection.execution_options(isolation_level="AUTOCOMMIT")
         while await connection.scalar(text("SELECT wait_event_type FROM pg_stat_activity WHERE pid = :pid"), {"pid": pid}) != "Lock":
             assert asyncio.get_running_loop().time() < deadline, "the second revocation never waited for the first"
             await asyncio.sleep(0.05)
