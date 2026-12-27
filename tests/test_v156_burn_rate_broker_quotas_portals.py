@@ -406,6 +406,7 @@ def test_v156_resume_and_requeue_reacquire_leases_and_running_release_409(
     assert conflict_res.status_code == 409
 
 
+@pytest.mark.usefixtures("pinned_quota_clock")
 def test_v156_user_request_quota_and_tool_call_quota_enforcement(
     client, low_risk_payload, monkeypatch
 ):

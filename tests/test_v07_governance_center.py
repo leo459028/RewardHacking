@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.api.deps import get_event_publisher, get_state_store
@@ -173,6 +174,7 @@ def test_role_and_tenant_scope_are_enforced(monkeypatch, session_factory, low_ri
         assert mismatched.json()["error"]["code"] == "tenant_mismatch"
 
 
+@pytest.mark.usefixtures("pinned_quota_clock")
 def test_tenant_quota_settings_override_global_limits(monkeypatch, session_factory, low_risk_payload):
     reset_v07_settings(
         monkeypatch,

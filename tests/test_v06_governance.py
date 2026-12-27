@@ -4,6 +4,7 @@ import asyncio
 import base64
 from contextlib import contextmanager
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.api.deps import get_event_publisher, get_state_store
@@ -114,6 +115,7 @@ def test_api_key_auth_assigns_tenant_and_rejects_invalid_access(monkeypatch, ses
         assert detail.json()["tenant_id"] == "tenant-a"
 
 
+@pytest.mark.usefixtures("pinned_quota_clock")
 def test_request_quota_returns_429_and_records_governance_event(
     monkeypatch,
     session_factory,
