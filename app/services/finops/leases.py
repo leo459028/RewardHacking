@@ -67,6 +67,16 @@ async def apply_lease_effects(session: AsyncSession, state_store: RunStateStore 
             logger.exception("the lease copy was not updated after the commit (%s)", method)
 
 
+def recorded_lease_effects(session: AsyncSession) -> list[Any]:
+    """The lease changes that wait for the commit; a rollback drops them from the session."""
+    return list(session.info.get(_LEASE_EFFECTS, []))
+
+
+def restore_lease_effects(session: AsyncSession, effects: list[Any]) -> None:
+    """Put them back after a commit that turned out to be saved although its answer was lost (v1.6.7 D25)."""
+    session.info[_LEASE_EFFECTS] = list(effects)
+
+
 @event.listens_for(Session, "after_rollback")
 def _drop_lease_effects(session: Session) -> None:
     session.info.pop(_LEASE_EFFECTS, None)

@@ -302,6 +302,12 @@ AGENT_POST_COMMIT_REDIS_FAILURES_TOTAL = Counter(
     ["action"],
 )
 
+# v1.6.7 D25: neither the commit of a worker's result nor the check after it gave an answer
+AGENT_COMMIT_OUTCOME_UNKNOWN_TOTAL = Counter(
+    "agent_commit_outcome_unknown_total",
+    "Worker results whose commit could not be confirmed or ruled out",
+)
+
 # v1.6.2 sandbox runtime: read from the database at scrape time (app/services/verification/metrics.py)
 SANDBOX_JOBS = Gauge("sandbox_jobs", "Sandbox jobs currently stored, by kind and status", ["kind", "status"])
 VERIFICATION_RUNS = Gauge("verification_runs", "Platform re-runs currently stored, by status", ["status"])

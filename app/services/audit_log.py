@@ -192,36 +192,6 @@ async def _persist_approval_required(
     )
 
 
-async def persist_worker_attempt(
-    session: AsyncSession,
-    *,
-    run_id: str,
-    attempt_number: int,
-    status: str,
-    failure_reason: str = "",
-    next_retry_at: datetime | None = None,
-) -> WorkerAttempt:
-    attempt = WorkerAttempt(
-        run_id=run_id,
-        attempt_number=attempt_number,
-        status=status,
-        failure_reason=failure_reason,
-        next_retry_at=next_retry_at,
-    )
-    session.add(attempt)
-    await session.flush()
-    return attempt
-
-
-async def worker_attempt_count(session: AsyncSession, run_id: str) -> int:
-    return (
-        await session.scalar(
-            select(func.count()).select_from(WorkerAttempt).where(WorkerAttempt.run_id == run_id)
-        )
-        or 0
-    )
-
-
 async def list_worker_attempts(
     session: AsyncSession,
     *,
@@ -328,6 +298,14 @@ async def _triage_after_commit(session: AsyncSession, review: EvaluationReview |
     from app.services.judge_background import dispatch_triage
 
     await dispatch_triage(session, review, get_settings())
+
+
+async def triage_saved_review(session: AsyncSession, review_id: str) -> None:
+    """Triage a review after the caller's commit (v1.6.7 D25), on its current row: it may be decided by now."""
+    stmt = select(EvaluationReview).where(EvaluationReview.review_id == review_id)
+    review = await session.scalar(stmt.execution_options(populate_existing=True))
+    if review is not None and review.status in ("open", "needs_info"):
+        await _triage_after_commit(session, review)
 
 
 async def list_evaluation_results(
@@ -585,7 +563,10 @@ async def update_orchestration_result(
     run: AgentRun,
     request: AgentRequest,
     result: OrchestrationResult,
+    *,
+    commit: bool = True,
 ) -> AgentRun:
+    """Store the result of an execution. ``commit`` as in ``persist_orchestration_result``."""
     response = result.response
     summary = dict(result.evaluation_summary)
     await _persist_approval_required(session, request, result, summary)
@@ -611,6 +592,9 @@ async def update_orchestration_result(
     await persist_tool_executions(session, run_id=response.run_id, summary=summary)
     review = await persist_evaluation_result(session, request=request, result=result)
 
+    if not commit:
+        await session.flush()
+        return run
     await session.commit()
     await _triage_after_commit(session, review)
     await session.refresh(run)

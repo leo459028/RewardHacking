@@ -207,6 +207,12 @@ def test_t10_the_worker_page_asks_the_database_as_often_for_many_runs(world: Wor
     assert statements() == one
 
 
+def test_t10_the_worker_page_opens_with_a_dead_letter_of_a_running_run(world: World):
+    run_id = make_run(world, "running", dead=True)
+    page = world.client.get("/dashboard/worker")
+    assert page.status_code == 200 and forms(dlq_row(page.text, run_id)) == {f"/dashboard/worker/dlq/{run_id}/resolve"}
+
+
 def test_t10_a_refusal_page_escapes_what_it_shows():
     page = runs.refusal_page('<b>"', "<i>", '/x"><script>').body.decode()
     assert "<b>" not in page and "<i>" not in page and "<script>" not in page

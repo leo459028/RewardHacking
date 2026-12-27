@@ -224,8 +224,26 @@ def test_t01_the_rule_function_agrees_with_the_api(action):
                 if reviews in HOLDING:
                     hold = "review_required" if any(item[0] != "closed" for item in REVIEWS[reviews]) else "rejected"
                 attempts = [SimpleNamespace(status="completed"), *([SimpleNamespace(status="dlq")] if dead else [])]
-                answer = rules.allowed_actions(SimpleNamespace(status=status), attempts, hold=hold)
+                answer = rules.allowed_actions(SimpleNamespace(status=status, updated_at=NOW), attempts, hold=hold)
                 assert set(answer) == set(PATHS) and answer[action] == expected_code(action, status, reviews, dead)
+
+
+@pytest.mark.parametrize("reviews", REVIEWS)
+def test_t01_a_stalled_running_run_can_be_resumed_unless_a_review_holds_it(world: World, reviews):
+    """``STATUSES`` covers a run that was claimed just now; this one was claimed 16 minutes ago."""
+    world.create("governance_event", world.a)  # the audit chain has its first entry
+    run_id = make_run(world, "running", reviews)
+    claimed = datetime.now(timezone.utc) - timedelta(minutes=16)
+    world_update(world, update(WorkerAttempt).where(WorkerAttempt.run_id == run_id).values(created_at=claimed))
+    before = world.snapshot(*TABLES)
+    if reviews in HOLDING:
+        assert code_of(send(world, "resume", run_id)) == (409, "run_under_review")
+        assert_only_the_refusal_event(world, before, run_id, "resume", "running", "run_under_review")
+        return
+    assert send(world, "resume", run_id).status_code == 200
+    run = world.row(AgentRun, run_id=run_id)
+    assert (run.status, run.result["response"]["status"], attempt_statuses(world, run_id)) == ("queued", "queued", ["superseded"])
+    assert world.row(GovernanceEvent, run_id=run_id).details["from_status"] == "running"
 
 
 # --- T02 --------------------------------------------------------------------------------------------------------------

@@ -41,7 +41,8 @@ async def dashboard_worker(request: Request, session: AsyncSession = Depends(get
     entries: dict[str, list] = {}
     for item in dlq:
         entries.setdefault(item.run_id, []).append(item)
-    runs = {row.run_id: row for row in await session.execute(select(AgentRun.run_id, AgentRun.status).where(AgentRun.run_id.in_(list(entries))))}
+    columns = select(AgentRun.run_id, AgentRun.status, AgentRun.updated_at)  # what the rules read, without the stored JSON
+    runs = {row.run_id: row for row in await session.execute(columns.where(AgentRun.run_id.in_(list(entries))))}
     holds = await review_holds(session, runs)
     dlq_actions = {  # of a missing run only the leftover entry can still be closed
         run_id: allowed_actions(runs[run_id], items, hold=holds[run_id]) if run_id in runs else {"requeue": "run_missing", "resolve": ""}

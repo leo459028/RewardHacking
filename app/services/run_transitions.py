@@ -4,6 +4,8 @@
   chain (whose advisory lock is taken just before commit). Rows are read again after the lock (D26).
 - A review comes before the status: a run with an undecided review, or whose latest decision confirmed the finding,
   is neither resumed nor requeued (D3).
+- Only a ``queued`` run is executed, by the worker that claimed it: the claim adds a ``running`` attempt, and its ID
+  shows until the end whose execution it is (D24, D25).
 - A refusal saves nothing of the request, only one governance event in a transaction of its own (D7).
 
 This module imports models and infrastructure only. ``outcomes`` and ``review_queue`` use it, and they may not reach
@@ -43,7 +45,8 @@ _MESSAGES = {
 }
 
 HELD_STATUSES = ("review_required", "rejected")
-RESUMABLE_STATUSES = ("failed", "queued")  # v1.6.7 D2: ``running`` stays refused until executions carry a claim
+RESUMABLE_STATUSES = ("failed", "queued")  # v1.6.7 D2: and ``running``, once it is stalled
+STALLED_AFTER = timedelta(minutes=15)  # v1.6.7 D2
 RETRY_STATUSES = ("retry_scheduled", "retry_dispatched")
 MAX_RETRY_DELAY = timedelta(hours=24)  # v1.6.7 D27
 
@@ -145,10 +148,12 @@ def _hold(rows: list[Any]) -> str | None:
 
 def allowed_actions(run: AgentRun, attempts: Iterable[WorkerAttempt], *, hold: str | None) -> dict[str, str]:
     """Each action with its refusal code, "" when it is allowed (v1.6.7 D2, D3, D6)."""
+    attempts = list(attempts)
+    stalled = run.status == "running" and _now() - running_since(run, attempts) > STALLED_AFTER
     dead = any(attempt.status == "dlq" for attempt in attempts)
     held = hold is not None or run.status in HELD_STATUSES
     return {
-        "resume": RUN_UNDER_REVIEW if held else "" if run.status in RESUMABLE_STATUSES else RUN_NOT_RESUMABLE,
+        "resume": RUN_UNDER_REVIEW if held else "" if stalled or run.status in RESUMABLE_STATUSES else RUN_NOT_RESUMABLE,
         "requeue": RUN_UNDER_REVIEW if held else "" if run.status == "failed" and dead else RUN_NOT_IN_DLQ,
         "resolve": "" if dead else RUN_NOT_IN_DLQ,  # does not make the run execute, so a review does not matter
     }
@@ -209,13 +214,120 @@ def _add_event(
     )
 
 
-async def close_open_attempts(session: AsyncSession, run_id: str) -> None:
-    """End every earlier attempt when new work replaces it (v1.6.7 D28). The caller holds the run lock."""
+async def close_open_attempts(session: AsyncSession, run_id: str, *, dead_letters: bool = True) -> None:
+    """End every earlier attempt when new work replaces it (v1.6.7 D28). The caller holds the run lock.
+
+    ``dead_letters=False`` leaves the dead letters open, for a run that goes back to an undecided review (D4)."""
     for attempt in await _attempts(session, run_id):
         if attempt.status == "dlq":
-            attempt.status = "requeued"
+            if dead_letters:
+                attempt.status = "requeued"
         elif attempt.status == "running" or attempt.status in RETRY_STATUSES:
             attempt.status = "superseded"
+
+
+# ---------------------------------------------------------------------------
+# executions (v1.6.7 D24-D27)
+# ---------------------------------------------------------------------------
+
+_WORKER = Actor(key_id="system")
+
+
+@dataclass(frozen=True)
+class Claim:
+    attempt: WorkerAttempt | None  # set: the caller may execute the run
+    automatic: bool = False  # started by an automatic retry; a failure does not count for the tool breaker (D39)
+    held: bool = False  # the run went back to the status its reviews ask for (D4); the caller commits that
+
+
+async def claim_run(session: AsyncSession, run_id: str, *, now: datetime) -> Claim:
+    """Take a queued run for one execution. The caller commits when ``attempt`` or ``held`` is set, else rolls back.
+
+    A message only wakes the worker: whether the run may execute is decided here, on the locked row (D27).
+    """
+    run = await lock_run(session, run_id)
+    if run is None or run.status != "queued":
+        return Claim(None)
+    hold = await review_hold(session, run_id)
+    if hold is not None:
+        apply_hold(run, hold, "Not executed: the post-execution review of this run applies.")
+        await close_open_attempts(session, run_id, dead_letters=hold == "rejected")
+        _add_event(
+            session, "run.review_hold", run_id=run_id, tenant_id=run.tenant_id, action="claim", actor=_WORKER,
+            from_status="queued", to_status=hold, decision="held", reason=run.decision_reason,
+        )
+        return Claim(None, held=True)
+    submission = await submission_state(session, run)
+    # Without a plan the worker executes nothing and asks for approval, so only an unverified ledger stops the claim.
+    if submission == "unverified" or (submission == "undecided" and await current_plan(session, run_id) is not None):
+        return Claim(None)
+    attempts = await _attempts(session, run_id)
+    if retry_window(attempts, now):
+        return Claim(None)
+    latest = _latest(attempts)
+    for attempt in attempts:
+        if attempt.status == "retry_scheduled":
+            attempt.status = "retry_dispatched"
+    claimed = WorkerAttempt(run_id=run_id, attempt_number=len(attempts) + 1, status="running", failure_reason="")
+    session.add(claimed)
+    run.status = "running"
+    await session.flush()
+    return Claim(claimed, automatic=latest is not None and latest.status in RETRY_STATUSES)
+
+
+async def _own_attempt(session: AsyncSession, run_id: str, attempt_id: int) -> tuple[WorkerAttempt | None, bool]:
+    """The attempt, and whether no later one exists. The caller holds the run lock."""
+    attempts = await _attempts(session, run_id)
+    own = next((attempt for attempt in attempts if attempt.id == attempt_id), None)
+    return own, own is not None and own is attempts[-1]
+
+
+async def still_owner(session: AsyncSession, run_id: str, attempt_id: int) -> AgentRun | None:
+    """Lock the run and return it while its execution still belongs to ``attempt_id``; None = discard the result."""
+    run = await lock_run(session, run_id)
+    if run is None or run.status != "running":
+        return None
+    own, _ = await _own_attempt(session, run_id, attempt_id)
+    if own is None or own.status != "running" or await review_hold(session, run_id) is not None:
+        return None
+    return run
+
+
+async def add_discard_event(session: AsyncSession, run_id: str, *, tenant_id: str, attempt_id: int, result_status: str) -> None:
+    """The only trace of a result that came back after its run went on without it. The caller commits."""
+    status = str(await session.scalar(select(AgentRun.status).where(AgentRun.run_id == run_id)) or "")
+    add_governance_event(
+        session,
+        tenant_id=tenant_id or "default",
+        user_id=_WORKER.key_id,
+        run_id=run_id,
+        event_type="run.result_discarded",
+        decision="discarded",
+        reason="The run no longer belongs to this execution.",
+        details={"attempt_id": attempt_id, "result_status": result_status, "run_status": status},
+    )
+
+
+@dataclass(frozen=True)
+class SavedResult:
+    committed: bool
+    run_status: str  # the run's status now
+    current: bool  # nothing has happened to the run since this result
+
+
+async def saved_result(session: AsyncSession, run_id: str, attempt_id: int, *, written: str) -> SavedResult | None:
+    """Whether the result of an execution is in the database, after its commit gave no answer; None = cannot be told.
+
+    The lock comes first: the original transaction may still be finishing, and a plain read would miss it. The answer
+    rests on facts that stay: a saved result has left ``running``, and one that was replaced later kept its failure
+    reason, while an execution that was replaced before it saved anything has none.
+    """
+    run = await lock_run(session, run_id)
+    own, newest = await _own_attempt(session, run_id, attempt_id)
+    if run is None or own is None:
+        return None
+    committed = own.status != "running" and not (own.status == "superseded" and not own.failure_reason)
+    return SavedResult(committed, run.status, committed and newest and own.status == written)
 
 
 # ---------------------------------------------------------------------------

@@ -49,7 +49,9 @@ from app.services.finops.leases import (
     acquire_run_budget_lease,
     apply_lease_effects,
     list_tenant_token_leases,
+    recorded_lease_effects,
     release_run_budget_lease,
+    restore_lease_effects,
     settle_run_budget_lease,
 )
 from app.services.finops.ledger import (
@@ -100,6 +102,8 @@ __all__ = [
     "acquire_run_budget_lease",
     "apply_budget_enforcement_to_run",
     "apply_lease_effects",
+    "recorded_lease_effects",
+    "restore_lease_effects",
     "budget_to_dict",
     "check_amount",
     "check_unit_price",
