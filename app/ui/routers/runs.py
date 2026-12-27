@@ -34,12 +34,15 @@ from app.services.checkpoint import (
 from app.services.finops import run_cost_summary
 from app.services.finops.leases import apply_lease_effects
 from app.services.run_state import RunStateStore
+from app.services.run_submission import require_submission, show_run_state
 from app.services.run_transitions import (
+    RUN_SUBMISSION_UNVERIFIED,
     Actor,
     RunNotFoundError,
     RunTransitionError,
     allowed_actions,
     review_hold,
+    submission_state,
 )
 from app.ui.routes import dashboard_auth, templates
 from app.ui.security import (
@@ -62,6 +65,10 @@ REFUSAL_REASONS = {
     "run_not_resumable": "Only a failed or queued run can be resumed. | 只有失敗或排隊中的執行可以恢復。",
     "run_not_in_dlq": "The run has no dead-letter entry that this action applies to. | "
     "此執行沒有可套用此操作的死信紀錄。",
+    "run_submission_incomplete": "The budget decision of the submission was missing and was made now; look at the current "
+    "status and repeat the action if it still applies. | 此執行提交時尚未完成預算判定，現在已補上；請依目前狀態確認後重新操作。",
+    "run_submission_unverified": "It cannot be verified that the budget of this run was decided; an operator has to check "
+    "and confirm it on the command line. | 無法確認此執行是否做過預算判定，須由維運人員以命令列查核並確認。",
     "run_missing": "The run no longer exists. | 此執行已不存在。",
     "run_currently_running": "The lease of a running run cannot be released. | 執行中的 run 無法釋放租約。",
     "run_not_awaiting_approval": "Only a run that awaits approval can be decided. | 只有等待核准的執行可以決定。",
@@ -148,6 +155,8 @@ async def dashboard_run_detail(
     # v1.6.6 D5a: run IDs in the ledger come from clients; a tenant-bound user sees only the rows of the run's tenant.
     cost_summary = await run_cost_summary(session, run_id=run_id, tenant_id=None if principal_of(request).is_platform else run.tenant_id)
     actions = allowed_actions(run, attempts, hold=await review_hold(session, run_id))
+    if not actions["resume"] and await submission_state(session, run) == "unverified":  # v1.6.7 D40
+        actions["resume"] = RUN_SUBMISSION_UNVERIFIED
     from app.services.outcomes import list_outcomes
     from app.services.review_queue import list_reviews
 
@@ -203,9 +212,11 @@ async def dashboard_run_resume(
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found.")
     await ensure_tenant_access(request, session, run.tenant_id, permission="runs.resume")
-    plan = await get_execution_plan_for_run(session, run_id)
-    steps = await list_execution_plan_steps(session, run_id)
+    actor = transition_actor(request, str(form.get("created_by", "")))
     try:
+        await require_submission(session, state_store, run_id, "resume", actor=actor)
+        plan = await get_execution_plan_for_run(session, run_id)
+        steps = await list_execution_plan_steps(session, run_id)
         await resume_run_from_checkpoint(
             session,
             run=run,
@@ -214,14 +225,14 @@ async def dashboard_run_resume(
             resume_reason=str(form.get("resume_reason", "Resumed from dashboard")),
             resume_cursor=str(form.get("resume_cursor", "worker_queue")),
             created_by=actor_for(request, "dashboard-operator"),
-            actor=transition_actor(request, str(form.get("created_by", ""))),
+            actor=actor,
         )
     except RunTransitionError as exc:
         return refusal_page(exc.code, exc.status, f"/dashboard/runs/{run_id}")
     except RunNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Run not found.") from exc
     await apply_lease_effects(session, state_store)
-    await state_store.set_run_state(run.run_id, run.status)
+    await show_run_state(state_store, run.run_id, run.status)
     event = make_event("agent.requested", run.run_id, {"request": run.request_payload})
     await event_publisher.publish(get_settings().kafka_request_topic, run.run_id, event)
     return HTMLResponse(

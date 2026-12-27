@@ -42,6 +42,10 @@ _MESSAGES = {
     RUN_UNDER_REVIEW: "The run is held by its post-execution review; decide it via /v1/reviews/{review_id}/decision.",
     RUN_NOT_IN_DLQ: "The run has no dead-letter entry that this action applies to.",
     RUN_NOT_RESUMABLE: "The run cannot be resumed from its current status.",
+    RUN_SUBMISSION_INCOMPLETE: "The budget decision of this run's submission was missing and was made now. "
+    "Look at the run's current status and repeat the action if it still applies.",
+    RUN_SUBMISSION_UNVERIFIED: "It cannot be verified that the budget of this run was decided. An operator has to check its "
+    "ledger and confirm it with python -m app.jobs.run_submission.",
 }
 
 HELD_STATUSES = ("review_required", "rejected")
@@ -410,39 +414,78 @@ def _own(model: Any, run: AgentRun) -> tuple[Any, Any]:
     return model.run_id == run.run_id, model.tenant_id == run.tenant_id
 
 
-async def _has_decision_record(session: AsyncSession, run: AgentRun) -> bool:
-    payloads = await session.scalars(select(RunCheckpoint.state_payload).where(*_own(RunCheckpoint, run)))
-    return any(isinstance((payload or {}).get(BUDGET_DECISION), dict) for payload in payloads.all())
+async def _with_own_rows(session: AsyncSession, runs: Iterable[Any], model: Any, *where: Any) -> set[str]:
+    """The IDs of the runs that have such a row in their own tenant."""
+    tenants = {run.run_id: run.tenant_id for run in runs}
+    if not tenants:
+        return set()
+    stmt = select(model.run_id, model.tenant_id).where(model.run_id.in_(list(tenants)), *where).distinct()
+    return {run_id for run_id, tenant_id in await session.execute(stmt) if tenants[run_id] == tenant_id}
 
 
-async def _leased_by_its_submission(session: AsyncSession, run: AgentRun) -> bool:
+async def _recorded(session: AsyncSession, runs: Iterable[Any]) -> set[str]:
+    """The IDs of the runs whose budget decision the platform recorded.
+
+    The payload is read here and not with JSON operators: it holds the client's request, and Postgres refuses to look into
+    a ``json`` value with text such as ``\\u0000``."""
+    tenants = {run.run_id: run.tenant_id for run in runs}
+    if not tenants:
+        return set()
+    stmt = select(RunCheckpoint.run_id, RunCheckpoint.tenant_id, RunCheckpoint.state_payload).where(RunCheckpoint.run_id.in_(list(tenants)))
+    return {
+        run_id for run_id, tenant_id, payload in await session.execute(stmt)
+        if tenants[run_id] == tenant_id and isinstance((payload or {}).get(BUDGET_DECISION), dict)
+    }
+
+
+async def _leased_by_their_submission(session: AsyncSession, runs: Iterable[Any]) -> set[str]:
     """v1.6.6 took the lease of a submission only after its budget decision was committed. The plan keeps the expiry of
     the latest lease, so it counts when it was taken at the submission and nothing else that takes a lease happened."""
-    route = await session.scalar(select(ExecutionPlan.model_route).where(*_own(ExecutionPlan, run)))
-    try:
-        expires = _aware(datetime.fromisoformat(str(((route or {}).get("token_lease") or {}).get("expires_at"))))
-    except ValueError:
-        return False
-    taken = expires - timedelta(seconds=int(get_settings().finops_token_lease_ttl_seconds))
-    if abs(taken - _aware(run.created_at)) > LEGACY_LEASE_WINDOW or "dlq_requeued" in (run.policy_flags or []):
-        return False
-    resumed = select(RunCheckpoint.id).where(*_own(RunCheckpoint, run), RunCheckpoint.checkpoint_type == "resume")
-    approved = select(ApprovalEvent.id).where(ApprovalEvent.run_id == run.run_id, ApprovalEvent.status == "approve_once")
-    return await session.scalar(resumed.limit(1)) is None and await session.scalar(approved.limit(1)) is None
+    left = {run.run_id: run for run in runs if "dlq_requeued" not in (run.policy_flags or [])}
+    if not left:
+        return set()
+    lifetime = timedelta(seconds=int(get_settings().finops_token_lease_ttl_seconds))
+    leased = {}
+    plans = select(ExecutionPlan.run_id, ExecutionPlan.tenant_id, ExecutionPlan.model_route).where(ExecutionPlan.run_id.in_(list(left)))
+    for run_id, tenant_id, route in await session.execute(plans):
+        run = left[run_id]
+        try:
+            expires = _aware(datetime.fromisoformat(str(((route or {}).get("token_lease") or {}).get("expires_at"))))
+        except ValueError:
+            continue
+        if tenant_id == run.tenant_id and abs(expires - lifetime - _aware(run.created_at)) <= LEGACY_LEASE_WINDOW:
+            leased[run_id] = run
+    if not leased:
+        return set()
+    resumed = await _with_own_rows(session, leased.values(), RunCheckpoint, RunCheckpoint.checkpoint_type == "resume")
+    approved = select(ApprovalEvent.run_id).where(ApprovalEvent.run_id.in_(list(leased)), ApprovalEvent.status == "approve_once")
+    return set(leased) - resumed - set(await session.scalars(approved))
 
 
-async def submission_state(session: AsyncSession, run: AgentRun) -> Literal["decided", "undecided", "unverified"]:
+SubmissionState = Literal["decided", "undecided", "unverified"]
+
+
+async def submission_states(session: AsyncSession, runs: Iterable[Any]) -> dict[str, SubmissionState]:
+    """``submission_state`` of several runs with a fixed number of queries. Uses ``run_id``, ``tenant_id``, ``created_at``
+    and ``policy_flags`` of each."""
+    runs = list(runs)
+    decided = await _recorded(session, runs)
+    decided |= await _leased_by_their_submission(session, [run for run in runs if run.run_id not in decided])
+    left = [run for run in runs if run.run_id not in decided]
+    in_ledger = await _with_own_rows(session, left, UsageEvent) | await _with_own_rows(session, left, CostEvent)
+    return {
+        run.run_id: "decided" if run.run_id in decided else "unverified" if run.run_id in in_ledger else "undecided"
+        for run in runs
+    }
+
+
+async def submission_state(session: AsyncSession, run: AgentRun) -> SubmissionState:
     """Whether the budget decision of the run's submission was made.
 
     ``decided``: the platform recorded it, or the v1.6.6 lease shows it. ``undecided``: neither, and the tenant's ledger
     has no row of the run. ``unverified``: anything else. Ledger rows never show a decision: API clients can write them.
     """
-    if await _has_decision_record(session, run) or await _leased_by_its_submission(session, run):
-        return "decided"
-    for model in (UsageEvent, CostEvent):
-        if await session.scalar(select(model.id).where(*_own(model, run)).limit(1)) is not None:
-            return "unverified"
-    return "undecided"
+    return (await submission_states(session, [run]))[run.run_id]
 
 
 def budget_decision_marker(*, basis: str, decision: str) -> dict[str, dict[str, str]]:
@@ -470,7 +513,7 @@ async def record_budget_decision(session: AsyncSession, run: AgentRun, *, basis:
 async def keep_legacy_decision(session: AsyncSession, run: AgentRun) -> None:
     """Record the decision of a run that only its v1.6.6 lease shows. Call it before the lease is taken again, which
     overwrites that evidence. Other runs are left as they are."""
-    if await _has_decision_record(session, run) or not await _leased_by_its_submission(session, run):
+    if await _recorded(session, [run]) or not await _leased_by_their_submission(session, [run]):
         return
     gates = await session.scalar(select(ExecutionPlan.approval_gates).where(*_own(ExecutionPlan, run)))
     asked = any(gate.get("gate_type") == "finops_budget_gate" for gate in gates or [])

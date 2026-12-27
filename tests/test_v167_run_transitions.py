@@ -224,7 +224,8 @@ def test_t01_the_rule_function_agrees_with_the_api(action):
                 if reviews in HOLDING:
                     hold = "review_required" if any(item[0] != "closed" for item in REVIEWS[reviews]) else "rejected"
                 attempts = [SimpleNamespace(status="completed"), *([SimpleNamespace(status="dlq")] if dead else [])]
-                answer = rules.allowed_actions(SimpleNamespace(status=status, updated_at=NOW), attempts, hold=hold)
+                claimed_now = SimpleNamespace(status=status, updated_at=datetime.now(timezone.utc))
+                answer = rules.allowed_actions(claimed_now, attempts, hold=hold)
                 assert set(answer) == set(PATHS) and answer[action] == expected_code(action, status, reviews, dead)
 
 

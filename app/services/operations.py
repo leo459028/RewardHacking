@@ -18,7 +18,7 @@ from app.models.incident import Incident
 from app.models.operations import OperationsEvidence, ReleaseGateItem, ReleaseGateRun
 from app.models.tenant import TenantApiKey
 from app.models.worker_attempt import WorkerAttempt
-from app.services import api_key_provenance, audit_chain, retention
+from app.services import api_key_provenance, audit_chain, retention, run_integrity
 from app.services.auth import configured_env_api_key_count, valid_api_key_condition
 from app.services.finops import ensure_default_pricing
 from app.services.sandbox import docker_config
@@ -437,6 +437,38 @@ async def _evaluation_review_queue_check(session: AsyncSession, *, settings: Set
             "p0_sla_hours": settings.evaluation_review_p0_sla_hours,
             "unknown_detector_overrides": unknown,
             "detector_modes": dict(settings.evaluation_detector_modes or {}),
+        },
+    )
+
+
+REVIEW_STATE_RUNS_SHOWN = 20
+
+
+async def _review_state_consistency_check(session: AsyncSession) -> OperationsCheck:
+    """v1.6.7 D8: runs whose status contradicts their review, and runs with conflicting reviews. Either one fails.
+
+    Not in ``TENANT_VISIBLE_CHECKS``: only platform callers read the run IDs."""
+    found = await run_integrity.summarize(session, limit=REVIEW_STATE_RUNS_SHOWN)
+    detail = "The status of every run agrees with its post-execution review."
+    if found.count:
+        more = f" and {found.count - len(found.run_ids)} more" if found.count > len(found.run_ids) else ""
+        detail = (
+            f"{found.inconsistent} run(s) do not have the status their review asks for and {found.conflicts} run(s) have an "
+            f"undecided review after a confirmed one: {', '.join(found.run_ids)}{more}. List them with "
+            "`python -m app.jobs.run_integrity list`, preview the restoration with `python -m app.jobs.run_integrity restore` "
+            "and decide the open reviews of conflicting runs on /dashboard/reviews."
+        )
+    return OperationsCheck(
+        check_key="review_state_consistency",
+        status="fail" if found.count else "pass",
+        title="Review state consistency | 審查狀態一致性",
+        detail=detail,
+        metadata={
+            "count": found.count,
+            "inconsistent_count": found.inconsistent,
+            "conflict_count": found.conflicts,
+            "run_ids": found.run_ids,
+            "truncated": found.count > len(found.run_ids),
         },
     )
 
@@ -1164,6 +1196,7 @@ async def compute_operations_readiness(
             },
         ),
         await _evaluation_review_queue_check(session, settings=settings, now=now),
+        await _review_state_consistency_check(session),
         await _evaluation_benchmark_gate_check(session, settings=settings),
         await _evaluation_judge_health_check(session, settings=settings, now=now),
         await _evaluation_sampling_health_check(session, settings=settings, now=now),

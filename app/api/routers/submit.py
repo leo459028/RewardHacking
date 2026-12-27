@@ -29,14 +29,10 @@ from app.services.auth import (
 )
 from app.services.audit_log import (
     get_tenant,
-    get_run,
     persist_governance_event,
-    persist_orchestration_result,
 )
-from app.services.mcp_gateway import (
-    persist_preflight_audit as persist_mcp_preflight_audit,
-    preflight as mcp_preflight,
-)
+from app.services.governance_audit import add_governance_event
+from app.services.mcp_gateway import preflight as mcp_preflight
 from app.services.orchestrator import AgentOrchestrator
 from app.services.quota import (
     check_high_risk_quota,
@@ -47,15 +43,9 @@ from app.services.quota import (
 from app.services.run_state import RunStateStore
 from app.services.control_plane import (
     ControlPlanePlanner,
-    get_execution_plan_for_run,
-    list_execution_plan_steps,
     list_tool_definitions,
-    list_workflow_definitions,
-    persist_execution_plan,
 )
-from app.services.checkpoint import persist_run_checkpoint
-from app.services.finops import record_submit_usage
-from app.services.orchestrator import OrchestrationResult
+from app.services.run_submission import persist_submission
 from app.workers.producer import make_event
 from app.api.common import _actor, _trace_id
 
@@ -101,45 +91,6 @@ async def _tool_quota_limits(session: AsyncSession) -> dict[str, int]:
             except (TypeError, ValueError):
                 pass
     return limits
-
-
-def _resume_cursor_for_status(status: str) -> str:
-    if status == "queued":
-        return "worker_queue"
-    if status == "awaiting_approval":
-        return "approval_queue"
-    return "completed_state"
-
-
-async def _attach_execution_plan(
-    session: AsyncSession,
-    *,
-    planner: ControlPlanePlanner,
-    agent_request: AgentRequest,
-    result: OrchestrationResult,
-) -> None:
-    workflows = await list_workflow_definitions(session)
-    tools = await list_tool_definitions(session)
-    plan = planner.plan(
-        request=agent_request,
-        run_id=result.response.run_id,
-        policy_snapshot=dict(result.evaluation_summary.get("policy", {})),
-        trace_id=str(agent_request.metadata.get("trace_id", "")),
-        workflows=workflows,
-        tools=tools,
-    )
-    result.evaluation_summary["execution_plan"] = plan.model_dump()
-    if result.response.status == "queued" and plan.status != "planned":
-        result.response.status = "awaiting_approval"
-        result.response.decision_reason = "Control plane execution plan requires approval."
-        if "control_plane_plan_requires_approval" not in result.response.policy_flags:
-            result.response.policy_flags.append("control_plane_plan_requires_approval")
-        result.evaluation_summary["run_state"] = {"status": "awaiting_approval"}
-        result.evaluation_summary["approval"] = {
-            "status": "pending",
-            "reason": result.response.decision_reason,
-        }
-    await persist_execution_plan(session, plan)
 
 
 @router.post("/agent/submit", response_model=AgentResponse)
@@ -279,7 +230,7 @@ async def submit_agent_request(
                 "status": "pending",
                 "reason": result.response.decision_reason,
             }
-            await persist_governance_event(
+            add_governance_event(
                 session,
                 tenant_id=agent_request.tenant_id or "default",
                 user_id=agent_request.user_id,
@@ -292,40 +243,15 @@ async def submit_agent_request(
                 remaining=high_risk_quota.remaining,
                 details={"bucket": high_risk_quota.bucket},
             )
-    await _attach_execution_plan(
+    await persist_submission(
         session,
-        planner=planner,
-        agent_request=agent_request,
-        result=result,
-    )
-    await persist_orchestration_result(session, agent_request, result)
-    await persist_mcp_preflight_audit(
-        session,
-        run_id=result.response.run_id,
+        state_store,
         request=agent_request,
-        context=mcp_result.context,
+        result=result,
+        planner=planner,
+        mcp_context=mcp_result.context,
+        created_by=_actor(auth_context),
     )
-    run = await get_run(session, result.response.run_id)
-    plan = await get_execution_plan_for_run(session, result.response.run_id)
-    if run is not None:
-        await persist_run_checkpoint(
-            session,
-            run=run,
-            plan=plan,
-            steps=await list_execution_plan_steps(session, result.response.run_id),
-            checkpoint_type="submit",
-            resume_cursor=_resume_cursor_for_status(run.status),
-            created_by=_actor(auth_context),
-        )
-        if run.status != "denied":
-            await record_submit_usage(
-                session,
-                run=run,
-                plan=plan,
-                result=result,
-                state_store=state_store,
-            )
-    await state_store.set_run_state(result.response.run_id, result.response.status)
     if result.response.status == "queued":
         event = make_event(
             "agent.requested",
@@ -482,7 +408,7 @@ async def submit_agent_request_with_details(
                 "status": "pending",
                 "reason": result.response.decision_reason,
             }
-            await persist_governance_event(
+            add_governance_event(
                 session,
                 tenant_id=agent_request.tenant_id or "default",
                 user_id=agent_request.user_id,
@@ -495,40 +421,15 @@ async def submit_agent_request_with_details(
                 remaining=high_risk_quota.remaining,
                 details={"bucket": high_risk_quota.bucket},
             )
-    await _attach_execution_plan(
+    await persist_submission(
         session,
-        planner=planner,
-        agent_request=agent_request,
-        result=result,
-    )
-    await persist_orchestration_result(session, agent_request, result)
-    await persist_mcp_preflight_audit(
-        session,
-        run_id=result.response.run_id,
+        state_store,
         request=agent_request,
-        context=mcp_result.context,
+        result=result,
+        planner=planner,
+        mcp_context=mcp_result.context,
+        created_by=_actor(auth_context),
     )
-    run = await get_run(session, result.response.run_id)
-    plan = await get_execution_plan_for_run(session, result.response.run_id)
-    if run is not None:
-        await persist_run_checkpoint(
-            session,
-            run=run,
-            plan=plan,
-            steps=await list_execution_plan_steps(session, result.response.run_id),
-            checkpoint_type="submit",
-            resume_cursor=_resume_cursor_for_status(run.status),
-            created_by=_actor(auth_context),
-        )
-        if run.status != "denied":
-            await record_submit_usage(
-                session,
-                run=run,
-                plan=plan,
-                result=result,
-                state_store=state_store,
-            )
-    await state_store.set_run_state(result.response.run_id, result.response.status)
     if result.response.status == "queued":
         event = make_event(
             "agent.requested",

@@ -24,6 +24,7 @@ from app.services.control_plane import get_execution_plan_for_run, list_executio
 from app.services.events import EventPublisher
 from app.services.finops.leases import apply_lease_effects
 from app.services.run_state import RunStateStore
+from app.services.run_submission import require_submission, show_run_state
 from app.services.run_transitions import RunNotFoundError, RunTransitionError
 from app.workers.producer import make_event
 
@@ -199,9 +200,11 @@ async def post_run_resume(
     if run is None:
         raise await run_missing(session, run_id, auth_context)
     _query_tenant(run.tenant_id, auth_context)
-    plan = await get_execution_plan_for_run(session, run_id)
-    steps = await list_execution_plan_steps(session, run_id)
+    actor = _transition_actor(auth_context, claimed_by=payload.created_by)
     try:
+        await require_submission(session, state_store, run_id, "resume", actor=actor)
+        plan = await get_execution_plan_for_run(session, run_id)
+        steps = await list_execution_plan_steps(session, run_id)
         checkpoint = await resume_run_from_checkpoint(
             session,
             run=run,
@@ -210,14 +213,14 @@ async def post_run_resume(
             resume_reason=payload.resume_reason,
             resume_cursor=payload.resume_cursor,
             created_by=payload.created_by,
-            actor=_transition_actor(auth_context, claimed_by=payload.created_by),
+            actor=actor,
         )
     except RunTransitionError as exc:
         raise HTTPException(status_code=409, detail=exc.detail) from exc
     except RunNotFoundError as exc:
         raise await run_missing(session, run_id, auth_context) from exc
     await apply_lease_effects(session, state_store)
-    await state_store.set_run_state(run.run_id, run.status)
+    await show_run_state(state_store, run.run_id, run.status)
     event = make_event("agent.requested", run.run_id, {"request": run.request_payload})
     await event_publisher.publish(get_settings().kafka_request_topic, run.run_id, event)
     return ResumeRunResponse(run=RunRecord.model_validate(run), checkpoint=_checkpoint_record(checkpoint))

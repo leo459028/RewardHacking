@@ -111,21 +111,8 @@ def _mcp_usage_metadata(attr: dict[str, object]) -> dict[str, object]:
     }
 
 
-async def record_submit_usage(
-    session: AsyncSession,
-    *,
-    run: AgentRun,
-    plan: ExecutionPlan | None,
-    result: object | None = None,
-    state_store: RunStateStore | None = None,
-    commit: bool = True,
-) -> BudgetEnforcementOutcome:
-    """Record the estimates of a submission, decide its budget and take or release its lease.
-
-    v1.6.7 D36, D37: with ``commit=False`` the caller commits and then calls ``apply_lease_effects``.
-    """
-    if run.status == "denied":
-        return BudgetEnforcementOutcome(decision="allow")
+def _submit_estimates(run: AgentRun, plan: ExecutionPlan | None) -> list[UsageEventCreateRequest]:
+    """The estimates that the platform records when the run is submitted."""
     request = AgentRequest.model_validate(run.request_payload)
     workflow_id = plan.workflow_id if plan is not None else request.task_type
     trace_id = (plan.trace_id if plan is not None else request.metadata.get("trace_id", "")) or ""
@@ -154,7 +141,7 @@ async def record_submit_usage(
     tool_count = max(1, len(request.allowed_tools or ["summarize"]))
     mcp_attr = _mcp_tool_attribution(request, plan)
     input_tokens = _token_estimate(request.prompt + " " + request.goal)
-    events = [
+    return [
         UsageEventCreateRequest(
             tenant_id=run.tenant_id,
             org_id=alloc_org_id,
@@ -215,12 +202,29 @@ async def record_submit_usage(
             metadata={"source": "replay_bundle_placeholder", **alloc_meta_extra},
         ),
     ]
+
+
+async def record_submit_usage(
+    session: AsyncSession,
+    *,
+    run: AgentRun,
+    plan: ExecutionPlan | None,
+    result: object | None = None,
+    state_store: RunStateStore | None = None,
+    commit: bool = True,
+) -> BudgetEnforcementOutcome:
+    """Record the estimates of a submission, decide its budget and take or release its lease.
+
+    v1.6.7 D36, D37: with ``commit=False`` the caller commits and then calls ``apply_lease_effects``.
+    """
+    if run.status == "denied":
+        return BudgetEnforcementOutcome(decision="allow")
     outcome = await _record_events_and_budget(
         session,
         run=run,
         plan=plan,
         result=result,
-        events=events,
+        events=_submit_estimates(run, plan),
         enforce_active_guardrails=True,
         commit=commit,
     )

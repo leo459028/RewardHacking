@@ -864,7 +864,9 @@ async def persist_preflight_audit(
     run_id: str,
     request: AgentRequest,
     context: McpGatewayContext,
+    commit: bool = True,
 ) -> None:
+    """Record what the check of the MCP servers found; with ``commit=False`` the caller commits (v1.6.7 D36)."""
     from app.models.governance_event import GovernanceEvent
     from app.services.audit_log import _add_incident
 
@@ -909,5 +911,5 @@ async def persist_preflight_audit(
             )
         )
         added = True
-    if added:
+    if added and commit:
         await session.commit()

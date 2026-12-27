@@ -707,6 +707,7 @@ async def apply_approval_decision(
     plan = await current_plan(session, run_id)
     if decision.decision == "approve_once":
         await keep_legacy_decision(session, run)
+        await close_open_attempts(session, run_id)  # v1.6.7 D28: a new start, like a resume
 
     summary = dict(run.evaluation_summary or {})
     approval = dict(summary.get("approval", {}))

@@ -22,6 +22,7 @@ from app.services.audit_log import (
 )
 from app.services.finops.leases import apply_lease_effects
 from app.services.run_state import RunStateStore
+from app.services.run_submission import require_submission, show_run_state
 from app.services.run_transitions import RunTransitionError, allowed_actions, review_holds
 from app.ui.routers.runs import REFUSAL_REASONS, refusal_page, transition_actor
 from app.ui.routes import dashboard_auth, templates
@@ -70,14 +71,16 @@ async def dashboard_worker_dlq_requeue(
     event_publisher: EventPublisher = Depends(get_event_publisher),
 ):
     form = await request.form()
+    actor = transition_actor(request, str(form.get("created_by", "")))
     try:
-        run = await requeue_dlq_run(session, run_id, transition_actor(request, str(form.get("created_by", ""))))
+        await require_submission(session, state_store, run_id, "requeue", actor=actor)
+        run = await requeue_dlq_run(session, run_id, actor)
     except RunTransitionError as exc:
         return refusal_page(exc.code, exc.status, "/dashboard/worker")
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found.")
     await apply_lease_effects(session, state_store)
-    await state_store.set_run_state(run.run_id, run.status)
+    await show_run_state(state_store, run.run_id, run.status)
     event = make_event("agent.requested", run.run_id, {"request": run.request_payload})
     await event_publisher.publish(get_settings().kafka_request_topic, run.run_id, event)
     return HTMLResponse(
