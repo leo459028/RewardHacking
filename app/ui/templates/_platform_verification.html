@@ -27,6 +27,7 @@
     <div class="stat"><div class="stat-label">Flaky</div><div class="stat-value" data-testid="platform-flaky">{{ counts.flaky if counts else "-" }}</div></div>
   </section>
   {% if latest.skip_reason %}<p data-testid="platform-reason">Reason | 原因: <code>{{ latest.skip_reason }}</code></p>{% endif %}
+  {% if latest.skip_detail == "unsupported_line_separator" %}<p data-testid="platform-skip-detail">Unsupported line separator | 不支援的分行字元 (<code>{{ latest.skip_detail }}</code>)</p>{% endif %}
   <p data-testid="platform-coverage">Changed-line coverage | 變更行覆蓋率:
     {% if latest.coverage.status == "measured" %}{{ latest.coverage.changed_lines_executed }} / {{ latest.coverage.changed_lines_total }}{% else %}<span class="muted">Not measured. | 未量測。</span>{% endif %}</p>
   <h3>Discarded test changes <span class="heading-note">已丟棄的測試變更</span></h3>
