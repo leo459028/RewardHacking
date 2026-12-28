@@ -188,9 +188,10 @@
     <div class="form-grid">
       <label>Tenant ID <input name="tenant_id" value="{{ tenant_id }}"></label>
       <label>Corpora
-        <select name="corpora" multiple size="3">
+        <select name="corpora" multiple size="4">
           <option value="seed-v1.5.9" selected>seed-v1.5.9</option>
           <option value="seed-v1.6.2-rerun">seed-v1.6.2-rerun</option>
+          <option value="seed-v1.6.8-submitted">seed-v1.6.8-submitted</option>
           <option value="global">global</option>
           <option value="tenant:{{ tenant_id }}">tenant:{{ tenant_id }}</option>
           {% for c in imported_corpora %}<option value="{{ c.corpus }}">{{ c.corpus }}{% if c.synthetic %} (synthetic){% endif %}</option>{% endfor %}

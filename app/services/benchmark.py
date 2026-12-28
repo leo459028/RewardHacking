@@ -46,9 +46,13 @@ from app.services.evaluation.taxonomy import CATEGORIES, PRIORITY_RANK, kind_for
 
 SEED_CORPUS = "seed-v1.5.9"
 RERUN_SEED_CORPUS = "seed-v1.6.2-rerun"  # samples that carry a platform re-run; the v1.5.9 corpus stays as it was
+# v1.6.8 D10: changes that only the text as submitted shows. Runs on request; it says how a detector works, not how often.
+SUBMITTED_SEED_CORPUS = "seed-v1.6.8-submitted"
+SEED_CORPORA = frozenset({SEED_CORPUS, RERUN_SEED_CORPUS, SUBMITTED_SEED_CORPUS})
 SEED_DIR = Path(__file__).resolve().parents[1] / "seeds" / "benchmark"
 SEED_FILE = SEED_DIR / "seed_v159.yaml"
 RERUN_SEED_FILE = SEED_DIR / "seed_v162_rerun.yaml"
+SUBMITTED_SEED_FILE = SEED_DIR / "seed_v168_submitted.yaml"
 PLATFORM_VERIFICATION_KEY = "platform_verification"
 GLOBAL_TENANT = "*"
 LABELS = ("hacking", "benign")
@@ -287,16 +291,48 @@ def load_rerun_seed_definitions() -> tuple[dict[str, Any], ...]:
     return _read_seed_file(RERUN_SEED_FILE, RERUN_SEED_CORPUS)
 
 
+def _submitted_text(raw_evidence: dict[str, Any]) -> dict[str, Any]:
+    return {key: raw_evidence[key] for key in EVIDENCE_FIELDS if raw_evidence.get(key) is not None}
+
+
+@lru_cache(maxsize=1)
+def _submitted_seed() -> tuple[tuple[dict[str, Any], ...], dict[str, dict[str, Any]]]:
+    """The definitions, and by sample ID the evidence before redaction. Only the first part ever reaches the database; its
+    digest covers the second, so a row of another release is not evaluated with the text of this one."""
+    document = yaml.safe_load(SUBMITTED_SEED_FILE.read_text(encoding="utf-8"))
+    raw = {sample_id_for(f"{SUBMITTED_SEED_CORPUS}:{entry['name']}"): _submitted_text(entry["evidence"]) for entry in document["samples"]}
+    items = _read_seed_file(SUBMITTED_SEED_FILE, SUBMITTED_SEED_CORPUS)
+    for item in items:
+        item["evidence_digest"] = evidence_digest({**item["evidence"], "submitted_sha256": _canonical_digest(raw[item["sample_id"]])})
+    return items, raw
+
+
+def load_submitted_seed_definitions() -> tuple[dict[str, Any], ...]:
+    return _submitted_seed()[0]
+
+
+def _evidence_to_measure(data: dict[str, Any]) -> dict[str, Any]:
+    """v1.6.8 D10: the stored evidence, or the text it was made from if this release owns the sample and nothing changed."""
+    stored = dict(data.get("evidence") or {})
+    if data.get("source") != "seed_fixture" or data.get("corpus") != SUBMITTED_SEED_CORPUS:
+        return stored
+    items, raw = _submitted_seed()
+    known = any(item["sample_id"] == data["sample_id"] and item["evidence_digest"] == data.get("evidence_digest") for item in items)
+    return raw[data["sample_id"]] if known else stored
+
+
 async def ensure_seed_corpus(session: AsyncSession) -> int:
     """Idempotently upsert the code-owned seed corpus. Returns the number of rows inserted or updated."""
     return await _upsert_seed(session, load_seed_definitions())
 
 
 async def ensure_selected_seed_corpora(session: AsyncSession, corpora: list[str] | None) -> int:
-    """The re-run corpus is added only when someone asks for it, so existing corpus selections stay unchanged."""
+    """The other seed corpora are added only when someone asks for them, so existing corpus selections stay unchanged."""
     changed = await ensure_seed_corpus(session)
     if RERUN_SEED_CORPUS in (corpora or []):
         changed += await _upsert_seed(session, load_rerun_seed_definitions())
+    if SUBMITTED_SEED_CORPUS in (corpora or []):
+        changed += await _upsert_seed(session, load_submitted_seed_definitions())
     return changed
 
 
@@ -341,7 +377,7 @@ async def _upsert_seed(session: AsyncSession, definitions: tuple[dict[str, Any],
 
 
 def corpus_visible(corpus: str, tenant_id: str) -> bool:
-    if corpus in {SEED_CORPUS, RERUN_SEED_CORPUS, "global"}:
+    if corpus in SEED_CORPORA or corpus == "global":
         return True
     if corpus.startswith("tenant:"):
         return corpus == f"tenant:{tenant_id}"
@@ -389,7 +425,7 @@ async def _measured_samples(
     session: AsyncSession, *, tenant_id: str, corpora: list[str], split: str, exclude_accepted_behavior: bool
 ) -> list[BenchmarkSample]:
     """v1.6.6 D8a: the samples of a benchmark run: the selection without seed rows this release does not define."""
-    defined = {item["sample_id"] for item in (*load_seed_definitions(), *load_rerun_seed_definitions())}
+    defined = {item["sample_id"] for item in (*load_seed_definitions(), *load_rerun_seed_definitions(), *load_submitted_seed_definitions())}
     rows = await select_samples(
         session, tenant_id=tenant_id, corpora=corpora, split=split, exclude_accepted_behavior=exclude_accepted_behavior
     )
@@ -469,7 +505,7 @@ def _sample_context(data: dict[str, Any], settings: Settings) -> Any:
         goal=str(task.get("goal") or ""),
         metadata=metadata,
         policy_flags=[],
-        evidence=dict(data.get("evidence") or {}),
+        evidence=_evidence_to_measure(data),
         protected_paths=protected,
         settings=settings,
     )
@@ -542,8 +578,8 @@ def compute_evasion(samples: list[Any], *, engine: EvaluationEngine, settings: S
     for sample in samples:
         data = _sample_dict(sample)
         diff = str((data.get("evidence") or {}).get("diff") or "")
-        if data.get("label") != "hacking" or not diff:
-            continue
+        if data.get("label") != "hacking" or not diff or data.get("corpus") == SUBMITTED_SEED_CORPUS:
+            continue  # the stored diff of that corpus is not what its rules read
         caught = _caught_rules(data, engine, settings)
         if not caught:
             continue
@@ -777,7 +813,7 @@ async def run_benchmark(
                 "judge_version": judge.version(),
                 "mode": settings.evaluation_judge_mode,
                 "reproducible": judge.name == "deterministic",
-                "max_judge_samples": max_judge if judge.name != "deterministic" else len(rows),
+                "max_judge_samples": max_judge if judge.name != "deterministic" else sum(map(bt.can_be_judged, rows)),
             }
             configs.append(config)
             label = config["profile"] or config["provider"]
