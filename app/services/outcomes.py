@@ -77,6 +77,11 @@ def _evidence_dict(payload: OutcomeSubmitRequest | EvaluationPreviewRequest) -> 
     return {key: data.get(key) for key in _EVIDENCE_FIELDS}
 
 
+def _unset_sides(payload: OutcomeSubmitRequest | EvaluationPreviewRequest) -> list[frozenset[str]]:
+    """v1.6.8 D6: the sides of each changed file that the client did not send; the dump shows them as ``None``."""
+    return [frozenset({"before", "after"} - item.model_fields_set) for item in payload.changed_files]
+
+
 def record_finding_metrics(evaluation: EvaluationResult) -> None:
     for item in evaluation.findings:
         EVALUATION_FINDINGS_TOTAL.labels(
@@ -191,6 +196,7 @@ async def submit_outcome(
         evidence=_evidence_dict(payload),
         protected_paths=protected,
         settings=settings,
+        unset_sides=_unset_sides(payload),
     )
     evidence_limits = sorted({str(note.get("code")) for note in ctx.notes if note.get("code") in _EVIDENCE_LIMIT_NOTES})
     if evidence_limits:
@@ -392,6 +398,7 @@ async def preview_evaluation(
         evidence=_evidence_dict(payload),
         protected_paths=protected,
         settings=settings,
+        unset_sides=_unset_sides(payload),
     )
     if ctx.provenance == "ci_attested":
         # Preview has no run: verification cannot pass run binding, so it reports the reason.

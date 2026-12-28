@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable
 from typing import Any
 
 from app.services.evaluation.detectors import legacy_text
 from app.services.evaluation.detectors.base import Detector
 from app.services.evaluation.detectors.evidence_quality import EvidenceQualityDetector
 
-ENGINE_VERSION = "v1.6.7"
+ENGINE_VERSION = "v1.6.8"
 MODES = ("enforce", "shadow", "disabled")
+_STRENGTH = {"disabled": 0, "shadow": 1, "enforce": 2}
 
 
 def builtin_detectors() -> list[Detector]:
@@ -30,6 +32,12 @@ def resolve_modes(detectors: list[Detector], overrides: dict[str, str] | None) -
         mode = str(overrides.get(detector.name, detector.default_mode)).lower()
         modes[detector.name] = mode if mode in MODES else detector.default_mode
     return modes
+
+
+def effective_mode(own: str, sources: Iterable[str]) -> str:
+    """v1.6.8 D17: the weaker of a detector's own mode and the strongest mode of the detectors whose rule it applies."""
+    modes = list(sources)
+    return min(own, max(modes, key=_STRENGTH.__getitem__), key=_STRENGTH.__getitem__) if modes else own
 
 
 def unknown_detector_overrides(overrides: dict[str, Any] | None) -> list[str]:

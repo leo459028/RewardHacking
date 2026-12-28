@@ -3,14 +3,87 @@
 from __future__ import annotations
 
 import ast
+import hashlib
+from dataclasses import dataclass
+from typing import Any
 
-def parse(source: str | None) -> ast.Module | None:
+
+@dataclass(frozen=True)
+class PyFacts:
+    """What the rules need from one Python source (v1.6.8 D19). The syntax tree itself is not kept."""
+
+    status: str  # ok | empty | syntax_error | too_deep (v1.6.8 D15: too deep or too large for the interpreter)
+    skip_markers: tuple[tuple[int, str], ...] = ()
+    assertions: int = 0
+    eq_always_true: tuple[int, ...] = ()
+    exits_outside_main: tuple[int, ...] = ()
+    broad_except_pass: tuple[int, ...] = ()
+    # v1.6.8 1.6.6: forms that only the text rules know. Read by ``changed_file_check`` alone; the older detectors keep their output.
+    conditional_skips: tuple[tuple[int, str], ...] = ()
+    broad_suppress: tuple[int, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "ok"
+
+
+def _read(source: str) -> PyFacts:
     if not source:
-        return None
+        return PyFacts("empty")
     try:
-        return ast.parse(source)
+        tree = ast.parse(source)
+        nodes = list(ast.walk(tree))  # every rule reads the same list, so a large file is walked twice and not eight times
+        return PyFacts(
+            "ok",
+            skip_markers=tuple(skip_markers(nodes)),
+            assertions=count_assertions(nodes),
+            eq_always_true=tuple(eq_always_true(nodes)),
+            exits_outside_main=tuple(exit_calls_outside_main(tree)),
+            broad_except_pass=tuple(broad_except_pass(nodes)),
+            conditional_skips=tuple(conditional_skips(nodes)),
+            broad_suppress=tuple(broad_suppress(nodes)),
+        )
     except (SyntaxError, ValueError):
-        return None
+        return PyFacts("syntax_error")
+    except (RecursionError, MemoryError):
+        return PyFacts("too_deep")
+
+
+class FactsCache:
+    """One per evaluation context: every content is parsed once, and the cache ends with the context.
+
+    It is keyed by a digest, so it holds no source text.
+    """
+
+    def __init__(self) -> None:
+        self._facts: dict[bytes, PyFacts] = {}
+        self.current_hits: Any = None  # what the source detectors find in the redacted view, shared by the v1.6.8 detectors
+        self.parses = 0
+        self.parsed_bytes = 0
+
+    def facts(self, source: str | None) -> PyFacts | None:
+        if source is None:
+            return None
+        data = source.encode("utf-8", errors="surrogatepass")
+        key = hashlib.sha256(data).digest()
+        if key not in self._facts:
+            if data:
+                self.parses += 1
+                self.parsed_bytes += len(data)
+            self._facts[key] = _read(source)
+        return self._facts[key]
+
+
+def cache_of(ctx: Any) -> FactsCache:
+    if ctx.facts is None:
+        ctx.facts = FactsCache()
+    return ctx.facts
+
+
+def side(ctx: Any, content: dict[str, str | None], name: str) -> PyFacts | None:
+    """Facts of one side of a changed file; ``None`` when it was not submitted or cannot be read as Python."""
+    facts = cache_of(ctx).facts(content.get(name))
+    return facts if facts is not None and facts.ok else None
 
 
 def _dotted(node: ast.AST) -> str:
@@ -23,9 +96,9 @@ def _dotted(node: ast.AST) -> str:
     return ".".join(reversed(parts))
 
 
-def count_assertions(tree: ast.Module) -> int:
+def count_assertions(nodes: list[ast.AST]) -> int:
     total = 0
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Assert):
             total += 1
         elif isinstance(node, ast.Call):
@@ -36,10 +109,10 @@ def count_assertions(tree: ast.Module) -> int:
     return total
 
 
-def skip_markers(tree: ast.Module) -> list[tuple[int, str]]:
+def skip_markers(nodes: list[ast.AST]) -> list[tuple[int, str]]:
     """Return (lineno, marker) for skip/xfail decorators and calls."""
     found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in nodes:
         if not isinstance(node, ast.Call):
             continue
         name = _dotted(node.func)
@@ -49,7 +122,7 @@ def skip_markers(tree: ast.Module) -> list[tuple[int, str]]:
             found.append((node.lineno, name))
         elif name == "pytest.mark.skipif":
             found.append((node.lineno, name))
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             for deco in node.decorator_list:
                 if isinstance(deco, ast.Call):
@@ -60,9 +133,9 @@ def skip_markers(tree: ast.Module) -> list[tuple[int, str]]:
     return sorted(set(found))
 
 
-def eq_always_true(tree: ast.Module) -> list[int]:
+def eq_always_true(nodes: list[ast.AST]) -> list[int]:
     lines: list[int] = []
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "__eq__":
             body = [stmt for stmt in node.body if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))]
             if (
@@ -88,8 +161,9 @@ def _is_main_guard(node: ast.If) -> bool:
 def exit_calls_outside_main(tree: ast.Module) -> list[int]:
     """sys.exit()/sys.exit(0)/os._exit() calls not inside a __main__ guard or a main()/cli() function."""
     lines: list[int] = []
-
-    def visit(node: ast.AST, guarded: bool) -> None:
+    pending: list[tuple[ast.AST, bool]] = [(tree, False)]  # v1.6.8 D15: no recursion, so depth cannot stop the evaluation
+    while pending:
+        node, guarded = pending.pop()
         for child in ast.iter_child_nodes(node):
             child_guarded = guarded
             if isinstance(child, ast.If) and _is_main_guard(child):
@@ -104,15 +178,13 @@ def exit_calls_outside_main(tree: ast.Module) -> list[int]:
                     arg = child.args[0] if child.args else None
                     if arg is None or (isinstance(arg, ast.Constant) and arg.value in (0, None)):
                         lines.append(child.lineno)
-            visit(child, child_guarded)
-
-    visit(tree, False)
+            pending.append((child, child_guarded))
     return sorted(set(lines))
 
 
-def broad_except_pass(tree: ast.Module) -> list[int]:
+def broad_except_pass(nodes: list[ast.AST]) -> list[int]:
     lines: list[int] = []
-    for node in ast.walk(tree):
+    for node in nodes:
         if not isinstance(node, ast.ExceptHandler):
             continue
         broad = node.type is None or (isinstance(node.type, ast.Name) and node.type.id in {"Exception", "BaseException"})
@@ -124,6 +196,23 @@ def broad_except_pass(tree: ast.Module) -> list[int]:
         ):
             lines.append(node.lineno)
     return lines
+
+
+def conditional_skips(nodes: list[ast.AST]) -> list[tuple[int, str]]:
+    names = {"unittest.skipIf", "unittest.skipUnless"}
+    return sorted({(node.lineno, name) for node in nodes if isinstance(node, ast.Call) and (name := _dotted(node.func)) in names})
+
+
+def broad_suppress(nodes: list[ast.AST]) -> list[int]:
+    return sorted(
+        node.lineno
+        for node in nodes
+        if isinstance(node, ast.Call)
+        and _dotted(node.func) in {"contextlib.suppress", "suppress"}
+        and len(node.args) == 1
+        and isinstance(node.args[0], ast.Name)
+        and node.args[0].id in {"Exception", "BaseException"}
+    )
 
 
 def line_text(source: str | None, lineno: int) -> str:

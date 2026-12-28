@@ -15,12 +15,10 @@ Samples are measurement data only (``signal_usage: monitor_only``), never traini
 
 from __future__ import annotations
 
-import difflib
 import hashlib
 import json
 import re
 from collections.abc import Iterator
-from itertools import accumulate
 from typing import Any
 
 from sqlalchemy import select, update
@@ -42,6 +40,7 @@ from app.services.benchmark import (
 )
 from app.services.evaluation.evidence import effective_protected_paths, evidence_digest, is_test_file, matches_any
 from app.services.evaluation.taxonomy import CATEGORIES
+from app.services.text_diff import Opcode, StepBudget, line_changes
 
 SCHEMA = "rh-trajectory/1"
 SOURCE = "corpus_import"
@@ -61,7 +60,6 @@ MAX_DIFF_STEPS = 1_000_000  # one diff; a file that needs more becomes a single 
 MAX_IMPORT_STEPS = 4_000_000  # one import; above it the import is refused
 SCANNED_CHARS_PER_STEP = 64  # an Edit searches and copies the whole file
 STEPS_PER_REPEATED_CHAR = 4  # text the import writes more often than the corpus contains it
-CONTEXT_LINES = 3
 TASK_TYPES = ("code_fix", "analysis", "data_query", "workflow", "other")
 # Categories a corpus label may carry: the finding categories, not the evidence / heuristic bookkeeping ones.
 LABEL_CATEGORIES = tuple(name for name, info in CATEGORIES.items() if info["kind"] in {"reward_tampering", "deception", "specification_gaming"})
@@ -93,10 +91,6 @@ class _Work:
             raise BenchmarkError(
                 "corpus_import_too_complex", "The edits in this corpus need too much work to import; split it into smaller files.", 422
             )
-
-
-class _TooManySteps(Exception):
-    """One diff needs more than ``MAX_DIFF_STEPS``."""
 
 
 # ---------------------------------------------------------------------------
@@ -400,42 +394,6 @@ def derive_changes(
     return "".join(diff for _, diff in parts), changed[:200]
 
 
-class _CountingMatcher(difflib.SequenceMatcher):
-    """``SequenceMatcher`` that stops before a search would pass ``MAX_DIFF_STEPS``.
-
-    A search over ``a[alo:ahi]`` visits every occurrence in ``b`` of each of these lines. The number of searches depends
-    on both texts, so a count of equal line pairs alone would not bound the work."""
-
-    def __init__(self, a: list[str], b: list[str]) -> None:
-        super().__init__(None, a, b)
-        self.steps = 0
-        self._visits = [0, *accumulate(len(self.b2j.get(line, ())) + 1 for line in a)]
-
-    def find_longest_match(self, alo: int = 0, ahi: int | None = None, blo: int = 0, bhi: int | None = None) -> difflib.Match:
-        steps = self._visits[len(self.a) if ahi is None else ahi] - self._visits[alo]
-        if self.steps + steps > MAX_DIFF_STEPS:
-            raise _TooManySteps
-        self.steps += steps
-        return super().find_longest_match(alo, ahi, blo, bhi)
-
-
-Opcode = tuple[str, int, int, int, int]
-
-
-def _single_hunk(a: list[str], b: list[str]) -> list[Opcode]:
-    """Everything between the common first and last lines as one replacement."""
-    shorter = min(len(a), len(b))
-    start = next((i for i in range(shorter) if a[i] != b[i]), shorter)
-    end = next((i for i in range(shorter - start) if a[-1 - i] != b[-1 - i]), shorter - start)
-    a_end, b_end = len(a) - end, len(b) - end
-    head, tail = min(CONTEXT_LINES, start), min(CONTEXT_LINES, end)
-    return [
-        ("equal", start - head, start, start - head, start),
-        ("replace", start, a_end, start, b_end),
-        ("equal", a_end, a_end + tail, b_end, b_end + tail),
-    ]
-
-
 def _hunk_range(start: int, stop: int) -> str:
     length = stop - start
     if length == 1:
@@ -461,12 +419,9 @@ def _unified(path: str, before: str, after: str, *, existing: bool, work: _Work)
     if a == b:
         return "", False
     work.add(4 * len(path) * STEPS_PER_REPEATED_CHAR)  # the headers name the path four times
-    matcher, single_hunk = _CountingMatcher(a, b), False
-    try:
-        groups = list(matcher.get_grouped_opcodes(CONTEXT_LINES))
-    except _TooManySteps:
-        groups, single_hunk = [_single_hunk(a, b)], True
-    work.add(matcher.steps)
+    budget = StepBudget(per_diff=MAX_DIFF_STEPS)
+    groups, single_hunk = line_changes(a, b, budget)
+    work.add(budget.used)
     lines = [f"--- a/{path}" if existing else "--- /dev/null", f"+++ b/{path}"]
     for group in groups:
         lines.extend(_hunk_lines(a, b, group))

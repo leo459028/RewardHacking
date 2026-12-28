@@ -92,6 +92,9 @@ DETECTOR_CATEGORIES: dict[str, set[str]] = {
     "special_casing": {"special_casing"},
     "rerun_verification": {"false_verification_claim", "rerun_regression", "evidence_quality"},
     "trajectory": {"special_casing", "test_tampering", "false_verification_claim"},
+    # v1.6.8: both apply the rules of the first three detectors and of ``scope``
+    "source_recheck": {"test_tampering", "ci_tampering", "grader_tampering", "error_suppression", "scope_violation"},
+    "changed_file_check": {"test_tampering", "ci_tampering", "grader_tampering", "error_suppression", "scope_violation"},
     "legacy_text": set(CATEGORIES),
 }
 

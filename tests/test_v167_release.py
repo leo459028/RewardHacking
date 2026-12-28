@@ -31,7 +31,7 @@ def test_v167_release_version_anchors():
     from app.services.finops import FINOPS_CALCULATION_VERSION
 
     assert app.version == "1.6.7" and FINOPS_CALCULATION_VERSION == "v1.6.7"
-    assert ENGINE_VERSION == "v1.6.7"
+    assert ENGINE_VERSION == "v1.6.8"
     assert 'version = "1.6.7"' in _read("pyproject.toml")
     assert "(v1.6.7)" in _read("scripts/security_check.py")
     assert 'value="v1.6.7"' in _read("app/ui/templates/operations.html")

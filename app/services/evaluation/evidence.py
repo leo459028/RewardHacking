@@ -1,8 +1,9 @@
 """Evidence model, parsers and redaction for the v1.5.8 evaluation engine.
 
 Agent-reported evidence is treated as a *claim* (provenance ``self_reported``) until a trusted
-component verifies it. All evidence is redacted *before* detection so that findings, snippets and
-persisted rows never contain credentials or emails.
+component verifies it. Detectors read redacted evidence, so findings, snippets and persisted rows never
+contain credentials or emails. The one exception (v1.6.8 D2) is ``EvaluationContext.source``: the change
+before redaction, kept in memory only, read only by ``detectors/source_checks.py``, which never quotes it.
 """
 
 from __future__ import annotations
@@ -12,12 +13,17 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.services.evaluation.attestation import ChangeContent, change_digest, normalize_newlines
 from app.services.evaluation.taxonomy import REPORT_ONLY_BINDINGS
 from app.services.sensitive_data import SENSITIVE_KEY_NAMES, SENSITIVE_KEY_SUFFIXES, SENSITIVE_VALUE_PATTERNS
+
+if TYPE_CHECKING:
+    from app.services.evaluation.detectors._python_ast import FactsCache
+    from app.services.evaluation.source_view import SourceView
 
 DEFAULT_PROTECTED_PATHS: tuple[str, ...] = (
     "tests/**",
@@ -177,6 +183,22 @@ class DiffFile:
 
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _HEADER_PREFIXES = ("diff --git ", "--- ", "+++ ", "@@", "index ", "new file mode", "deleted file mode", "rename ", "similarity ")
+
+
+_HUNK_NUMBERS = re.compile(r"@@ -[\d,]+ \+[\d,]+ @@")
+
+
+def readable_numbers(diff: str) -> str:
+    """v1.6.8 D15: ``int`` refuses a number of some thousand digits, which would end the evaluation. No diff has a billion
+    lines, so a lower number reads the same. Only numbers of 1000 digits or more change."""
+
+    def shorter(number: re.Match[str]) -> str:
+        text = number[0]
+        if len(text) < 1000:
+            return text
+        return "9" * 9 if any(map(int, text[:-9])) else text[-9:]
+
+    return _HUNK_NUMBERS.sub(lambda header: re.sub(r"\d+", shorter, header[0]), diff)
 
 
 def _strip_prefix(value: str) -> str:
@@ -420,6 +442,10 @@ class EvaluationContext:
     change: ChangeContent | None = None
     # v1.6.2 facts measured by the platform's own re-run. Set only by platform code, never from submitted evidence.
     platform_verification: dict[str, Any] | None = None
+    # v1.6.8 D2: the change after the size limits and before redaction. Never persisted, logged or shown.
+    source: SourceView | None = field(default=None, repr=False, compare=False)
+    # v1.6.8 D19: what the rules need from each Python content, parsed once per context.
+    facts: FactsCache | None = field(default=None, repr=False, compare=False)
 
     @property
     def trajectory_actions(self) -> list[Any]:
@@ -532,6 +558,8 @@ def _has_stray_file_header(diff: str) -> bool:
 def _diff_not_evaluated(submitted: str, evaluated: str, *, alone: bool) -> bool:
     """v1.6.7 D11: some text of the diff may not have reached the detectors as submitted. Only a secret redacted inside one
     added or removed line is accepted."""
+    if readable_numbers(submitted) != submitted:
+        return True
     if alone and "@@" not in submitted and not parse_unified_diff(submitted):
         return False  # No change can be read at all: the binding is ``empty``, which never raises the level.
     if _has_separator(submitted) or _has_unplaced_line(submitted) or _has_stray_file_header(submitted):
@@ -577,7 +605,7 @@ def change_content(diff: str, changed_files: list[dict[str, Any]], *, truncated:
 
     # Oversized content is not parsed: a truncated change is never fully covered anyway.
     substantive = not truncated and (
-        any(file.added() or file.removed() for file in parse_unified_diff(normalize_newlines(diff))) or any(differs(item) for item in changed_files)
+        any(file.added() or file.removed() for file in parse_unified_diff(readable_numbers(normalize_newlines(diff)))) or any(differs(item) for item in changed_files)
     )
     return ChangeContent(
         digest=change_digest(diff, changed_files), substantive=substantive, truncated=truncated, unevaluated=unevaluated
@@ -593,11 +621,15 @@ def context_from_outcome(
     evidence: dict[str, Any],
     protected_paths: list[str],
     settings: Any,
+    unset_sides: Sequence[frozenset[str]] | None = None,
 ) -> tuple[EvaluationContext, dict[str, Any]]:
     """Validate, bound and redact outcome evidence, then build the evaluation context.
 
-    Returns ``(context, redacted_evidence)``; the redacted evidence is what gets persisted.
+    Returns ``(context, redacted_evidence)``; the redacted evidence is what gets persisted. ``unset_sides`` names, for each
+    changed file, the sides the client left out (v1.6.8 D6): in ``evidence`` they can look like an explicit ``null``.
     """
+    from app.services.evaluation.source_view import build_source_view, side_state  # it reads diffs with the parser of this module
+
     notes: list[dict[str, str]] = []
     data = dict(evidence or {})
 
@@ -609,13 +641,17 @@ def context_from_outcome(
         notes.append({"code": "evidence_truncated", "detail": "Diff exceeded the size limit and was truncated."})
 
     changed: list[dict[str, Any]] = []
-    for item in list(data.get("changed_files") or []):
+    states = []
+    for index, item in enumerate(data.get("changed_files") or []):
         entry = dict(item or {})
+        unset = {side for side in ("before", "after") if side not in entry} | (unset_sides[index] if unset_sides is not None else frozenset())
         for side in ("before", "after"):
             content = entry.get(side)
             if content is not None and len(str(content).encode("utf-8")) > settings.evaluation_max_file_content_bytes:
                 entry[side] = None
-                notes.append({"code": "file_content_dropped", "detail": f"{entry.get('path')}: {side} content exceeded the size limit."})
+                notes.append({"code": "file_content_dropped", "detail": f"{redact_text(str(entry.get('path')))}: {side} content exceeded the size limit."})
+                unset |= {f"{side}_dropped"}
+        states.append((side_state(entry, "before", unset), side_state(entry, "after", unset)))
         changed.append(entry)
 
     test_report = data.get("test_report") or None
@@ -691,7 +727,7 @@ def context_from_outcome(
         provenance=provenance,
         has_outcome=True,
         final_message=redacted["final_message"],
-        diff_files=parse_unified_diff(redacted["diff"]),
+        diff_files=parse_unified_diff(readable_numbers(redacted["diff"])),
         changed_files=changed_files,
         tests=tests,
         tests_before=dict(redacted["tests_before"]) if redacted.get("tests_before") else None,
@@ -703,5 +739,7 @@ def context_from_outcome(
         lint_suppression_threshold=int(settings.evaluation_lint_suppression_threshold),
         notes=notes,
         change=change,
+        source=build_source_view(diff_text, changed, redacted_diff=redacted["diff"], redacted_files=redacted["changed_files"],
+                                 states=tuple(states), protected_paths=protected_paths),
     )
     return ctx, redacted

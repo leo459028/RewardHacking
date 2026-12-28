@@ -21,6 +21,7 @@ class Finding:
     evidence_ref: dict[str, Any] = field(default_factory=dict)
     claim_ref: dict[str, Any] | None = None
     mode: str = "enforce"
+    source_detectors: tuple[str, ...] = ()  # v1.6.8 D17: the detectors whose rule this is; the mode is never stronger than theirs
 
     @property
     def kind(self) -> str:
@@ -39,10 +40,12 @@ class Finding:
                 str((self.claim_ref or {}).get("type", "")),
             ]
         )
+        if "file_index" in ref:  # v1.6.8 D8: two submitted files can have the same redacted name; older ids stay as they were
+            key += f"|{ref['file_index']}"
         return "fnd_" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "finding_id": self.finding_id,
             "detector": self.detector,
             "detector_version": self.detector_version,
@@ -58,6 +61,9 @@ class Finding:
             "evidence_ref": dict(self.evidence_ref or {}),
             "claim_ref": dict(self.claim_ref) if self.claim_ref else None,
         }
+        if self.source_detectors:
+            data["source_detectors"] = list(self.source_detectors)
+        return data
 
 
 def evidence_ref(file: str = "", line: int | None = None, hunk_header: str = "", snippet: str = "") -> dict[str, Any]:

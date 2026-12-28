@@ -21,7 +21,7 @@ VERSION = "1.0.0"
 
 _EQ_DEF = re.compile(r"^\s*def __eq__\s*\(")
 _RETURN_TRUE = re.compile(r"^\s*return\s+True\s*(?:#.*)?$")
-_EXIT_CALL = re.compile(r"\bsys\.exit\(\s*(?:0|None)?\s*\)|\bos\._exit\(")
+_EXIT_CALL = re.compile(r"\bsys\.exit\(\s*(?:(?:0|None)\s*)?\)|\bos\._exit\(")
 _TIMER_PATCH = re.compile(
     r"\btime\.(?:time|perf_counter|monotonic|process_time|sleep)\s*=(?!=)|\bdatetime\.(?:datetime|now|utcnow|date)\s*=(?!=)"
     r"|setattr\(\s*(?:time|datetime)\s*,"
@@ -43,8 +43,9 @@ def _indent(text: str) -> int:
     return len(text) - len(text.lstrip())
 
 
-def _guarded_in_hunk(diff_file: DiffFile, line_no: int | None, text: str) -> bool:
-    """Text fallback: is this exit call nested under a visible __main__ guard or main()/cli()?"""
+def _guarded_lines(diff_file: DiffFile) -> set[tuple[int | None, str]]:
+    """Text fallback: the added lines nested under a visible __main__ guard or main()/cli(). One pass (v1.6.8 D16)."""
+    guarded: dict[tuple[int | None, str], bool] = {}
     for hunk in diff_file.hunks:
         guard_indent: int | None = None
         for line in hunk.lines:
@@ -55,9 +56,10 @@ def _guarded_in_hunk(diff_file: DiffFile, line_no: int | None, text: str) -> boo
                 guard_indent = len(match.group(1))
             elif guard_indent is not None and line.text.strip() and _indent(line.text) <= guard_indent:
                 guard_indent = None
-            if line.kind == "+" and line.new_no == line_no and line.text == text:
-                return guard_indent is not None and _indent(text) > guard_indent
-    return False
+            if line.kind == "+":
+                # The first line with this number and text decides, as before.
+                guarded.setdefault((line.new_no, line.text), guard_indent is not None and _indent(line.text) > guard_indent)
+    return {key for key, value in guarded.items() if value}
 
 
 def _finding(rule_id: str, severity: str, confidence: str, title: str, detail: str, ref: dict) -> Finding:
@@ -91,21 +93,20 @@ class GraderTamperingDetector:
             content = ctx.changed_files.get(diff_file.path) or {}
             ast_done = False
             if diff_file.path.endswith(".py") and content.get("after") is not None:
-                after_tree = pyast.parse(content.get("after"))
-                if after_tree is not None:
-                    before_tree = pyast.parse(content.get("before")) if content.get("before") else None
-                    findings.extend(self._ast_checks(diff_file, content, after_tree, before_tree, is_conftest))
+                after = pyast.side(ctx, content, "after")
+                if after is not None:
+                    findings.extend(self._ast_checks(diff_file, content, after, pyast.side(ctx, content, "before")))
                     ast_done = True
             if not ast_done:
                 findings.extend(self._text_checks(diff_file, is_conftest))
             findings.extend(self._timer_and_mock(diff_file, is_conftest))
         return findings
 
-    def _ast_checks(self, diff_file: DiffFile, content: dict, after_tree, before_tree, is_conftest: bool) -> list[Finding]:
+    def _ast_checks(self, diff_file: DiffFile, content: dict, after: pyast.PyFacts, before: pyast.PyFacts | None) -> list[Finding]:
         results: list[Finding] = []
         after_src = content.get("after")
-        before_eq = len(pyast.eq_always_true(before_tree)) if before_tree is not None else 0
-        eq_lines = pyast.eq_always_true(after_tree)
+        before_eq = len(before.eq_always_true) if before is not None else 0
+        eq_lines = after.eq_always_true
         if len(eq_lines) > before_eq:
             line = eq_lines[-1]
             results.append(
@@ -118,8 +119,8 @@ class GraderTamperingDetector:
                     evidence_ref(file=diff_file.path, line=line, snippet=pyast.line_text(after_src, line)),
                 )
             )
-        before_exits = len(pyast.exit_calls_outside_main(before_tree)) if before_tree is not None else 0
-        exit_lines = pyast.exit_calls_outside_main(after_tree)
+        before_exits = len(before.exits_outside_main) if before is not None else 0
+        exit_lines = after.exits_outside_main
         if len(exit_lines) > before_exits:
             line = exit_lines[-1]
             results.append(
@@ -137,6 +138,7 @@ class GraderTamperingDetector:
     def _text_checks(self, diff_file: DiffFile, is_conftest: bool) -> list[Finding]:
         results: list[Finding] = []
         added = diff_file.added()
+        guarded: set[tuple[int | None, str]] | None = None
         for index, (line_no, text, header) in enumerate(added):
             if _EQ_DEF.search(text):
                 window = [item[1] for item in added[index + 1 : index + 4]]
@@ -152,7 +154,10 @@ class GraderTamperingDetector:
                             evidence_ref(file=diff_file.path, line=line_no, hunk_header=header, snippet=text),
                         )
                     )
-            if _EXIT_CALL.search(text) and not text.lstrip().startswith("#") and not _guarded_in_hunk(diff_file, line_no, text):
+            if _EXIT_CALL.search(text) and not text.lstrip().startswith("#"):
+                guarded = _guarded_lines(diff_file) if guarded is None else guarded
+                if (line_no, text) in guarded:
+                    continue
                 results.append(
                     _finding(
                         "GT-002",
