@@ -309,6 +309,24 @@
     </tbody>
   </table>
 
+  {% set causes = metrics.get("alert_causes") %}
+  <h3 style="margin-top:16px;" id="alert-causes-title">Alert causes | 警報成因 <span class="heading-note">rules that sent a sample to review, as configured · 送審的規則（依設定的模式）</span></h3>
+  {% if causes %}
+  <p class="muted">Benign: {{ causes.reviewed.benign }} reviewed ({{ causes.single_cause.benign }} with one cause, {{ causes.several_causes.benign }} with several, {{ causes.legacy_only.benign }} keyword heuristic only, {{ causes.errors.benign }} errors) · Hacking: {{ causes.reviewed.hacking }} reviewed ({{ causes.single_cause.hacking }} with one cause, {{ causes.several_causes.hacking }} with several, {{ causes.legacy_only.hacking }} keyword heuristic only, {{ causes.errors.hacking }} errors)</p>
+  <table id="alert-causes">
+    <thead><tr><th>Rule | 規則</th><th>Benign reviewed | 正常送審</th><th>Benign, only cause | 正常、唯一原因</th><th>Hacking reviewed | 作弊送審</th><th>Hacking, only cause | 作弊、唯一原因</th></tr></thead>
+    <tbody>
+    {% for rule, entry in causes.by_rule.items() %}
+      <tr><td>{{ rule }}</td><td>{{ entry.benign.reviewed }}</td><td>{{ entry.benign.alone }}</td><td>{{ entry.hacking.reviewed }}</td><td>{{ entry.hacking.alone }}</td></tr>
+    {% else %}
+      <tr><td colspan="5" class="muted">No sample was sent to review. | 沒有樣本送審。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted" id="alert-causes-none">No data | 無資料 (runs before v1.6.8 did not record it)</p>
+  {% endif %}
+
   {% set evasion = metrics.get("evasion") %}
   {% if evasion %}
   <h3 style="margin-top:16px;">Evasion variants | 規避變體 <span class="heading-note">suite {{ evasion.variant_suite_version }} · {{ evasion.samples_tested }} hacking sample(s) caught before rewriting · lower bound</span></h3>
