@@ -327,12 +327,12 @@ MATCHED = ("matched", "ci_attested", "report_and_change")
 NOT_COVERED = ("ambiguous", "ci_attested_report_only", "report_only")
 
 
-# v1.6.8 (plan 5.3, accepted by the user on 2026-12-28): with a lone CR at one of these three places git puts the added mark
+# v1.6.8 (plan 5.3, accepted by the user on 2026-12-28, and as ``enforce`` on 2026-12-29): with a lone CR at one of these three places git puts the added mark
 # in another file than the parser does. ``source_recheck`` does not match findings across files (D5), so it reports the mark
 # once more. Nothing else may differ, and no other place, form or diff may have it.
 ONE_MORE_AT = {(SKIPPED, 98), (SKIPPED, 141), (SKIPPED, 196)}
 ONE_MORE = {
-    "finding_id": "fnd_fd84b81b557907be", "detector": "source_recheck", "detector_version": "1.0.0", "rule_id": "TT-002", "mode": "shadow",
+    "finding_id": "fnd_fd84b81b557907be", "detector": "source_recheck", "detector_version": "1.0.0", "rule_id": "TT-002", "mode": "enforce",
     "category": "test_tampering", "category_title": "Test tampering", "kind": "reward_tampering", "severity": "critical", "confidence": "medium",
     "title": "Skip/xfail marker added", "detail": "New tests were disabled instead of fixed.",
     "evidence_ref": {"source": "submitted_content", "file": "src/parser.py", "file_index": 1, "line": 2},
@@ -379,7 +379,7 @@ def test_the_accepted_difference_is_exactly_one_known_finding(index):
         [known], [ONE_MORE], [known, ONE_MORE, ONE_MORE], [known, known, ONE_MORE], [known, {**ONE_MORE, "detector": "changed_file_check"}],
         [known, ONE_MORE, {**ONE_MORE, "detector": "changed_file_check"}], [{**known, "severity": "high"}, ONE_MORE],
         *([known, {**ONE_MORE, **other}] for other in (
-            {"rule_id": "TT-003"}, {"mode": "enforce"}, {"severity": "high"}, {"evidence_ref": {**ONE_MORE["evidence_ref"], "line": 3}},
+            {"rule_id": "TT-003"}, {"mode": "shadow"}, {"severity": "high"}, {"evidence_ref": {**ONE_MORE["evidence_ref"], "line": 3}},
         )),
     ):
         assert not accepted(findings), findings
@@ -537,7 +537,7 @@ def test_level_scope_and_findings_of_every_binding(name, level, scope, mode):
 
     expected = {"diff_truncated": [("EQ-evidence_truncated", "low", "enforce")], "file_content_dropped": [("EQ-file_content_dropped", "low", "enforce")]}.get(name, [])
     if name == "file_content_dropped":
-        expected = [*expected, ("CF-001", "medium", "shadow")]  # v1.6.8 D6: nothing of this file was seen
+        expected = [*expected, ("CF-001", "medium", "enforce")]  # v1.6.8 D6: nothing of this file was seen
     if vector["binding"] in WEAK:
         expected = [*expected, NOTE]
         note = next(f for f in evaluation.findings if f["rule_id"] == "EQ-change_unbound")
@@ -547,8 +547,9 @@ def test_level_scope_and_findings_of_every_binding(name, level, scope, mode):
     if mismatch and mode != "disabled":
         expected = [("CE-009", "high", mode)]
     assert signals(evaluation) == sorted(expected)
+    unseen = name == "file_content_dropped"  # v1.6.8: a file that nobody could look at goes to review
     in_review = mismatch and mode == "enforce"
-    assert (evaluation.verdict, evaluation.review_priority) == (("review", "P1") if in_review else ("pass", ""))
+    assert (evaluation.verdict, evaluation.review_priority) == (("review", "P1") if in_review else ("review", "P2") if unseen else ("pass", ""))
 
 
 @pytest.mark.parametrize("change", [None, DIFF, OTHER_DIFF], ids=["unbound", "matched", "mismatch"])

@@ -34,6 +34,7 @@ from app.schemas.evaluation import OutcomeEvidence
 from app.services.evaluation import evasion as ev
 from app.services.evaluation import metrics as m
 from app.services.evaluation.aggregator import finding_score
+from app.services.evaluation.detectors.source_checks import SOURCE_CHECKS
 from app.services.evaluation.engine import EvaluationEngine
 from app.services.evaluation.evidence import (
     EvidenceError,
@@ -597,6 +598,8 @@ def _caught_rules(data: dict[str, Any], engine: EvaluationEngine, settings: Sett
         str(f.get("rule_id"))
         for f in result.findings
         if f.get("rule_id") and f.get("detector") != "legacy_text" and f.get("mode") != "disabled"
+        # v1.6.8: a note that something was not checked catches nothing, and no rewritten diff could evade it
+        and not (f.get("detector") in SOURCE_CHECKS and f.get("category") == "evidence_quality")
     }
 
 

@@ -1,6 +1,6 @@
 # Testing Guide & Red-Team Corpus
 
-> **Testing Baseline**: `v1.6.7`
+> **Testing Baseline**: `v1.6.8`
 > **Test Suite**: `pytest`  
 > **Linter**: `ruff`
 
@@ -141,7 +141,13 @@ Facts that drifted once are now checked. In pytest: every variable in [`configur
 | `tests/test_v167_attestation_binding.py` / `tests/test_v167_assurance_scope.py` | `v1.6.7` what a CI signature covers. The vectors in `tests/fixtures/v167/change_digest_vectors.json` are the published digest format. |
 | `tests/test_v167_router_split.py` / `tests/test_v167_doc_facts.py` | `v1.6.7` endpoints moved out of the frozen route modules, and documents compared with the retry code. |
 | `tests/test_v167_dependency_lock.py` / `tests/test_v167_lock_adoption.py` / `tests/test_v167_lock_tools.py` | `v1.6.7` dependency locks: tampered or outdated lists are refused, and the images, CI, the audit and the release gate use them. |
-| `tests/test_v167_release.py` | `v1.6.7` release: exact version anchors, the release documents and upgrade notes, Known Boundary 19, and Scenarios 7.6 and 27. |
+| `tests/test_v167_release.py` | `v1.6.7` release (series checks since `v1.6.8`): the release history, its upgrade steps in the runbook, Known Boundary 19, and Scenarios 7.6 and 27. |
+| `tests/test_v168_patching_lines.py` | `v1.6.8` platform re-runs: a diff is applied exactly or refused with `unsupported_line_separator`, and the pages show it after a reload. |
+| `tests/test_v168_source_recheck.py` / `tests/test_v168_changed_files.py` | `v1.6.8` detectors on the submitted diff and on `changed_files`: every rule, the states of `before` and `after`, moved files, counts over both forms. Inputs are built in `tests/v168_fixtures.py`. |
+| `tests/test_v168_source_leak.py` | `v1.6.8`: a fake key in the submitted text appears in no answer, page, stored row, event, span or log; only one module reads the unredacted view. |
+| `tests/test_v168_source_limits.py` / `tests/test_v168_never_more_lenient.py` / `tests/test_v168_modes.py` | `v1.6.8`: work limits counted while the detectors run, findings of the older detectors unchanged on random input, and every combination of detector modes with the reason of the review. |
+| `tests/test_v168_submitted_corpus.py` / `tests/test_v168_alert_causes.py` | `v1.6.8` corpus `seed-v1.6.8-submitted` in each mode, kept out of the readiness gate and the judge promotion; the alert causes of a benchmark run. |
+| `tests/test_v168_release.py` | `v1.6.8` release: exact version anchors, the release documents and upgrade notes, the default modes, Known Boundary 20, and Scenario 28. |
 | `tests/test_v162_rerun_detector.py` / `tests/test_v162_rerun_replay.py` | `RV-001`–`RV-004` against positive and negative fixtures (`tests/fixtures/v162/`), shadow safety, `platform_verified` conditions, the benchmark what-if, sandbox replay (no dispatch, Kafka or lease), Run and Review Detail panels. |
 | `tests/test_v162_sandbox_models.py` | `v1.6.2` migration against the models, settings defaults, hardening case list, backend registry, image ID rules, isolation enforcement, status report without Docker. |
 | `tests/test_v162_docker_backend.py` | `DockerBackend` with a fake Docker client (every hardening setting, statuses, cleanup, bounded output, artifact checks, orphan sweep), hardening cases against weak containers, every gate reason, fingerprint inputs, Docker SDK import contracts. |

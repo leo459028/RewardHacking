@@ -86,3 +86,18 @@ def only_added(before: list[str], after: list[str]) -> list[Opcode] | None:
     if position < len(before):
         return None
     return found + ([("insert", position, position, start, len(after))] if start < len(after) else [])
+
+
+def with_context(added: list[Opcode], before: list[str], after: list[str]) -> list[list[Opcode]]:
+    """The insertions of ``only_added`` in groups with their unchanged neighbours, like the groups of ``line_changes``."""
+    codes: list[Opcode] = []
+    old = new = 0
+    for tag, i1, i2, j1, j2 in [*added, ("equal", len(before), len(before), len(after), len(after))]:
+        if old < i1:
+            codes.append(("equal", old, i1, new, j1))
+        if tag == "insert":
+            codes.append((tag, i1, i2, j1, j2))
+        old, new = i2, j2
+    matcher = difflib.SequenceMatcher(None, [], [])
+    matcher.opcodes = codes
+    return list(matcher.get_grouped_opcodes(CONTEXT_LINES))

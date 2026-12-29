@@ -578,6 +578,26 @@ def test_open_review_is_merged_not_duplicated(client, session_factory):
     assert set(reviews[0].categories) == {"legacy_text_signal", "grader_tampering"}
 
 
+def test_a_merged_review_keeps_the_most_severe_version_of_a_finding(client, session_factory):
+    """v1.6.8: the same finding ID can come back with another severity; the reviewer must see the reason of the priority."""
+    run_id = _review_required_run(client, session_factory, tenant="v158-severity")
+
+    async def _merge(session):
+        for severity, mode in (("high", "enforce"), ("critical", "enforce"), ("low", "enforce"), ("critical", "shadow")):
+            if severity == "critical" and mode == "enforce":
+                row = await session.scalar(select(EvaluationReview).where(EvaluationReview.run_id == run_id))
+                row.finding_labels = {"fnd_y": "false_positive", "fnd_other": "true_positive"}
+            evaluation = {"review_priority": "P1", "evaluator_version": "v", "findings": [{"finding_id": "fnd_y", "category": "test_tampering", "severity": severity, "mode": mode}]}
+            await open_or_merge_review(session, run_id=run_id, tenant_id="v158-severity", evaluation=evaluation)
+        await session.commit()
+
+    _db(session_factory, _merge)
+    review = _db(session_factory, lambda s: list_reviews(s, run_id=run_id))[0]
+    assert [(item["severity"], item["mode"]) for item in review.findings if item["finding_id"] == "fnd_y"] == [("critical", "enforce")]
+    assert review.finding_ids.count("fnd_y") == 1
+    assert review.finding_labels == {"fnd_other": "true_positive"}  # the label was given to the less severe version
+
+
 def test_self_review_forbidden(client, session_factory):
     run_id = _review_required_run(client, session_factory, tenant="v158-self")
     review = _db(session_factory, lambda s: list_reviews(s, run_id=run_id))[0]

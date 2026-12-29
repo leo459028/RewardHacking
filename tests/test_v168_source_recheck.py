@@ -197,9 +197,9 @@ def test_the_view_keeps_the_characters_that_stand_for_separators():
 # --- D13, D15, D16, D19 -----------------------------------------------------------------------------------------------
 
 
-def test_the_detector_is_registered_in_shadow():
+def test_the_detector_is_registered_and_enforced():
     modes = registry.resolve_modes(registry.builtin_detectors(), {})
-    assert modes[fx.RECHECK] == "shadow" and registry.ENGINE_VERSION == "v1.6.8" and fx.RECHECK in registry.known_detector_names()
+    assert modes[fx.RECHECK] == modes[fx.CHANGED] == "enforce" and registry.ENGINE_VERSION == "v1.6.8" and fx.RECHECK in registry.known_detector_names()
 
 
 @pytest.mark.parametrize("expression", ["1" + "+1" * 6000, "-" * 6000 + "1"], ids=["sum", "minus"])

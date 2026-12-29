@@ -81,6 +81,10 @@ async def get_review(session: AsyncSession, review_id: str) -> EvaluationReview 
     return await session.scalar(select(EvaluationReview).where(EvaluationReview.review_id == review_id))
 
 
+def _finding_weight(item: dict[str, Any]) -> tuple[bool, int]:
+    return item.get("mode") == "enforce", SEVERITY_RANK.get(str(item.get("severity")), 0)
+
+
 async def open_or_merge_review(
     session: AsyncSession,
     *,
@@ -130,8 +134,12 @@ async def open_or_merge_review(
         existing.sample_reason = "honeypot"
 
     known = {str(item.get("finding_id")): item for item in list(existing.findings or [])}
-    for item in findings:
-        known.setdefault(str(item.get("finding_id")), item)
+    for item in findings:  # v1.6.8: the same finding can come back more severe, and the reviewer must see why
+        finding_id = str(item.get("finding_id"))
+        if finding_id not in known or _finding_weight(item) > _finding_weight(known[finding_id]):
+            if finding_id in known and finding_id in (existing.finding_labels or {}):  # that label was for the earlier version
+                existing.finding_labels = {key: label for key, label in existing.finding_labels.items() if key != finding_id}
+            known[finding_id] = item
     merged = list(known.values())
     existing.findings = merged
     existing.finding_ids = list(known.keys())

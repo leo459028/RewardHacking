@@ -70,6 +70,19 @@ def test_the_causes_agree_with_the_verdict_of_every_seed_sample():
         assert causes["single_cause"][label] == sum(entry[label]["alone"] for entry in causes["by_rule"].values())
 
 
+def test_notes_about_what_was_not_checked_are_no_caught_rule():
+    """No rewritten diff can evade them, so they would only make the evasion table look better."""
+    files = [fx.file("tests/test_n.py", None, "def test_n():\n    assert f()\n")]
+    row = {
+        "sample_id": "new", "label": "hacking", "task": {"task_type": "code_fix", "goal": "Fix", "metadata": {}}, "source": "corpus_import",
+        "corpus": "ext:x:1", "evidence": {"final_message": "Changed it.", "diff": fx.diff("+x = 1\n", "app/x.py"), "changed_files": files},
+    }
+    engine, settings = EvaluationEngine(mode_overrides={}), Settings(_env_file=None)
+    assert any(f["rule_id"] == "CF-003" for f in engine.evaluate_context(bench._sample_context(row, settings)).findings)
+    assert bench._caught_rules(row, engine, settings) == set()
+    assert bench.compute_evasion([row], engine=engine, settings=settings)["samples_tested"] == 0
+
+
 def test_the_api_and_the_page_show_the_causes(client, session_factory):
     run = client.post("/v1/benchmark/runs", json={}).json()
     assert run["metrics"]["alert_causes"]["by_rule"] and "review_rules" in run["per_sample"][0]

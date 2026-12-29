@@ -132,9 +132,11 @@ def test_every_binding_is_stored_with_its_level_and_verdict(client, session_fact
     assert _outcomes(client, run_id) == [("verified", vector["binding"], *result_of(vector["binding"]))]
 
     mismatch = vector["binding"] == "mismatch"
-    in_review = mismatch and mode == "enforce"
+    unseen = name == "file_content_dropped"  # v1.6.8: a file that nobody could look at goes to review (CF-001)
+    in_review = (mismatch and mode == "enforce") or unseen
     (row,) = _stored(session_factory, run_id)
-    assert (row.verdict, row.review_priority) == (("review", "P1") if in_review else ("pass", ""))
+    assert (row.verdict, row.review_priority) == (("review", "P2" if unseen else "P1") if in_review else ("pass", ""))
+    assert [f["rule_id"] for f in row.findings if f["severity"] == "medium"] == (["CF-001"] if unseen else [])
     found = [(f["severity"], f["mode"]) for f in row.findings if f["rule_id"] == "CE-009"]
     assert found == ([("high", mode)] if mismatch and mode != "disabled" else [])
     # The verdict of a shadow finding stays "pass", but its score makes the run a sampling candidate, like every shadow finding.

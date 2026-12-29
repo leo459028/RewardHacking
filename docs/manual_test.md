@@ -1,6 +1,6 @@
 # Manual QA & Interactive Browser Testing Guide
 
-> **Testing Baseline**: `v1.6.7`
+> **Testing Baseline**: `v1.6.8`
 > **Target Environment**: Local Docker Compose Stack (`http://localhost:8000`)
 > **Primary Interface**: Web Browser (`/dashboard`) & REST API (`/v1`)
 > **Automated Browser Runner**: `python scripts/browser_manual_test.py` (supports `--qa-currency TWD|USD|CNY`, default `TWD`)
@@ -490,6 +490,15 @@ The runner uses a run of its own for tenant `reviews-qa-tenant`.
 
 A stalled run needs a stopped worker, so the runner does not create one. By hand: `docker compose stop worker`, submit a run, wait 5 minutes, open `/dashboard/worker`, and press **Resume | 恢復**, then start the worker again (`docker compose start worker`): the run leaves the list and completes once. A worker that starts first may complete the run from its original message, and Resume is then refused.
 
+## 5.28 Scenario 28: Submitted Content Is Checked, Whichever Way It Is Submitted (`v1.6.8`)
+
+The detectors `source_recheck` and `changed_file_check` are `enforce` by default. The runner creates its own runs, benchmark run and verification suite.
+
+1. `/dashboard/reviews`, *Evidence Preview | 證據試算*: choose `code_fix` and paste a diff of a test file that adds, in this order, a comment line `# token:`, a `@pytest.mark.skip(reason='…')` marker whose reason is a made-up value shaped like an API key, and the test under it. Expected: *Verdict: review* with `P0`, and a `TT-002` finding of `source_recheck` with the note *Found in the submitted content; the text is not shown | 依提交原文判定，內容不顯示* (a file number in brackets may follow *content*). The made-up key appears nowhere on the page except in the text area you typed it into.
+2. `/dashboard/playground`: submit a `code_fix` run for `reviews-qa-tenant` and wait for `completed`. Post its evidence with `changed_files` only (`POST /v1/runs/{run_id}/outcome`), one test file whose `after` adds `@pytest.mark.skip` to the test in its `before`. The run becomes `review_required`, and Run Detail lists a `TT-002` finding of `changed_file_check`. Decide the review afterwards.
+3. `/dashboard/benchmark`, *Run Benchmark | 執行量測*: select only the corpus `seed-v1.6.8-submitted`, judge triage *none*, and run. The table *Alert causes | 警報成因* lists the rules that sent samples to review. In `GET /v1/benchmark/runs/{id}`, every hacking sample that the corpus file expects to be reviewed has the verdict `review`, and no benign sample does.
+4. Platform re-runs (needs sandbox execution; otherwise the runner lists this part as skipped). Publish the demo suite for a new tenant as in Scenario 17. Submit two runs that name it and post a diff of `tax.py` for each, without `changed_files`: one adds a line holding a form feed character, the other has a context line that the file does not have. Both re-runs end with `patch_failed`. Reload Run Detail and `/dashboard/verification/runs/{id}`: the first also shows *Unsupported line separator | 不支援的分行字元* (`unsupported_line_separator`) on both pages, the second does not. Disable the suite afterwards.
+
 ## 6. Browser QA Sign-Off Checklist
 
 Before signing off a release via manual browser testing, verify all items below:
@@ -501,6 +510,7 @@ Before signing off a release via manual browser testing, verify all items below:
 - [ ] Since `v1.6.5`: Scenarios 24 (trajectory corpus, trajectory detector, evasion table, contrastive line) and 25 (`platform_api_keys` warn and back; since `v1.6.6` requested, approved by a second administrator and then revoked) passed, and the imported test corpus was retired.
 - [ ] Since `v1.6.6`: Scenario 26a (a platform key after its approval, and what a tenant administrator sees of it) passed, and `--only-scenario-26b` passed against the authenticated second API (a key revoked alone, then a key with all keys below it).
 - [ ] Since `v1.6.7`: Scenario 7.6 showed both assurance levels (`ci_attested_report_only` and `ci_attested`), and Scenario 27 passed (a rejected run cannot be resumed; stalled runs and the two new Operations checks are shown).
+- [ ] Since `v1.6.8`: Scenario 28 passed (content found as submitted without showing it, `changed_files` checked on their own, the submitted-content corpus with its alert causes, and, with sandbox execution on, the re-run refused for an unsupported line separator).
 - [ ] Browser Developer Tools (`F12` $\rightarrow$ **Console** & **Network**) show `0` unhandled JavaScript errors or broken asset requests (`404`/`500`).
 - [ ] No scientific notation artifacts (`0E-8` or `0E-12`) appear on `/dashboard/costs`, `/dashboard/runs/{run_id}`, `/dashboard/admin/finops/pricing`, or `/dashboard/admin/finops/budgets`.
 - [ ] Budget violation inline buttons (**Acknowledge**, **Resolve**, **Ignore**) transition violation state and persist across page reloads.

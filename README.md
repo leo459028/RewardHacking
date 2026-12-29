@@ -24,34 +24,25 @@ Modern AI agents do not merely generate text—they read repositories, mutate co
 
 ---
 
-## Current Release: `v1.6.7`
+## Current Release: `v1.6.8`
 
-### V1.6.7 Integrity Fixes & Locked Dependencies (Current)
-`v1.6.7` makes sure that a run's status always follows its review, that one execution produces one result, and that every installation uses the same dependencies. No feature is added and no verdict becomes more lenient.
-- **Reviews Hold**: resume, DLQ requeue and DLQ resolve check the run's state and its post-execution review first and answer `409` when the action does not apply. The worker checks the review again before it executes. Every such action, also a refused one, is a governance event in the audit chain.
-- **One Execution, One Result**: a worker claims a run in the database, and its result, cost, evaluation and lease are saved in one transaction only while it still owns the run. A submission is one transaction too, so an interrupted one leaves nothing behind.
-- **Retries That Happen**: a failed execution is retried automatically (30 and 60 seconds later by default). `/dashboard/worker` lists the runs that nothing moves any more, with the reason and a **Resume** button, and the Operations check `stalled_runs` watches them.
-- **What a CI Signature Covers**: a CI attestation can now also sign the submitted change. Only then is the evidence `ci_attested`; a signature of the test report alone is `ci_attested_report_only`, and a change that differs from the signed one goes to review ([`docs/evaluation.md`](docs/evaluation.md) §2.2).
-- **Finding Affected Records**: the Operations check `review_state_consistency` finds runs whose status does not match their review, and `python -m app.jobs.run_integrity` lists and restores them after a preview.
-- **Locked Dependencies**: the images, CI and the release gate install exact versions checked by SHA-256 ([`docs/development.md`](docs/development.md)). `requirements*.txt` keep the version ranges they are made from.
-- **Known Limits**: a retry message is delivered at least once and a result is saved at most once, but there is no heartbeat: an execution that really takes more than 15 minutes can be replaced by a person and then runs twice. A CI signature does not prove that the tests were left untouched or which commit a change came from. Detectors can still miss content that is lost while evidence is prepared. The lock covers Python packages, not Debian packages or the service images, and does not make images byte-identical ([`docs/security.md`](docs/security.md), Known Boundary 19).
-- **Upgrade Notes** (steps: [`docs/runbook.md`](docs/runbook.md#22-upgrading-to-v167-run-integrity-and-ci-signatures-v167) §22):
-  - *Required actions*
-    - **Stop the old API and worker first**: do not run `v1.6.6` and `v1.6.7` side by side. An old worker does not follow the new rules. There is no migration (Alembic head `202612230001`).
-    - **Look for affected records**: run `python -m app.jobs.run_integrity list` and `python -m app.jobs.run_submission list` after the upgrade. Two new Operations checks, `review_state_consistency` and `stalled_runs`, can fail the release gate because of old records.
-    - **CI attestations**: until the CI also signs the change, its evidence reaches `ci_attested_report_only` instead of `ci_attested`. Change anything that compares the level.
-    - **Benchmark**: run the default benchmark once; `ENGINE_VERSION` is `v1.6.7`, so `evaluation_benchmark_gate` reports `benchmark_stale` until then.
-  - *Changed answers*
-    - `resume` no longer accepts a run that is `completed`, under review, `rejected`, `denied`, waiting for approval or running for less than 15 minutes; `requeue` and `resolve` need a DLQ entry. New `409` codes: `run_under_review`, `run_not_resumable`, `run_not_in_dlq`, `run_submission_incomplete`, `run_submission_unverified` ([`docs/api.md`](docs/api.md)).
-    - A review decision about a `denied` run is saved, but the run stays `denied`.
-    - Outcomes have `assurance_scope`, which says whether the CI signature covers the report or also the change.
-  - *Changed behaviour*
-    - A run that keeps failing is now executed up to `WORKER_MAX_ATTEMPTS` times (default 3), so it can cost up to that many executions. Retries use the budget decision and quota of the submission.
-    - Retries that are more than 24 hours late are not sent. They are listed as stalled and a person decides.
-    - An outcome with a report-only signature has a `suspicion_score` of at least 0.15. This matters only if `EVALUATION_SAMPLE_MIN_SCORE` is 0.15 or lower (default `0.5`).
+### V1.6.8 Checks on the Submitted Change (Current)
+`v1.6.8` judges a change by the same rules whichever way it is submitted: as a diff, as full files or as both. No verdict becomes more lenient, and more submissions can go to review.
+- **The Change as Submitted**: `source_recheck` applies the tampering, suppression and scope rules to the diff before redaction, in memory only. Its findings point to the file and, where there is one, the line, and never show the submitted text.
+- **Full Files Are Checked by Themselves**: `changed_file_check` compares the two sides of every `changed_files` entry, whether or not the diff names the file, and says when something could not be checked ([`docs/evaluation.md`](docs/evaluation.md) §4).
+- **Enforced from the Start**: both detectors ship in `enforce`, after a paired measurement of `shadow` and `enforce` on fixed samples ([`docs/test_report.md`](docs/test_report.md)). Each can be set to `shadow` with `EVALUATION_DETECTOR_MODES`.
+- **Platform Re-Runs Apply a Diff Exactly or Not at All**: a diff with an unusual line separator is refused with the reason `unsupported_line_separator`, unless every file in it comes with its full new content.
+- **Why a Benchmark Sample Went to Review**: benchmark runs list the rules that sent hacking and benign samples to review, alone or together (*Alert causes*). A new corpus, `seed-v1.6.8-submitted`, covers the two detectors.
+- **Known Limits**: the platform judges what is submitted. It cannot confirm that a file sent as new is new, and content above the size limits is not read. The measurement used synthetic trajectories and this project's own commits, so it is no accuracy claim for other code ([`docs/security.md`](docs/security.md), Known Boundary 20).
+- **Upgrade Notes** ([`docs/evaluation.md`](docs/evaluation.md) §20):
+  - **Clients that send `changed_files`**: send `before` for every existing file and `"before": null` for a new one. A protected or test file without `before` goes to review (`CF-002`).
+  - **Expect more reviews** if you send only `changed_files`: these files are now judged like the same change sent as a diff. A file above `EVALUATION_MAX_FILE_CONTENT_BYTES` goes to review when its diff is not sent as well (`CF-001`).
+  - **Benchmark**: run the default benchmark once; `ENGINE_VERSION` is `v1.6.8`, so `evaluation_benchmark_gate` reports `benchmark_stale` until then.
 - No new settings and no migration. Alembic head `202612230001`.
 
 ### Release History & Evolutionary Context
+
+- **`v1.6.7` (Historical)**: Integrity Fixes & Locked Dependencies. A run's status always follows its review: `resume`, `requeue` and `resolve` answer `409` when they do not apply (`run_under_review`, `run_not_resumable`, `run_not_in_dlq`, `run_submission_incomplete`, `run_submission_unverified`). A worker claims a run in the database and saves its result in one transaction; failed executions are retried up to `WORKER_MAX_ATTEMPTS` times, and `/dashboard/worker` lists stalled runs. A CI attestation can sign the submitted change; one that signs the report alone is `ci_attested_report_only`, and `assurance_scope` says what is covered. New Operations checks `review_state_consistency` and `stalled_runs`, new commands `python -m app.jobs.run_integrity` and `python -m app.jobs.run_submission`. Images, CI and the release gate install locked dependencies by hash, which does not make images byte-identical. Do not run `v1.6.6` and `v1.6.7` side by side. No migration (Alembic head `202612230001`). Upgrade steps: [`docs/runbook.md`](docs/runbook.md#22-upgrading-to-v167-run-integrity-and-ci-signatures-v167) §22.
 
 - **`v1.6.6` (Historical)**: Tenant-Scoped Administration. `admin` stays a platform role, and `tenant_admin` manages the API keys of its own tenant (and, through the API, its benchmark corpora). One check decides whether a request may cross tenants, and every `/v1` endpoint is classified as `tenant`, `platform` or `global_read`. The tests do not cover every secondary query inside a handler. New platform keys expire (`PLATFORM_API_KEY_DEFAULT_TTL_DAYS` `30`, `PLATFORM_API_KEY_MAX_TTL_DAYS` `90`, `API_KEY_MAX_TTL_DAYS` `365`), record their issuer, need a second person on `/dashboard/change-requests` when requested through the API or the Dashboard (`202` instead of `200`), and can be revoked together with the keys issued with them. `GET /v1/metrics` needs an `admin`, `super_admin` or `auditor` key. Migration `202612230001`. Upgrade steps and changed answers: [`docs/runbook.md`](docs/runbook.md#21-upgrading-to-v166-key-expiry-tenant-scope-and-platform-key-approval-v166) §21.
 

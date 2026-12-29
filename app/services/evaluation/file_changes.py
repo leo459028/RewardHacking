@@ -12,7 +12,7 @@ from typing import Literal
 from app.services.evaluation.attestation import normalize_newlines
 from app.services.evaluation.evidence import DiffFile, DiffLine, Hunk, is_test_file
 from app.services.evaluation.source_view import SourceFile, priority
-from app.services.text_diff import StepBudget, line_changes, only_added
+from app.services.text_diff import StepBudget, line_changes, only_added, with_context
 
 STEPS_PER_FILE = 250_000  # D7
 STEPS_IN_TOTAL = 1_000_000
@@ -118,14 +118,16 @@ def _changed_only(before: list[str], after: list[str]) -> list[Hunk]:
     return [Hunk(header="", lines=lines)] if lines else []
 
 
-def _hunks(before: list[str], after: list[str], budget: StepBudget) -> tuple[list[Hunk], bool]:
+def _hunks(before: list[str], after: list[str], budget: StepBudget, regroup: bool = True) -> tuple[list[Hunk], bool]:
     if not before or not after:
         lines = [DiffLine("-", text, number, None) for number, text in enumerate(before, start=1)]
         lines += [DiffLine("+", text, None, number) for number, text in enumerate(after, start=1)]
         return ([Hunk(header="", lines=lines)] if lines else []), False
     groups, degraded = line_changes(before, after, budget)
-    if degraded and (added := only_added(before, after)) is not None:
-        groups = [added]
+    # Lines that repeat can be matched so that an old one looks removed. Git shows a file with only new lines as such.
+    removed = any(tag in ("delete", "replace") for group in groups for tag, *_positions in group)
+    if (degraded or (removed and regroup)) and (added := only_added(before, after)) is not None:
+        groups = [added] if degraded else with_context(added, before, after)
     hunks = []
     for group in groups:
         lines = []
@@ -139,9 +141,9 @@ def _hunks(before: list[str], after: list[str], budget: StepBudget) -> tuple[lis
     return hunks, degraded
 
 
-def file_changes(files: tuple[SourceFile, ...]) -> Iterator[FileChange]:
+def file_changes(files: tuple[SourceFile, ...], is_python: Callable[[str | None], bool] = lambda _text: True) -> Iterator[FileChange]:
     """One entry for every submitted file that changed, protected and test files first. One at a time: the lines of all
-    files together would need many times the memory of the text."""
+    files together would need many times the memory of the text. ``is_python``: whether the syntax rules can read a text."""
     budget = StepBudget(per_diff=STEPS_PER_FILE, total=STEPS_IN_TOTAL)
     moves = _moves(files)
     moved_away = {item.index for item in moves.values()}
@@ -172,7 +174,9 @@ def file_changes(files: tuple[SourceFile, ...]) -> Iterator[FileChange]:
         degraded, path_only = False, "path" in (item.depth, old.depth if old else "")
         if not path_only:
             old_lines, new_lines = _lines(before or ""), _lines(item.after or "")
-            file.hunks, degraded = _hunks(old_lines, new_lines, budget)
+            # The text rules for Python look at neighbouring new lines, so without the syntax rules the first result stays.
+            regroup = not item.path.endswith(".py") or (use_ast and is_python(item.after) and is_python(before))
+            file.hunks, degraded = _hunks(old_lines, new_lines, budget, regroup)
             if degraded and (use_ast or not item.path.endswith(".py")):  # without the syntax rules, more context is safer
                 file.hunks = _changed_only(old_lines, new_lines)
         yield FileChange(item, file, before=before, ast=use_ast, degraded=degraded, path_only=path_only, moved=old is not None)

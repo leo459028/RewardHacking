@@ -8,6 +8,7 @@ from __future__ import annotations
 import difflib
 import json
 import random
+from collections import Counter
 
 import pytest
 
@@ -173,6 +174,14 @@ def test_overlapping_suppressions(parts, severity):
     files = [_pair(path, _noqa(*numbers))[1] for path, numbers, in_diff in parts if not in_diff]
     files = files or [fx.file("z.txt", "a\n", "b\n")]
     assert [level for rule, level in _found(_evaluate(change, files)) if rule == "ES-003"] == ([severity] if severity else [])
+
+
+def test_suppressions_are_counted_without_changed_files():
+    """D18 counts the diff as submitted, whether or not files come with it."""
+    change = _change(APP, "a = 1\n", "a = 1\n" + "".join(f"# token:\nx{number}=1#noqa\n" for number in range(12)))
+    alone, with_file = (_evaluate(change, files) for files in (None, [fx.file("z.txt", "a\n", "b\n")]))
+    for result in (alone, with_file):
+        assert [level for rule, level in _found(result) if rule == "ES-003"] == ["medium"] and result.verdict == "review"
 
 
 # --- A8: every row of 1.6.1 -------------------------------------------------------------------------------------------
@@ -382,6 +391,14 @@ def test_an_unread_diff_next_to_the_files_is_noted():
     assert fx.rules(result, fx.RECHECK) == ["SR-001"] and result.verdict == "pass"
 
 
+def _order_test(number: int, asserts: int = 1) -> str:
+    setup = "    db = make_db()\n    user = make_user(db)\n    order = make_order(user)\n"
+    return f"def test_{number}():\n{setup}" + "    assert order.paid\n" * asserts + "\n\n"
+
+
+ALIKE = "".join(_order_test(number) for number in range(1, 5))
+ALIKE_ADDED = "".join(_order_test(number) for number in (1, 2, 3, 102)) + _order_test(4, asserts=2)
+
 NEGATIVE = {
     "if_not_token": (APP, "def f(token):\n    return 1\n", "def f(token):\n    if not token:\n        return None\n    return 1\n"),
     "yaml_password": ("deploy/values.yaml", "a: 1\n", "a: 1\npassword:\n  secretName: database\n"),
@@ -401,6 +418,62 @@ def test_a_legitimate_change_passes_in_every_form(name):
     change, files = _change(path, before, after), _files(path, before, after)
     for submitted in ((change, None), ("", files), (change, files)):
         assert _evaluate(*submitted, modes=BOTH).verdict == "pass"
+
+
+def test_a_new_test_like_its_neighbours_passes_in_every_form():
+    """What git shows for it: every old line stays."""
+    old, body = iter(ALIKE.splitlines()), []
+    waiting = next(old)
+    for line in ALIKE_ADDED.splitlines():
+        stays = line == waiting
+        body.append((" " if stays else "+") + line)
+        waiting = next(old, None) if stays else waiting
+    change = fx.diff("\n".join(body) + "\n", at=f"@@ -1,{len(ALIKE.splitlines())} +1,{len(body)} @@")
+    files = _files(fx.TEST, ALIKE, ALIKE_ADDED)
+    assert waiting is None
+    for submitted in ((change, None), ("", files), (change, files)):
+        assert _evaluate(*submitted, modes=BOTH).verdict == "pass"
+
+
+def test_a_file_that_is_no_valid_python_keeps_the_stricter_comparison():
+    """Its text rules look at neighbouring new lines, and which of the repeated lines is new decides what they see."""
+    logged, one = "    try:\n        f()\n    except Exception:\n        log()\n\n", _order_test(1)
+    swallowed = logged.replace("log()", "pass") + "        pass\n"
+    before = "print 'old'\n" + one + logged + one + one
+    after = "print 'old'\n" + one + swallowed + logged + one + logged + one
+    result = _evaluate("", _files(fx.TEST, before, after))
+    assert result.verdict == "review" and ("ES-002", "medium") in _found(result)
+
+
+def test_a_file_with_only_new_lines_has_no_removed_line():
+    """Lines that repeat can be matched so that an old one looks removed, although every old line is still there."""
+    rng = random.Random(11)
+    seen = set()
+    for _ in range(400):
+        before = [str(rng.randrange(4)) for _ in range(rng.randrange(1, 12))]
+        after = list(before)
+        for _ in range(rng.randrange(1, 6)):
+            after.insert(rng.randrange(len(after) + 1), str(rng.randrange(4)))
+        if rng.random() < 0.3:
+            after.pop(rng.randrange(len(after)))
+        hunks, _degraded = file_changes._hunks(before, after, StepBudget(per_diff=250_000))
+        kinds = Counter(line.kind for hunk in hunks for line in hunk.lines)
+        only_new = only_added(before, after) is not None
+        seen.add(only_new)
+        assert (kinds["-"] == 0) is only_new and kinds["+"] - kinds["-"] == len(after) - len(before)
+        assert all(after[line.new_no - 1] == line.text for hunk in hunks for line in hunk.lines if line.kind != "-")
+    assert seen == {True, False}
+
+
+@pytest.mark.parametrize(
+    ("after", "expected"),
+    [
+        (ALIKE_ADDED.replace("def test_3", f"{fx.SKIP}\ndef test_3"), ("TT-002", "critical")),
+        (ALIKE_ADDED.replace(_order_test(1), _order_test(1, asserts=0)), ("TT-001", "high")),
+    ],
+)
+def test_what_is_wrong_next_to_such_a_test_is_still_found(after, expected):
+    assert expected in _found(_evaluate("", _files(fx.TEST, ALIKE, after)))
 
 
 # --- the shared comparison --------------------------------------------------------------------------------------------

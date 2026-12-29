@@ -34,6 +34,7 @@ from app.services.evaluation.taxonomy import SEVERITY_RANK
 
 SOURCE = "submitted_content"
 VERSION = "1.0.0"
+SOURCE_CHECKS = ("source_recheck", "changed_file_check")
 _NO_THRESHOLD = 1_000_000_000  # ES-003 counts over all files, so it is not a rule for one file (D18)
 
 # rule -> (title, detail). A rule without a row raises an error: its own texts can quote the submitted content.
@@ -177,7 +178,7 @@ def _report(detector: str, names: Container[str], index: int, path: str, item: F
 class SourceRecheckDetector:
     name = "source_recheck"
     version = VERSION
-    default_mode = "shadow"
+    default_mode = "enforce"
 
     def detect(self, ctx: EvaluationContext) -> list[Finding]:
         view = ctx.source
@@ -228,19 +229,22 @@ def _internal(detector: str, rule_id: str, category: str, severity: str, line: i
 class ChangedFileDetector:
     name = "changed_file_check"
     version = VERSION
-    default_mode = "shadow"
+    default_mode = "enforce"
 
     def detect(self, ctx: EvaluationContext) -> list[Finding]:
         view = ctx.source
-        if view is None or not view.changed_files:
+        if view is None:
             return []
+        if not view.changed_files:
+            return list(self._suppressions(ctx, view, {}))  # D18: they are counted in the diff as submitted, too
         known = current_hits(ctx)
         names = shown_names(ctx, view)
         with_hunks = {file.path for file in view.diff_files if file.hunks}
         found: list[tuple[int, str, Finding]] = []
         notes: list[tuple[int, list[Finding]]] = []
         suppressions: dict[tuple[str, str], int] = {}
-        for change in file_changes(view.changed_files):
+        facts = pyast.cache_of(ctx).facts
+        for change in file_changes(view.changed_files, lambda text: (read := facts(text)) is not None and read.ok):
             source = change.source
             found.extend((source.index, source.path, item) for item in self._hits(ctx, change).values())
             notes.append((source.index, list(self._notes(ctx, change, with_hunks, names))))

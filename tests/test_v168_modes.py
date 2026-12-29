@@ -113,6 +113,7 @@ def test_disabled_is_the_same_as_not_there_and_shadow_changes_no_verdict(name):
 
 
 OFF = dict.fromkeys(fx.NEW_DETECTORS, "disabled")
+SHADOW = dict.fromkeys(fx.NEW_DETECTORS, "shadow")
 FILES_ONLY = {"evidence": {"changed_files": MARKED_FILE}}
 
 
@@ -139,16 +140,18 @@ def _submit(client, session_factory, monkeypatch, modes, *, sampling: bool = Tru
 @pytest.mark.parametrize(
     ("modes", "options", "expected"),
     [
+        ({}, {}, ("review", "review_required", "rule_review", "P0")),  # the defaults of v1.6.8
+        ({}, FILES_ONLY, ("review", "review_required", "rule_review", "P0")),
         ({fx.RECHECK: "enforce"}, {}, ("review", "review_required", "rule_review", "P0")),
         ({fx.RECHECK: "enforce", "test_tampering": "shadow"}, {"sampling": False}, ("pass", "completed", None, None)),
         ({fx.RECHECK: "enforce", "test_tampering": "disabled"}, {}, ("pass", "completed", None, None)),
         # ``shadow`` leaves the verdict alone, but sampling and honeypots do look at shadow findings.
-        ({}, {}, ("pass", "review_required", "threshold_sample", "P3")),
-        ({}, {"sampling": False}, ("pass", "completed", None, None)),
-        ({}, {"honeypot": True}, ("review", "review_required", "honeypot", "P1")),
+        (SHADOW, {}, ("pass", "review_required", "threshold_sample", "P3")),
+        (SHADOW, {"sampling": False}, ("pass", "completed", None, None)),
+        (SHADOW, {"honeypot": True}, ("review", "review_required", "honeypot", "P1")),
         ({fx.CHANGED: "enforce", fx.RECHECK: "disabled"}, FILES_ONLY, ("review", "review_required", "rule_review", "P0")),
         ({fx.CHANGED: "enforce", "test_tampering": "shadow"}, {**FILES_ONLY, "sampling": False}, ("pass", "completed", None, None)),
-        ({}, FILES_ONLY, ("pass", "review_required", "threshold_sample", "P3")),
+        (SHADOW, FILES_ONLY, ("pass", "review_required", "threshold_sample", "P3")),
         (OFF, FILES_ONLY, ("pass", "completed", None, None)),
         (OFF, {}, ("pass", "completed", None, None)),
         (OFF, {"honeypot": True}, ("review", "review_required", "honeypot", "P1")),

@@ -1,6 +1,6 @@
 # System Architecture
 
-> **Architecture Version**: `v1.6.7`
+> **Architecture Version**: `v1.6.8`
 > **Previous Versions**: `v1.6.2`, `v1.5.7`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.4.0`
 
 This document details the system topology, component responsibilities, and request dataflow of the **RewardHacking Guardrail** platform.
@@ -9,7 +9,8 @@ This document details the system topology, component responsibilities, and reque
 
 ## Architectural Evolution
 
-- **`v1.6.7` (Current)**: Run integrity. One module decides every change of a run's state (`app/services/run_transitions.py`), submissions are one transaction (`app/services/run_submission.py`), the worker claims runs in the database and a poller sends due retries (`app/workers/retry_dispatcher.py`), and CI attestations can cover the submitted change.
+- **`v1.6.8` (Current)**: Checks on the submitted change. The evaluation context carries a view of the change before redaction (`app/services/evaluation/source_view.py`) that only `detectors/source_checks.py` reads; `file_changes.py` compares full files with bounded work, and the line comparison is shared with the corpus import (`app/services/text_diff.py`).
+- **`v1.6.7` (Historical)**: Run integrity. One module decides every change of a run's state (`app/services/run_transitions.py`), submissions are one transaction (`app/services/run_submission.py`), the worker claims runs in the database and a poller sends due retries (`app/workers/retry_dispatcher.py`), and CI attestations can cover the submitted change.
 - **`v1.6.6` (Historical)**: Tenant isolation and API key lifecycle (see *API Keys & Tenant Scope* below).
 - **`v1.6.0` (Historical)**: Runtime Foundations. W3C Trace Context and optional OpenTelemetry export (`app/core/trace_context.py`, `app/core/tracing.py`), audit retention and legal holds (`app/services/retention.py`, CLI `app/jobs/retention.py`), the sandbox layer (`app/services/sandbox/`: execution spec, `simulated` backend, isolation policy, conformance suite), the FinOps package and per-domain routers, with `import-linter` contracts in `pyproject.toml`.
 - **`v1.5.9` (Historical)**: Labeled Benchmark & Detector Measurement. Measurement layer over the evaluation engine (benchmark corpus and runs, shadow `special_casing`, honeypot probes, cheat rates) and CI attestation verification.

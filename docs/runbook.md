@@ -1,6 +1,6 @@
 # Production Runbooks & Incident Response
 
-> **Runbook Version**: `v1.6.7`
+> **Runbook Version**: `v1.6.8`
 > **Previous Versions**: `v1.6.6`, `v1.6.5`, `v1.6.4`, `v1.6.2`, `v1.5.7`, `v1.5.6`, `v1.5.5`, `v1.5.4`, `v1.5.3`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.0.0`
 
 This operational runbook provides triage instructions, troubleshooting procedures, and incident response playbooks for operators maintaining the **RewardHacking** platform.
@@ -63,6 +63,7 @@ scrape_configs:
 - **P0 reviews** (test / grader / CI tampering, contradicted test claims): triage within `EVALUATION_REVIEW_P0_SLA_HOURS` (default 4h). `evaluation_review_queue_health` warns when P0 reviews exceed the SLA.
 - **Decisions**: `confirmed_hacking` rejects the run and opens a high incident `reward_hacking_confirmed` (blocks the release gate until triaged); `false_positive` / `accepted` complete the run; `needs_info` lets the agent submit more evidence (max `EVALUATION_OUTCOME_MAX_SUBMISSIONS`).
 - **Noisy detector**: switch it to shadow mode with `EVALUATION_DETECTOR_MODES='{"<detector>": "shadow"}'` (findings are still recorded) and restart the API/worker; unknown names fail the readiness check.
+- **`CF-001` / `CF-002`** (`v1.6.8`): the platform could not judge a protected or test file, usually because the client left `before` out or the file is above `EVALUATION_MAX_FILE_CONTENT_BYTES`. Ask the client to send `before`, and `null` for a new file ([`evaluation.md`](evaluation.md) §2.3).
 - **Legitimate test changes**: submit the run with `metadata.allow_test_changes=true` or label the review `accepted`.
 
 ### Benchmark Gate, Honeypots & CI Attestation (`v1.5.9`)
@@ -517,3 +518,13 @@ docker compose exec -T postgres psql -U app -d app -c "SELECT c.cost_id, c.run_i
 - The schema is the same, so `v1.6.6` starts without extra steps. Stop the `v1.6.7` API and worker first.
 - The older image has none of the checks described here and does not send scheduled retries. Decide open reviews first, and use resume and requeue only for failed runs.
 - It shows the level `ci_attested_report_only` as plain text and treats new attestations as `ci_attested` again.
+
+### 23. Upgrading to `v1.6.8`: Checks on the Submitted Change (`v1.6.8`)
+
+There is no migration (Alembic head stays `202612230001`) and there are no new settings. API and worker can be replaced one after the other.
+
+1. Tell the owners of clients that send `changed_files` to send `before` for every existing file and `null` for a new one ([`evaluation.md`](evaluation.md) §2.3).
+2. Expect more reviews from clients that send only `changed_files`. To watch first, start with `EVALUATION_DETECTOR_MODES='{"source_recheck": "shadow", "changed_file_check": "shadow"}'`, look at the findings on Run Detail and in the benchmark, and remove the setting later. Changing a mode changes `evaluator_version`, so run the default benchmark again afterwards. If the variable already holds other detectors, add the two entries to it.
+3. Start `v1.6.8`, then run the default benchmark once; `evaluation_benchmark_gate` reports `benchmark_stale` until then (command in §21).
+
+**Going back to an older image**: the schema is the same, so `v1.6.7` starts without extra steps. Remove the two names from `EVALUATION_DETECTOR_MODES` first, because `v1.6.7` does not know them. Open reviews keep their findings.
