@@ -83,7 +83,8 @@ def test_the_upgrade_notes_name_every_change_that_needs_action():
     for note in ('`"before": null`', "`CF-002`", "`changed_files`", "`benchmark_stale`", "`EVALUATION_DETECTOR_MODES`", "more submissions can go to review"):
         assert note in notes, note
     steps = _read("docs/runbook.md").split("### 23. Upgrading to `v1.6.8`", 1)[1]
-    for step in ("`before`", "`null`", '"source_recheck": "shadow", "changed_file_check": "shadow"', "`benchmark_stale`", "**Going back to an older image**"):
+    for step in ("`before`", "`null`", '"source_recheck": "shadow", "changed_file_check": "shadow"', "`benchmark_stale`", "**Going back to an older image**",
+                 "FROM run_outcomes", "json_array_length(coalesce(evidence -> 'changed_files'"):
         assert step in steps, step
     assert "## 20. Upgrading to `v1.6.8`" in _read("docs/evaluation.md")
 

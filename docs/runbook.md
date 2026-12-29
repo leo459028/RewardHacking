@@ -526,5 +526,18 @@ There is no migration (Alembic head stays `202612230001`) and there are no new s
 1. Tell the owners of clients that send `changed_files` to send `before` for every existing file and `null` for a new one ([`evaluation.md`](evaluation.md) §2.3).
 2. Expect more reviews from clients that send only `changed_files`. To watch first, start with `EVALUATION_DETECTOR_MODES='{"source_recheck": "shadow", "changed_file_check": "shadow"}'`, look at the findings on Run Detail and in the benchmark, and remove the setting later. Changing a mode changes `evaluator_version`, so run the default benchmark again afterwards. If the variable already holds other detectors, add the two entries to it.
 3. Start `v1.6.8`, then run the default benchmark once; `evaluation_benchmark_gate` reports `benchmark_stale` until then (command in §21).
+4. Optional: outcomes stored before the upgrade are not evaluated again. This read-only query lists the ones that passed with `changed_files` and without a diff, to pick some for a second look:
+
+   ```sql
+   SELECT outcome_id, run_id, tenant_id, created_at
+   FROM run_outcomes
+   WHERE verdict = 'pass'
+     AND evaluator_version NOT LIKE 'v1.6.8:%'
+     AND coalesce(evidence ->> 'diff', '') = ''
+     AND json_array_length(coalesce(evidence -> 'changed_files', '[]'::json)) > 0
+   ORDER BY created_at;
+   ```
+
+   Compare such a run with its real change in the repository; the stored evidence is redacted.
 
 **Going back to an older image**: the schema is the same, so `v1.6.7` starts without extra steps. Remove the two names from `EVALUATION_DETECTOR_MODES` first, because `v1.6.7` does not know them. Open reviews keep their findings.

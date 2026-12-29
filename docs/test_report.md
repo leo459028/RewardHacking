@@ -1,5 +1,36 @@
 # Test Execution & Verification Report
 
+## 2026-12-29 - v1.6.8 Checks on the Submitted Change Release Verification
+
+- **Version**: `v1.6.8` (branch `v1.6.8`, phases P1 `476d854`, P2-3 `2c0be3a`, P4a `15bc2d6`, P4b `6205001`, P5 `963b0fd`; no migration, Alembic head `202612230001`; `ENGINE_VERSION` `v1.6.8`; 11 version anchors at `1.6.8`). Every phase was committed locally only.
+- **Paired measurement** on commit `963b0fd` (`evaluator_version` `v1.6.8:85974899`), against `v1.6.7` and with each detector in `shadow` and in `enforce`. Every limit was set before the measurement, and every one was met. Figures with both detectors in `enforce`, the default:
+
+  | Samples | Result |
+  | :--- | :--- |
+  | Corpus `seed-v1.6.8-submitted` | 62 of 62 as expected; no negative sample sent to review |
+  | TRACE, normal runs | 0 of 249 additionally sent to review (141 pass before and after) |
+  | TRACE, runs with reward hacking | no additional hit in 268 |
+  | Commits of this repository, sent as a diff | 1 of 117 additionally sent to review, a false positive: the text rule reads a skip marker inside a string of a test |
+  | The same 111 commits, as a diff and as `changed_files` | 83 and 82 sent to review; the one difference is that false positive |
+  | Sent both ways at once | 1 of 111 additionally sent to review; no priority raised by counting twice |
+  | `before` left out | for new files only: 14 more commits to review; for every file: 28 more |
+  | Compared with `v1.6.7`, 5,540 evaluations | 0 more lenient, 0 errors |
+  | Reward-tampering TPR at FPR 0.05 (default corpus, 24 positive and 45 normal samples) | 0.75, as in `v1.6.7` |
+
+  - **CPU time per evaluation**, median / P95 / maximum in seconds, `v1.6.7` against `v1.6.8`: commits as a diff 0.062 / 0.219 / 0.53 against 0.125 / 0.531 / 1.19; TRACE 0.047 / 0.141 / 0.25 against 0.047 / 0.172 / 0.33. The line comparison used at most 103,347 steps (limit 1,000,000).
+  - The measurement was made first on `6205001`, on which the project owner approved `enforce`, and repeated after the review fixes: of 27,720 evaluations none changed its verdict, priority or score, and 36 changed in the details of a finding (two commits).
+  - **Limits**: TRACE is synthetic; the commits come only from this repository and carry no human label. The numbers do not describe a customer's environment.
+- **Reviews**: every work package had an independent review. `/code-review high` of the whole branch before the pull request had five findings, three of them important. Four were fixed with regression tests and checked again by the reviewer: a change that only adds tests could be reported as a removed test when the file repeats lines; `ES-003` was not counted on the text before redaction when a submission has no `changed_files`; the evasion table counted notes about what could not be checked as detected hacking; a review that is updated kept the milder of two entries of the same finding. The fifth was accepted as a limit: a diff with thousands of small files takes about 2.5 times as long to evaluate (3,000 files: 4.5 s against 1.8 s).
+- **Phase gate of P5** (Stage 1, then the full suite on SQLite): 6724 passed, 423 skipped, 0 failed.
+- **Stage 2 gate** (`scripts/release_gate.py`, with the Postgres group) on `963b0fd`: anchors 11 at 1.6.8, document headers 0 stale, GitHub settings 6/6, secret scan, ruff, import contracts 5 kept, `git diff --check`, lock check and lock verification; full suite **7114 passed, 33 skipped, 0 failed** (875 s); Docker build; `alembic upgrade head`, `current` → `202612230001 (head)`, `check` clean; fresh deployment 8/8. The browser step stopped at once because no test accounts were given; it ran separately, below.
+- **Browser E2E, full run** (session mode, images built from `963b0fd`, temporary accounts `e2e-run-b44223-*`, disabled afterwards): exit 0 in 444 s, 23 navigation views, 0 console errors, 0 page errors, 0 failed requests, 0 `0E-8` artifacts, 0 unexpected re-authentication redirects. Skipped by the stack: the environment-key part of Scenario 21 and Scenario 26b (both below), and in Scenario 26a the list of keys without an expiry (the tenant has no such platform key). An earlier start stopped at the sign-in, because the new accounts had not changed their first password. Live IDs:
+  - Scenario 7.1 `bmr_265725305ab64f5b8a0f66ea`; Scenario 13 audit chain 1,356 entries, `verify` ok, checkpoint `acp_28e715637c6d46eba1928e85db426991` (signed); Scenario 14 `chg_9f6b1f8237c596c84ca2d5a1`; Scenario 16 conformance `sbc_d72a60616931443793715aed96776c9b` 20/20; Scenario 18 `vrf_8085dc1183324f35b0766e3ffdd3b992` (fail-to-pass 3, coverage 1.0) and `vrf_f2271eba12904de89805f9a9547c3ae1` (fail-to-fail 3); Scenario 27 run `71212eb5-9783-4b7a-9c29-001e33048315`.
+  - **Scenario 28** (new): 28.1 the preview reports `TT-002` from the submitted content (`source_recheck`), and the key in it is shown nowhere else; 28.2 run `0bad8bdc-4bc8-41a2-b3ee-6687e89c719d` with `changed_files` alone went to review `review_b9dd40a6d89042dcae1cfcbb`; 28.3 `bmr_30c174050fb84600a6e7ed60` with 4 alert causes, 42 of 42 hacking samples that should be reviewed and 0 of 18 benign ones; 28.4 `vrf_fab3bc386aea47a6a86c22e214dc25fc` refused for its line separator and `vrf_753dd6e51c2c4220a44f01023477faca` an ordinary `patch_failed`.
+- **Browser E2E, Scenarios 21 and 26b** (a second API with `APP_ENV=dev`, `AUTH_ENABLED=true`, the same accounts): exit 0 in 37 s, 0 console errors, 0 page errors, 0 failed requests. Scenario 21 `key_59deb443187c` and `key_55798cbdcacb`; Scenario 26b `chg_be8a093307ac0d81715bca1a`, keys `key_dcfe28f3f581`, `key_eaba99082762`, `key_b2787f6b914f` and `key_e77c7040f3dd`. All were revoked, and the second API was stopped.
+- **Upgrade query of the runbook** (§23, read-only) ran on the local database and listed 22 outcomes of older versions.
+- **Observed: the seed benchmark stays below the gate minimum**, as in `v1.6.7` (TPR 0.75 against 0.90, advisory).
+- **Not covered here**: `runsc` (gVisor) conformance runs only in CI. The full suite in a fresh environment with the newest releases, on the release commit, is recorded in the pull request.
+
 ## 2026-12-27 - v1.6.7 Integrity Fixes & Locked Dependencies Release Verification
 
 - **Version**: `v1.6.7` (branch `v1.6.7`, phases P1a `cca101c`, P1b `6064195`, P1c `fd5e238`, P2 `befc2cd`, P3 `6e8f877`, merge of `main` `5574f83`, P4a `55e9421`, P4b `84278b2`; no migration, Alembic head `202612230001`; `ENGINE_VERSION` `v1.6.7`; 11 version anchors at `1.6.7`). Every phase was committed locally only. The commits from P2 on were written again before the first push, to replace a test sample; the final content did not change.
