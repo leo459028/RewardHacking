@@ -1,5 +1,21 @@
 # Test Execution & Verification Report
 
+## 2026-12-29 - v1.6.8 Post-Merge: Release, Published Images, Fresh Deployment and Upgrade from v1.6.7
+
+- **Merge**: PR #55 merged after all six required checks passed, as merge commit `56314da`; its content is identical to the last commit of the branch, `8f6c51b`. CI on the pull request: 6725 passed, 423 skipped; Postgres tests 390 passed. An earlier CI run had one failure, in a test that gave different content in the diff and in the full file; only that test was changed. GitHub Release `v1.6.8` is marked Latest, with its tag on `56314da`.
+- **Image workflow** (`release-image.yml`, run `52460736352`): `verify` and `publish` succeeded. All four content scans passed with no findings: the API image (10 layers, 9,392 files, user `10001:10001`) and the sandbox image (10 layers, 5,534 files, user `65534:65534`), each scanned in `verify` and again in `publish`.
+- **Published images** (`v1.6.8` and `latest`):
+  - `ghcr.io/leo459028/rewardhacking` → `sha256:ffa2eecd8a24eb39089e9d7d1dc3843194a6e7a8b7f25fd6dda260ac6464553a`
+  - `ghcr.io/leo459028/rewardhacking-sandbox-python` → `sha256:2cd3e6c34b6a7e2a0b323b489d44a87167b219b2eaacf57f2858892fdb7b5a36`
+  - Anonymous manifest requests for both tags of both packages answered 200 with these digests, and `docker pull` with an empty Docker configuration fetched the API image.
+- **Fresh deployment from the published image** (`scripts/fresh_deploy_check.py --image ghcr.io/leo459028/rewardhacking:v1.6.8`): **8/8** passed (project `rhfresh07878ab2`, removed afterwards).
+- **Upgrade from the published `v1.6.7` image to the published `v1.6.8` image** on one database, with the release Compose example: **20/20** passed (project `rhupg8a9e9e083`, removed afterwards).
+  - **The same change in each form**: `v1.6.7` sent the diff to review and let three other forms pass: full files only (`643926f5-602c-486d-b78e-fa518f2bac0b`), a form feed in the added line (`f4dffd58-3e5b-4e40-9965-ecfb5ba16378`) and a deleted test file (`7e67fdf5-0542-47b2-a49a-f3acae263ccd`). `v1.6.8` sent all four to review with priority `P0`. An ordinary change passed on both.
+  - **Platform re-run**: `v1.6.7` applied part of a line of a diff with a form feed; `v1.6.8` refused it (`unsupported_line_separator`). This called the code that applies the diff, not a whole re-run.
+  - **After the switch**: the row counts were unchanged, the old keys worked and stored results were not evaluated again. The query of the [security advisory](https://github.com/leo459028/RewardHacking/security/advisories/GHSA-6mw5-8gh7-vx3v) listed exactly the four runs that passed on `v1.6.7`, one of them the ordinary change; the query of the runbook (§23) listed the three of them without a diff.
+  - The benchmark gate was stale until `bmr_a7e81d962f4d4647b25306f4` ran. It measured the same figures as `bmr_8f1f5a13e2b34ec7bf1ab096` on `v1.6.7`: TPR 0.75 at FPR 0.05 (advisory minimum 0.90), AUROC 0.94. The audit chain verified (5 entries). The `v1.6.7` image started again on the same database.
+- **Scratch resources**: no container or volume of either project remains.
+
 ## 2026-12-29 - v1.6.8 Checks on the Submitted Change Release Verification
 
 - **Version**: `v1.6.8` (branch `v1.6.8`, phases P1 `476d854`, P2-3 `2c0be3a`, P4a `15bc2d6`, P4b `6205001`, P5 `963b0fd`; no migration, Alembic head `202612230001`; `ENGINE_VERSION` `v1.6.8`; 11 version anchors at `1.6.8`). Every phase was committed locally only.
