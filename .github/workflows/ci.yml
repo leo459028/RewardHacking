@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+
+# A change of documents only (scripts/docs_only_change.py): every job still starts and reports, because the six checks are
+# required, but the long steps are skipped. The decision is a step of each job on purpose: a job that another job skips
+# counts as passed on GitHub, even when that other job failed. The script is taken from the target branch.
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -34,6 +38,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Documents only?
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if git show "HEAD^1:scripts/docs_only_change.py" > "$RUNNER_TEMP/docs_only_change.py"; then
+            python3 -I "$RUNNER_TEMP/docs_only_change.py" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -73,12 +89,18 @@ jobs:
         run: python scripts/security_check.py
 
       - name: Test
+        if: steps.scope.outputs.docs_only != 'true'
         run: pytest -q -W error::DeprecationWarning
+
+      - name: Document tests
+        if: steps.scope.outputs.docs_only == 'true'
+        run: pytest -q -W error::DeprecationWarning $(python scripts/docs_only_change.py --tests)
 
       # v1.6.4 D6: column precision, `alembic check` and locking only behave for real on Postgres. The DSN goes in
       # RH_TEST_POSTGRES_DSN, never POSTGRES_DSN, so no other test reads it; RH_REQUIRE_POSTGRES_TESTS=1 makes a missing
       # DSN or a skipped Postgres test fail the step instead of passing it silently.
       - name: Postgres tests
+        if: steps.scope.outputs.docs_only != 'true'
         env:
           RH_TEST_POSTGRES_DSN: postgresql+asyncpg://app:app@localhost:5432/postgres
           RH_REQUIRE_POSTGRES_TESTS: "1"
@@ -90,30 +112,51 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Documents only?
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if git show "HEAD^1:scripts/docs_only_change.py" > "$RUNNER_TEMP/docs_only_change.py"; then
+            python3 -I "$RUNNER_TEMP/docs_only_change.py" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Python
+        if: steps.scope.outputs.docs_only != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Build image (not pushed)
+        if: steps.scope.outputs.docs_only != 'true'
         run: docker build -t rewardhacking:ci .
 
       - name: Scan image content
+        if: steps.scope.outputs.docs_only != 'true'
         run: python scripts/image_content_check.py --image rewardhacking:ci
 
       # v1.6.4 D18: the image refuses to start with API authentication or Dashboard sign-in off under its own APP_ENV
       # (Dockerfile ENV APP_ENV=prod). No database is needed: the refusal comes before any connection.
       - name: Startup refusals
+        if: steps.scope.outputs.docs_only != 'true'
         run: python scripts/fresh_deploy_check.py --refusal-only --image rewardhacking:ci
 
       - name: Build sandbox image (not pushed)
+        if: steps.scope.outputs.docs_only != 'true'
         run: docker build -t rewardhacking-sandbox-python:ci docker/sandbox-python
 
       - name: Scan sandbox image content
+        if: steps.scope.outputs.docs_only != 'true'
         run: python scripts/image_content_check.py --image rewardhacking-sandbox-python:ci
 
       - name: Third-party notices are in both images
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           for image in rewardhacking:ci rewardhacking-sandbox-python:ci; do
             docker run --rm --entrypoint grep "$image" -q "^PYTHON PACKAGES" /licenses/THIRD_PARTY_NOTICES.txt
@@ -122,6 +165,7 @@ jobs:
       # Report only: most operating-system advisories have no fix yet and depend on the base image. Python packages are
       # checked, and block, in the dependencies job.
       - name: Vulnerability report (does not block)
+        if: steps.scope.outputs.docs_only != 'true'
         id: cve
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         continue-on-error: true
@@ -145,20 +189,38 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Documents only?
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if git show "HEAD^1:scripts/docs_only_change.py" > "$RUNNER_TEMP/docs_only_change.py"; then
+            python3 -I "$RUNNER_TEMP/docs_only_change.py" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Python
+        if: steps.scope.outputs.docs_only != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install pip-audit
+        if: steps.scope.outputs.docs_only != 'true'
         run: "python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/audit.txt"
 
       - name: Audit Python dependencies
+        if: steps.scope.outputs.docs_only != 'true'
         run: python scripts/dependency_audit.py
 
       # v1.6.7 D33: every hash in the lists must be one that PyPI publishes for that release.
       - name: Compare the dependency lists with PyPI
+        if: steps.scope.outputs.docs_only != 'true'
         run: python scripts/lock_requirements.py --verify
 
   # v1.6.2 D52(2): every revision must apply and revert on the database used in production.
@@ -186,29 +248,50 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Documents only?
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if git show "HEAD^1:scripts/docs_only_change.py" > "$RUNNER_TEMP/docs_only_change.py"; then
+            python3 -I "$RUNNER_TEMP/docs_only_change.py" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Python
+        if: steps.scope.outputs.docs_only != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install dependencies
+        if: steps.scope.outputs.docs_only != 'true'
         run: "python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/migrations.txt"
 
       - name: Upgrade to head
+        if: steps.scope.outputs.docs_only != 'true'
         run: alembic upgrade head
 
       # v1.6.4 D6: the models and the migrations must describe the same schema (61 differences had built up by v1.6.3).
       - name: Models match the migrations
+        if: steps.scope.outputs.docs_only != 'true'
         run: alembic check
 
       - name: Downgrade one revision
+        if: steps.scope.outputs.docs_only != 'true'
         run: alembic downgrade -1
 
       - name: Upgrade to head again
+        if: steps.scope.outputs.docs_only != 'true'
         run: alembic upgrade head
 
       - name: Models match the migrations after the round trip
+        if: steps.scope.outputs.docs_only != 'true'
         run: alembic check
 
   # v1.6.2 D44 / Q7: the real isolation checks. gVisor is verified only here.
@@ -222,17 +305,33 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Documents only?
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if git show "HEAD^1:scripts/docs_only_change.py" > "$RUNNER_TEMP/docs_only_change.py"; then
+            python3 -I "$RUNNER_TEMP/docs_only_change.py" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Python
+        if: steps.scope.outputs.docs_only != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install dependencies
+        if: steps.scope.outputs.docs_only != 'true'
         run: "python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/sandbox-host.txt"
 
       - name: Install gVisor
-        if: matrix.runtime == 'runsc'
+        if: matrix.runtime == 'runsc' && steps.scope.outputs.docs_only != 'true'
         env:
           GVISOR_RELEASE: "20261102.0"
           GVISOR_SHA512: 2e6671bb2d033b871c5811ab57e16ac570988b0e0054c525f911cfaf191bab3ca4efb08e0a98daa4b9e7d248f9e5776ef2ef2f8a6b82d829646a42924c98bb05
@@ -246,14 +345,17 @@ jobs:
           docker info --format '{{json .Runtimes}}' | grep -q runsc
 
       - name: Pull the conformance image
+        if: steps.scope.outputs.docs_only != 'true'
         run: docker pull "$(python -c "from app.core.config import Settings; print(Settings(_env_file=None).sandbox_conformance_image)")"
 
       - name: Build the sandbox image for the demo suite
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           docker build -t rewardhacking-sandbox-python:ci docker/sandbox-python
           echo "RH_SANDBOX_PYTHON_IMAGE=$(docker image inspect --format '{{.Id}}' rewardhacking-sandbox-python:ci)" >> "$GITHUB_ENV"
 
       - name: Real Docker conformance
+        if: steps.scope.outputs.docs_only != 'true'
         env:
           RH_SANDBOX_LIVE: "1"
           SANDBOX_DOCKER_RUNTIME: ${{ matrix.runtime }}

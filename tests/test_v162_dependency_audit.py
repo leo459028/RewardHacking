@@ -85,10 +85,14 @@ def test_ci_blocks_on_python_advisories_and_only_reports_os_packages():
     jobs = _ci()
     steps = jobs["dependencies"]["steps"]
     # v1.6.7 D20, D33: pip-audit comes from its own list, and the lists are compared with PyPI in the same job.
-    commands = [step["run"].strip() for step in steps if "run" in step]
+    # The first command decides whether the change is of documents only; it is the one condition a step may have.
+    assert steps[1]["id"] == "scope" and "if" not in steps[1]
+    commands = [step["run"].strip() for step in steps[2:] if "run" in step]
     assert commands[0] == "python -m pip install --require-hashes --only-binary=:all: -r requirements/lock/audit.txt"
     assert {"python scripts/dependency_audit.py", "python scripts/lock_requirements.py --verify"} <= set(commands[1:])
-    assert not [step for step in (jobs["dependencies"], *steps) if "continue-on-error" in step or "if" in step]
+    assert not [step for step in (jobs["dependencies"], *steps) if "continue-on-error" in step]
+    assert "if" not in jobs["dependencies"] and "if" not in steps[0]
+    assert {step.get("if") for step in steps[2:]} == {"steps.scope.outputs.docs_only != 'true'"}
     report = next(step for step in jobs["image"]["steps"] if "scan-action" in step.get("uses", ""))
     assert report["continue-on-error"] is True and report["with"]["fail-build"] is False
 

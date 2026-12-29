@@ -27,6 +27,27 @@ CHECK = "python scripts/lock_requirements.py --check"
 VERIFY = "python scripts/lock_requirements.py --verify"
 # The required checks on GitHub: test, image, dependencies, migrations, sandbox (runc) and sandbox (runsc).
 JOBS = ["test", "image", "dependencies", "migrations", "sandbox"]
+# The one condition that may skip a check (2026-12-29): a change of documents only, decided by scripts/docs_only_change.py.
+FULL_RUN = "steps.scope.outputs.docs_only != 'true'"
+DOCUMENT_TESTS = "pytest -q -W error::DeprecationWarning $(python scripts/docs_only_change.py --tests)"
+SCOPE_STEP = {
+    "name": "Documents only?",
+    "id": "scope",
+    "env": {"EVENT_NAME": "${{ github.event_name }}", "BEFORE_SHA": "${{ github.event.before }}"},
+    "run": 'if git show "HEAD^1:scripts/docs_only_change.py" > "$RUNNER_TEMP/docs_only_change.py"; then\n'
+    '  python3 -I "$RUNNER_TEMP/docs_only_change.py" >> "$GITHUB_OUTPUT"\n'
+    'else\n  echo "docs_only=false" >> "$GITHUB_OUTPUT"\nfi\n',
+}
+# The commands of the test job that have a condition; its other steps run for every change. In the other jobs every step
+# after the decision has FULL_RUN, except the installation of gVisor and the upload of the report. A step is recognized by
+# what it does, never by its name alone.
+TEST_CONDITIONS = {
+    "pytest -q -W error::DeprecationWarning": FULL_RUN,
+    DOCUMENT_TESTS: "steps.scope.outputs.docs_only == 'true'",
+    "pytest -m postgres -q -W error::DeprecationWarning": FULL_RUN,
+}
+GVISOR_CONDITION = f"matrix.runtime == 'runsc' && {FULL_RUN}"
+UPLOAD_CONDITION = "always() && steps.cve.outputs.json != ''"
 GATES = {
     "test": [
         CHECK,
@@ -35,6 +56,7 @@ GATES = {
         "lint-imports",
         "python scripts/security_check.py",
         "pytest -q -W error::DeprecationWarning",
+        DOCUMENT_TESTS,
         "pytest -m postgres -q -W error::DeprecationWarning",
     ],
     "image": [
@@ -130,8 +152,36 @@ def workflow_problems(texts: dict[str, str]) -> list[str]:
         if install and gates and (install not in runs or runs.index(install) > runs.index(gates[0])):
             problems.append(f"{job_name}: a check runs before the install")
         for step, run in zip(job["steps"], runs):
-            if run in (*GATES[job_name], install) and set(step) - {"name", "run", "env"}:
+            if run in (*GATES[job_name], install) and set(step) - {"name", "run", "env", "if"}:
                 problems.append(f"{job_name}: {run}: only a plain step cannot be skipped or ignored")
+        problems += _condition_problems(job_name, job["steps"])
+    return problems
+
+
+def _expected_condition(job_name: str, step: dict) -> str | None:
+    run = " ".join(step.get("run", "").split())
+    if job_name == "test":
+        return TEST_CONDITIONS.get(run)
+    if job_name == "sandbox" and "/usr/local/bin/runsc install" in run and "pytest" not in run:
+        return GVISOR_CONDITION
+    if job_name == "image" and step.get("uses", "").startswith("actions/upload-artifact@"):
+        return UPLOAD_CONDITION
+    return FULL_RUN
+
+
+def _condition_problems(job_name: str, steps: list[dict]) -> list[str]:
+    problems = []
+    names = [step.get("name") for step in steps]
+    if None in names or len(set(names)) != len(names):
+        problems.append(f"{job_name}: steps without a name of their own: {names}")
+    if steps[1] != SCOPE_STEP or [step.get("id") for step in steps].count("scope") != 1:
+        problems.append(f"{job_name}: the decision about documents changed")
+    depth = steps[0].get("with")
+    if "if" in steps[0] or depth != {"fetch-depth": 0 if job_name == "test" else 2}:
+        problems.append(f"{job_name}: the decision needs the target branch, found {depth}")
+    for step in steps[2:]:
+        if step.get("if") != _expected_condition(job_name, step):
+            problems.append(f"{job_name}: {step.get('name')}: the condition is {step.get('if')!r}")
     return problems
 
 
@@ -217,6 +267,18 @@ TEST_INSTALL = CI_INSTALLS[("ci.yml", "test")]
         pytest.param("permissions:\n", "defaults:\n  run:\n    shell: bash -c 'bash {0} || true'\n\npermissions:\n", id="shell ignores failures"),
         pytest.param("contents: read", "contents: write", id="more permissions"),
         pytest.param("      - name: Third-party notices are in both images\n", "      - name: Third-party notices are in both images\n        continue-on-error: true\n", id="image check ignored"),
+        pytest.param("        run: python scripts/security_check.py", f"        if: {FULL_RUN}\n        run: python scripts/security_check.py", id="secret scan skipped for documents"),
+        pytest.param(f"if: {FULL_RUN}\n        run: pytest -q", "if: github.event_name == 'push'\n        run: pytest -q", id="suite skipped by another condition"),
+        pytest.param(f"if: {FULL_RUN}\n        run: pytest -q", f"if: {FULL_RUN} && false\n        run: pytest -q", id="wider condition"),
+        pytest.param(DOCUMENT_TESTS, "echo skipped", id="document tests removed"),
+        pytest.param(f"- name: Audit Python dependencies\n        if: {FULL_RUN}", f"- name: Upload the vulnerability report\n        if: {UPLOAD_CONDITION}", id="audit named like the upload"),
+        pytest.param("- name: Security & Secret Scan\n", "- name: Document tests\n        if: steps.scope.outputs.docs_only == 'true'\n", id="secret scan named like the document tests"),
+        pytest.param(f"- name: Test\n        if: {FULL_RUN}", "- name: Document tests\n        if: steps.scope.outputs.docs_only == 'true'", id="suite named like the document tests"),
+        pytest.param(f"- name: Real Docker conformance\n        if: {FULL_RUN}", f"- name: Install gVisor\n        if: {GVISOR_CONDITION}", id="conformance named like the installation"),
+        pytest.param("- name: Whitespace check\n", "- name: Whitespace check\n        if: false\n", id="whitespace check skipped"),
+        pytest.param("if: steps.scope.outputs.docs_only == 'true'", "if: false", id="document tests skipped"),
+        pytest.param('"HEAD^1:scripts/docs_only_change.py"', '"HEAD:scripts/docs_only_change.py"', id="decision by the pull request"),
+        pytest.param('echo "docs_only=false"', 'echo "docs_only=true"', id="no script means documents"),
         pytest.param("permissions:\n", 'env:\n  PIP_NO_DEPS: "1"\n\npermissions:\n', id="pip variable"),
     ],
 )
