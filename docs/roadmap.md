@@ -2,7 +2,7 @@
 
 > **Roadmap Baseline**: `v1.6.8`
 > **Status**: Active Open-Source Track (`v1.6.x` Verified Execution Series)
-> **Next Target**: `v1.6.8` (theme decided when it is planned)
+> **Next Target**: the release after `v1.6.8` (number and theme decided when it is planned)
 > **Re-baselined**: 2026-11-11, after `v1.6.0` (see [Re-baseline Notes](#re-baseline-notes-november-2026))
 
 This roadmap outlines the past development trajectory, the `v1.5.x` evaluation series, the `v1.6.x` runtime execution series, and long-term architectural milestones for the **RewardHacking** platform.

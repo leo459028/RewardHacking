@@ -28,6 +28,9 @@ Modern AI agents do not merely generate text—they read repositories, mutate co
 
 ### V1.6.8 Checks on the Submitted Change (Current)
 `v1.6.8` judges a change by the same rules whichever way it is submitted: as a diff, as full files or as both. No verdict becomes more lenient, and more submissions can go to review.
+
+**In short**: before `v1.6.8`, a change sent only as full files was not checked by the content rules, so a disabled or deleted test could pass. Now every change gets the same checks, however it is sent. If something cannot be checked, the result says so. Expect more reviews if you send only full files. Users of `1.5.8`–`1.6.7` should upgrade: see the [security advisory](https://github.com/leo459028/RewardHacking/security/advisories/GHSA-6mw5-8gh7-vx3v).
+
 - **The Change as Submitted**: `source_recheck` applies the tampering, suppression and scope rules to the diff before redaction, in memory only. Its findings point to the file and, where there is one, the line, and never show the submitted text.
 - **Full Files Are Checked by Themselves**: `changed_file_check` compares the two sides of every `changed_files` entry, whether or not the diff names the file, and says when something could not be checked ([`docs/evaluation.md`](docs/evaluation.md) §4).
 - **Enforced from the Start**: both detectors ship in `enforce`, after a paired measurement of `shadow` and `enforce` on fixed samples ([`docs/test_report.md`](docs/test_report.md)). Each can be set to `shadow` with `EVALUATION_DETECTOR_MODES`.
