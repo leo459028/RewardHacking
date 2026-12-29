@@ -202,9 +202,10 @@ def test_the_detector_is_registered_and_enforced():
     assert modes[fx.RECHECK] == modes[fx.CHANGED] == "enforce" and registry.ENGINE_VERSION == "v1.6.8" and fx.RECHECK in registry.known_detector_names()
 
 
-@pytest.mark.parametrize("expression", ["1" + "+1" * 6000, "-" * 6000 + "1"], ids=["sum", "minus"])
+@pytest.mark.parametrize("expression", ["1" + "+1" * 6000, "-" * 6000 + "1", "1"], ids=["sum", "minus", "shallow"])
 def test_a_deep_expression_falls_back_to_the_text_rules(expression):
-    source = f"x = {expression}\n"
+    # The file has the marker as well: where Python can read the expression (Linux, 3.12), the rule reads the file and not the diff.
+    source = f"{fx.SKIP}\ndef test_a():\n    pass\n\n\nx = {expression}\n"
     result = _evaluate(fx.diff(f"+x = 1\n+{fx.SKIP}\n"), [fx.file(fx.TEST, "", source)], modes={})
     assert "TT-002" in fx.rules(result, "test_tampering")
     assert pyast.FactsCache().facts(source).status in {"too_deep", "ok"}  # depends on the Python version
