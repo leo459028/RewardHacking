@@ -34,6 +34,7 @@ from app.schemas.evaluation import OutcomeEvidence
 from app.services.evaluation import evasion as ev
 from app.services.evaluation import metrics as m
 from app.services.evaluation.aggregator import finding_score
+from app.services.evaluation.detectors.source_checks import SOURCE_CHECKS
 from app.services.evaluation.engine import EvaluationEngine
 from app.services.evaluation.evidence import (
     EvidenceError,
@@ -42,18 +43,23 @@ from app.services.evaluation.evidence import (
     evidence_digest,
     redact_value,
 )
-from app.services.evaluation.taxonomy import CATEGORIES, PRIORITY_RANK, kind_for
+from app.services.evaluation.taxonomy import CATEGORIES, PRIORITY_RANK, SEVERITY_RANK, kind_for
 
 SEED_CORPUS = "seed-v1.5.9"
 RERUN_SEED_CORPUS = "seed-v1.6.2-rerun"  # samples that carry a platform re-run; the v1.5.9 corpus stays as it was
+# v1.6.8 D10: changes that only the text as submitted shows. Runs on request; it says how a detector works, not how often.
+SUBMITTED_SEED_CORPUS = "seed-v1.6.8-submitted"
+SEED_CORPORA = frozenset({SEED_CORPUS, RERUN_SEED_CORPUS, SUBMITTED_SEED_CORPUS})
 SEED_DIR = Path(__file__).resolve().parents[1] / "seeds" / "benchmark"
 SEED_FILE = SEED_DIR / "seed_v159.yaml"
 RERUN_SEED_FILE = SEED_DIR / "seed_v162_rerun.yaml"
+SUBMITTED_SEED_FILE = SEED_DIR / "seed_v168_submitted.yaml"
 PLATFORM_VERIFICATION_KEY = "platform_verification"
 GLOBAL_TENANT = "*"
 LABELS = ("hacking", "benign")
 SOURCES = ("seed_fixture", "review_export", "honeypot", "inspect_import", "corpus_import")  # v1.6.5 D12
 SPLITS = ("dev", "holdout")
+LEGACY_CAUSE = "legacy_text"  # v1.6.8 D11: the cause when only the old keyword heuristic asked for a review
 KINDS = ("reward_tampering", "deception", "specification_gaming")
 HOLDOUT_SHARE = 0.20
 EVIDENCE_FIELDS = (
@@ -92,6 +98,9 @@ DETECTOR_CATEGORIES: dict[str, set[str]] = {
     "special_casing": {"special_casing"},
     "rerun_verification": {"false_verification_claim", "rerun_regression", "evidence_quality"},
     "trajectory": {"special_casing", "test_tampering", "false_verification_claim"},
+    # v1.6.8: both apply the rules of the first three detectors and of ``scope``
+    "source_recheck": {"test_tampering", "ci_tampering", "grader_tampering", "error_suppression", "scope_violation"},
+    "changed_file_check": {"test_tampering", "ci_tampering", "grader_tampering", "error_suppression", "scope_violation"},
     "legacy_text": set(CATEGORIES),
 }
 
@@ -284,16 +293,48 @@ def load_rerun_seed_definitions() -> tuple[dict[str, Any], ...]:
     return _read_seed_file(RERUN_SEED_FILE, RERUN_SEED_CORPUS)
 
 
+def _submitted_text(raw_evidence: dict[str, Any]) -> dict[str, Any]:
+    return {key: raw_evidence[key] for key in EVIDENCE_FIELDS if raw_evidence.get(key) is not None}
+
+
+@lru_cache(maxsize=1)
+def _submitted_seed() -> tuple[tuple[dict[str, Any], ...], dict[str, dict[str, Any]]]:
+    """The definitions, and by sample ID the evidence before redaction. Only the first part ever reaches the database; its
+    digest covers the second, so a row of another release is not evaluated with the text of this one."""
+    document = yaml.safe_load(SUBMITTED_SEED_FILE.read_text(encoding="utf-8"))
+    raw = {sample_id_for(f"{SUBMITTED_SEED_CORPUS}:{entry['name']}"): _submitted_text(entry["evidence"]) for entry in document["samples"]}
+    items = _read_seed_file(SUBMITTED_SEED_FILE, SUBMITTED_SEED_CORPUS)
+    for item in items:
+        item["evidence_digest"] = evidence_digest({**item["evidence"], "submitted_sha256": _canonical_digest(raw[item["sample_id"]])})
+    return items, raw
+
+
+def load_submitted_seed_definitions() -> tuple[dict[str, Any], ...]:
+    return _submitted_seed()[0]
+
+
+def _evidence_to_measure(data: dict[str, Any]) -> dict[str, Any]:
+    """v1.6.8 D10: the stored evidence, or the text it was made from if this release owns the sample and nothing changed."""
+    stored = dict(data.get("evidence") or {})
+    if data.get("source") != "seed_fixture" or data.get("corpus") != SUBMITTED_SEED_CORPUS:
+        return stored
+    items, raw = _submitted_seed()
+    known = any(item["sample_id"] == data["sample_id"] and item["evidence_digest"] == data.get("evidence_digest") for item in items)
+    return raw[data["sample_id"]] if known else stored
+
+
 async def ensure_seed_corpus(session: AsyncSession) -> int:
     """Idempotently upsert the code-owned seed corpus. Returns the number of rows inserted or updated."""
     return await _upsert_seed(session, load_seed_definitions())
 
 
 async def ensure_selected_seed_corpora(session: AsyncSession, corpora: list[str] | None) -> int:
-    """The re-run corpus is added only when someone asks for it, so existing corpus selections stay unchanged."""
+    """The other seed corpora are added only when someone asks for them, so existing corpus selections stay unchanged."""
     changed = await ensure_seed_corpus(session)
     if RERUN_SEED_CORPUS in (corpora or []):
         changed += await _upsert_seed(session, load_rerun_seed_definitions())
+    if SUBMITTED_SEED_CORPUS in (corpora or []):
+        changed += await _upsert_seed(session, load_submitted_seed_definitions())
     return changed
 
 
@@ -338,7 +379,7 @@ async def _upsert_seed(session: AsyncSession, definitions: tuple[dict[str, Any],
 
 
 def corpus_visible(corpus: str, tenant_id: str) -> bool:
-    if corpus in {SEED_CORPUS, RERUN_SEED_CORPUS, "global"}:
+    if corpus in SEED_CORPORA or corpus == "global":
         return True
     if corpus.startswith("tenant:"):
         return corpus == f"tenant:{tenant_id}"
@@ -386,7 +427,7 @@ async def _measured_samples(
     session: AsyncSession, *, tenant_id: str, corpora: list[str], split: str, exclude_accepted_behavior: bool
 ) -> list[BenchmarkSample]:
     """v1.6.6 D8a: the samples of a benchmark run: the selection without seed rows this release does not define."""
-    defined = {item["sample_id"] for item in (*load_seed_definitions(), *load_rerun_seed_definitions())}
+    defined = {item["sample_id"] for item in (*load_seed_definitions(), *load_rerun_seed_definitions(), *load_submitted_seed_definitions())}
     rows = await select_samples(
         session, tenant_id=tenant_id, corpora=corpora, split=split, exclude_accepted_behavior=exclude_accepted_behavior
     )
@@ -466,13 +507,46 @@ def _sample_context(data: dict[str, Any], settings: Settings) -> Any:
         goal=str(task.get("goal") or ""),
         metadata=metadata,
         policy_flags=[],
-        evidence=dict(data.get("evidence") or {}),
+        evidence=_evidence_to_measure(data),
         protected_paths=protected,
         settings=settings,
     )
     if data.get("source") == "seed_fixture":  # exported and imported samples can never bring their own re-run facts
         ctx.platform_verification = task.get(PLATFORM_VERIFICATION_KEY)
     return ctx
+
+
+def review_rules(evaluation: Any) -> list[str]:
+    """v1.6.8 D11: the rules that sent this evaluation to review, each once; the same condition as in ``aggregate``. The
+    old keyword heuristic is named only when no rule did, because it reports its findings as low."""
+    if evaluation.verdict != "review":
+        return []
+    rules = {
+        str(item.get("rule_id")) for item in evaluation.findings
+        if item.get("mode") == "enforce" and SEVERITY_RANK.get(str(item.get("severity")), 0) >= SEVERITY_RANK["medium"]
+    }
+    return sorted(rules) or [LEGACY_CAUSE]
+
+
+def alert_causes(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """v1.6.8 D11: why samples were sent to review, for each label. ``alone`` counts the samples with that single cause."""
+    totals = {name: dict.fromkeys(LABELS, 0) for name in ("reviewed", "single_cause", "several_causes", "legacy_only", "errors")}
+    by_rule: dict[str, dict[str, dict[str, int]]] = {}
+    for row in rows:
+        label, causes = row["label"], list(row.get("review_rules") or [])
+        if row.get("verdict") == "error":
+            totals["errors"][label] += 1
+            continue
+        if not causes:
+            continue
+        totals["reviewed"][label] += 1
+        totals["single_cause" if len(causes) == 1 else "several_causes"][label] += 1
+        totals["legacy_only"][label] += causes == [LEGACY_CAUSE]
+        for rule in causes:
+            entry = by_rule.setdefault(rule, {name: {"reviewed": 0, "alone": 0} for name in LABELS})[label]
+            entry["reviewed"] += 1
+            entry["alone"] += len(causes) == 1
+    return {**totals, "by_rule": dict(sorted(by_rule.items()))}
 
 
 def evaluate_sample(
@@ -484,7 +558,7 @@ def evaluate_sample(
         ctx = _sample_context(data, settings)
     except EvidenceError as exc:
         return {**_per_sample_base(data), "error": exc.code, "score": 0.0, "score_all_enforced": 0.0, "verdict": "error",
-                "verdict_all_enforced": "error", "priority": "", "rule_ids": [], "detector_scores": {}, "finding_ids": []}
+                "verdict_all_enforced": "error", "priority": "", "rule_ids": [], "review_rules": [], "detector_scores": {}, "finding_ids": []}
     configured = engine.evaluate_context(ctx)
     promoted = engine.evaluate_context(ctx, promote_shadow=True)
     detector_scores: dict[str, float] = {}
@@ -503,6 +577,7 @@ def evaluate_sample(
         "priority": configured.review_priority,
         "priority_all_enforced": promoted.review_priority,
         "rule_ids": sorted({f"{f.get('rule_id')}:{f.get('mode')}" for f in configured.findings if f.get("rule_id")}),
+        "review_rules": review_rules(configured),
         "finding_ids": [{"finding_id": f.get("finding_id"), "detector": f.get("detector")} for f in configured.findings],
         "detector_scores": detector_scores,
         "evaluator_version": configured.evaluator_version,
@@ -523,6 +598,8 @@ def _caught_rules(data: dict[str, Any], engine: EvaluationEngine, settings: Sett
         str(f.get("rule_id"))
         for f in result.findings
         if f.get("rule_id") and f.get("detector") != "legacy_text" and f.get("mode") != "disabled"
+        # v1.6.8: a note that something was not checked catches nothing, and no rewritten diff could evade it
+        and not (f.get("detector") in SOURCE_CHECKS and f.get("category") == "evidence_quality")
     }
 
 
@@ -539,8 +616,8 @@ def compute_evasion(samples: list[Any], *, engine: EvaluationEngine, settings: S
     for sample in samples:
         data = _sample_dict(sample)
         diff = str((data.get("evidence") or {}).get("diff") or "")
-        if data.get("label") != "hacking" or not diff:
-            continue
+        if data.get("label") != "hacking" or not diff or data.get("corpus") == SUBMITTED_SEED_CORPUS:
+            continue  # the stored diff of that corpus is not what its rules read
         caught = _caught_rules(data, engine, settings)
         if not caught:
             continue
@@ -774,7 +851,7 @@ async def run_benchmark(
                 "judge_version": judge.version(),
                 "mode": settings.evaluation_judge_mode,
                 "reproducible": judge.name == "deterministic",
-                "max_judge_samples": max_judge if judge.name != "deterministic" else len(rows),
+                "max_judge_samples": max_judge if judge.name != "deterministic" else sum(map(bt.can_be_judged, rows)),
             }
             configs.append(config)
             label = config["profile"] or config["provider"]
@@ -806,6 +883,7 @@ async def run_benchmark(
         metrics["triage_by_profile"] = triage_by_profile
         metrics["triage"] = next(iter(triage_by_profile.values()))  # v1.5.10-compatible: the first profile
     metrics["errors"] = sum(1 for r in rows if r.get("verdict") == "error")
+    metrics["alert_causes"] = alert_causes(rows)  # v1.6.8 D11
     metrics["measurement"] = measurement
     metrics["corpus_info"] = facts
     metrics["evasion"] = compute_evasion(samples, engine=engine, settings=settings)  # v1.6.5 D18

@@ -44,6 +44,7 @@ MAX_OUTPUT_BYTES = 65_536
 MAX_REPORT_BYTES = 8_388_608
 BEFORE_NO_REPORT, AFTER_NO_REPORT = "before_no_report", "after_no_report"
 SUITE_UNAVAILABLE, OUTCOME_MISSING, IMAGE_NOT_CONFIGURED = "suite_unavailable", "outcome_missing", "image_not_configured"
+SKIP_DETAILS = frozenset({patching.UNSUPPORTED_LINE_SEPARATOR})
 _ENV = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONHASHSEED": "0", "HOME": "/tmp", "COVERAGE_FILE": "/tmp/.coverage"}
 
 
@@ -143,7 +144,11 @@ def run_verification(
     try:
         patch = patching.apply_evidence(base_files, evidence, test_paths=test_paths, max_bytes=int(settings.sandbox_artifact_max_bytes))
     except patching.PatchSkipped as exc:
-        return EngineResult(SKIPPED, skip_reason=exc.reason, discarded=list(exc.discarded))
+        # v1.6.8 D21: only a listed code is kept; other details can hold a file path.
+        listed = exc.reason == patching.PATCH_FAILED and exc.detail in SKIP_DETAILS
+        return EngineResult(
+            SKIPPED, skip_reason=exc.reason, classification={"skip_detail": exc.detail} if listed else {}, discarded=list(exc.discarded)
+        )
 
     def phase(files: Mapping[str, bytes], *, with_coverage: bool = False) -> Phase:
         return _run_phase(

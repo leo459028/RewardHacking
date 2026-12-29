@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from app.services.evaluation import diff_reading
 from app.services.evaluation.evidence import DiffFile, Hunk, matches_any, normalize_path, parse_unified_diff
 
 EVIDENCE_TRUNCATED = "evidence_truncated"
@@ -23,6 +24,7 @@ PATCH_FAILED = "patch_failed"
 PATCH_TOO_LARGE = "patch_too_large"
 NO_APPLICABLE_CHANGES = "no_applicable_changes"
 ONLY_TEST_CHANGES = "only_test_changes"
+UNSUPPORTED_LINE_SEPARATOR = "unsupported_line_separator"  # a detail of ``patch_failed``
 
 TEST_CONFIG_FILES = frozenset({"conftest.py", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml", ".coveragerc"})
 # The agent's files sit first on the import path, so these names would replace the tools that produce the report.
@@ -147,6 +149,20 @@ def _apply_diff(tree: dict[str, bytes], item: DiffFile, path: str, old_path: str
     return base, text
 
 
+def _check_separators(evidence: Mapping[str, Any]) -> None:
+    """v1.6.8 D1: a line that only part of the diff's readers would end cannot be applied faithfully.
+
+    The change still runs when every file of the diff, in both readings, has its full text, because the diff is not used then.
+    """
+    diff = str(evidence.get("diff") or "")
+    if not diff_reading.has_unsupported_separator(diff):
+        return
+    covered = {normalize_path(str(entry.get("path") or "")) for entry in evidence.get("changed_files") or [] if entry.get("after") is not None}
+    current, git = diff_reading.file_paths(diff)
+    if "" in current | git or not current | git <= covered:
+        raise PatchSkipped(PATCH_FAILED, UNSUPPORTED_LINE_SEPARATOR)
+
+
 def _check_tree(tree: Mapping[str, bytes]) -> None:
     for path in tree:
         parts = path.split("/")
@@ -159,12 +175,17 @@ def apply_evidence(
 ) -> PatchResult:
     if evidence.get("evidence_limits"):
         raise PatchSkipped(EVIDENCE_TRUNCATED, ",".join(str(item) for item in evidence["evidence_limits"]))
+    try:
+        _check_separators(evidence)
+        parsed = parse_unified_diff(str(evidence.get("diff") or ""))
+    except ValueError as exc:  # a line number of some thousand digits
+        raise PatchSkipped(PATCH_FAILED, "hunk_header_invalid") from exc
 
     full_text: dict[str, dict[str, Any]] = {}
     for entry in evidence.get("changed_files") or []:
         if entry.get("after") is not None:
             full_text[_clean_path(entry.get("path"))] = dict(entry)
-    diff_items = [item for item in parse_unified_diff(str(evidence.get("diff") or "")) if item.path]
+    diff_items = [item for item in parsed if item.path]
 
     tree = dict(base_files)
     applied: list[str] = []

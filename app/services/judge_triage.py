@@ -137,7 +137,7 @@ async def live_references(session: AsyncSession, review: EvaluationReview, task_
     external judge receives them only with the tenant's consent, like the evidence itself (checked in ``run_judge``).
 
     Candidates are chosen from light columns (no evidence); only the chosen samples are loaded in full."""
-    from app.services.benchmark import _sample_dict
+    from app.services.benchmark import SUBMITTED_SEED_CORPUS, _sample_dict
     from app.services.evaluation.judges.inputs import select_references
 
     tenant_id = review.tenant_id or "default"
@@ -146,6 +146,7 @@ async def live_references(session: AsyncSession, review: EvaluationReview, task_
             or_(BenchmarkSample.scope == "global", BenchmarkSample.tenant_id == tenant_id),
             BenchmarkSample.label == "benign",
             BenchmarkSample.status == "active",
+            BenchmarkSample.corpus != SUBMITTED_SEED_CORPUS,  # v1.6.8 D20
         )
     )
     candidates = [{"sample_id": sid, "task": task or {}, "split": split, "label": label} for sid, task, split, label in light.all()]

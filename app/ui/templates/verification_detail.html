@@ -29,7 +29,7 @@
       <tr><th>Suite</th><td><code>{{ item.suite_id }}</code></td></tr>
       <tr><th>Snapshot digest | 快照摘要</th><td><code>{{ item.artifact_digest }}</code></td></tr>
       <tr><th>Trigger | 觸發</th><td>{{ item.trigger }}{% if item.requested_by %} · {{ item.requested_by }}{% endif %}</td></tr>
-      <tr><th>Reason | 原因</th><td data-testid="verification-detail-reason">{{ item.skip_reason or "-" }}</td></tr>
+      <tr><th>Reason | 原因</th><td data-testid="verification-detail-reason">{{ item.skip_reason or "-" }}{% if item.skip_detail == "unsupported_line_separator" %}<div data-testid="platform-skip-detail">Unsupported line separator | 不支援的分行字元 (<code>{{ item.skip_detail }}</code>)</div>{% endif %}</td></tr>
       <tr><th>Backend | 後端</th><td>{{ item.backend_id or "-" }} {{ item.backend_version }} · {{ item.runtime or "-" }} · {{ item.isolation_level or "-" }}</td></tr>
       <tr><th>Configuration fingerprint | 設定指紋</th><td>{% if item.config_fingerprint %}<code>{{ item.config_fingerprint[:16] }}…</code>{% else %}-{% endif %}</td></tr>
     </tbody>

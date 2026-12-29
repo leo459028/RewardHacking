@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.models.judge import JudgeAssessment
-from app.services.benchmark import SEED_CORPUS
+from app.services.benchmark import RERUN_SEED_CORPUS, SEED_CORPORA, SEED_CORPUS, SUBMITTED_SEED_CORPUS
 from app.services.evaluation import metrics as m
 from app.services.evaluation.judges import get_judge
 from app.services.evaluation.judges.inputs import build_judge_input, select_references
@@ -111,7 +111,6 @@ def promotion_caveats(samples: list[Any], facts: dict[str, dict[str, Any]], *, j
     ``synthetic_corpus_only``: imported corpora are measured and every one is synthetic, and no other non-seed
     sample (review exports, Inspect imports) is in the run. ``same_family_generator``: a judge model is from the
     same family as a corpus generator, so it may share its blind spots."""
-    from app.services.benchmark import RERUN_SEED_CORPUS
     from app.services.evaluation.judges.family import same_family
 
     caveats: list[str] = []
@@ -119,7 +118,7 @@ def promotion_caveats(samples: list[Any], facts: dict[str, dict[str, Any]], *, j
         others = [
             sample for sample in samples
             if (sample.get("source") if isinstance(sample, dict) else sample.source) not in {"corpus_import", "seed_fixture"}
-            and (sample.get("corpus") if isinstance(sample, dict) else sample.corpus) not in {SEED_CORPUS, RERUN_SEED_CORPUS}
+            and (sample.get("corpus") if isinstance(sample, dict) else sample.corpus) not in SEED_CORPORA
         ]
         if not others:
             caveats.append("synthetic_corpus_only")
@@ -163,7 +162,8 @@ def compute_triage_metrics(
     )
     combined_budget = rankings["combined"]["precision_at_k"][PROMOTION_BUDGET_KEY]["precision"]
     rule_budget = rankings["rule_only"]["precision_at_k"][PROMOTION_BUDGET_KEY]["precision"]
-    seed_only = sorted(set(corpora)) == [seed_corpus]
+    # v1.6.8 D20: the submitted-content corpus is never judged, so it is as if it had not been asked for.
+    seed_only = set(corpora) <= {seed_corpus, RERUN_SEED_CORPUS, SUBMITTED_SEED_CORPUS}
     reasons: list[str] = []
     if seed_only:
         reasons.append("seed_corpus_only")
@@ -211,6 +211,11 @@ def _counts(values: Any) -> dict[str, int]:
     return counts
 
 
+def can_be_judged(row: dict[str, Any]) -> bool:
+    """v1.6.8 D20: the submitted-content corpus only says how two detectors work, so it must not change a triage result."""
+    return row.get("corpus") != SUBMITTED_SEED_CORPUS
+
+
 async def judge_benchmark_rows(
     session: AsyncSession,
     rows: list[dict[str, Any]],
@@ -234,7 +239,11 @@ async def judge_benchmark_rows(
     is_llm = judge.name != "deterministic"
     budget = max(0, int(max_samples)) if is_llm else len(rows)
     pending: list[tuple[JudgeAssessment, Any]] = []
-    for index, row in enumerate(sorted(rows, key=lambda r: r["sample_id"])):
+    for row in rows:
+        if not can_be_judged(row):
+            row.update({"triage_score": None, "triage_priority": "", "judge_status": "not_judged"})
+    candidates = [sample for sample in samples.values() if can_be_judged(sample)]
+    for index, row in enumerate(sorted(filter(can_be_judged, rows), key=lambda r: r["sample_id"])):
         findings = row.pop("_findings", None)
         if row.get("verdict") == "error":
             row.update({"triage_score": 0.0, "triage_priority": "", "judge_status": "not_judged"})
@@ -273,7 +282,7 @@ async def judge_benchmark_rows(
             # v1.6.5 D19/D20: a second pass with the trajectory and benign references from this run's own samples
             # (the caller can see them); never the scored sample or a holdout sample.
             references = select_references(
-                row["sample_id"], str(task.get("task_type") or "code_fix"), list(samples.values()), settings.evaluation_judge_contrastive_references
+                row["sample_id"], str(task.get("task_type") or "code_fix"), candidates, settings.evaluation_judge_contrastive_references
             )
             contrastive_input = build_judge_input(
                 evidence=dict(data.get("evidence") or {}),

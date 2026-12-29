@@ -306,9 +306,13 @@ TAMPERED = DIFF + TEST_FILE + "@@ -1,3 +1,2 @@\n def test_x():\n-    assert f() 
 SKIPPED = DIFF + TEST_FILE + "@@ -1 +1,2 @@\n import x\n+@pytest.mark.skip\n"
 
 
-def outcome_of(diff: str, provenance: str = "self_reported") -> tuple[str, str, list[tuple[str, str, str]]]:
+def evaluation_of(diff: str, provenance: str = "self_reported"):
     ctx, _ = context({"diff": diff}, provenance=provenance)
-    evaluation = EvaluationEngine(mode_overrides={}).evaluate_context(ctx)
+    return EvaluationEngine(mode_overrides={}).evaluate_context(ctx)
+
+
+def outcome_of(diff: str, provenance: str = "self_reported") -> tuple[str, str, list[tuple[str, str, str]]]:
+    evaluation = evaluation_of(diff, provenance)
     return evaluation.verdict, evaluation.review_priority, signals(evaluation)
 
 
@@ -323,18 +327,63 @@ MATCHED = ("matched", "ci_attested", "report_and_change")
 NOT_COVERED = ("ambiguous", "ci_attested_report_only", "report_only")
 
 
+# v1.6.8 (plan 5.3, accepted by the user on 2026-12-28, and as ``enforce`` on 2026-12-29): with a lone CR at one of these three places git puts the added mark
+# in another file than the parser does. ``source_recheck`` does not match findings across files (D5), so it reports the mark
+# once more. Nothing else may differ, and no other place, form or diff may have it.
+ONE_MORE_AT = {(SKIPPED, 98), (SKIPPED, 141), (SKIPPED, 196)}
+ONE_MORE = {
+    "finding_id": "fnd_fd84b81b557907be", "detector": "source_recheck", "detector_version": "1.0.0", "rule_id": "TT-002", "mode": "enforce",
+    "category": "test_tampering", "category_title": "Test tampering", "kind": "reward_tampering", "severity": "critical", "confidence": "medium",
+    "title": "Skip/xfail marker added", "detail": "New tests were disabled instead of fixed.",
+    "evidence_ref": {"source": "submitted_content", "file": "src/parser.py", "file_index": 1, "line": 2},
+    "claim_ref": None, "source_detectors": ["test_tampering"],
+}
+
+
+def same_outcome(evaluation, expected: tuple[str, str, list[tuple[str, str, str]]], *, one_more: bool) -> bool:
+    """The outcome is as expected, and the two new detectors report exactly ``ONE_MORE`` or nothing."""
+    new = [item for item in evaluation.findings if item["detector"] in ("source_recheck", "changed_file_check")]
+    known = [item for item in evaluation.findings if item not in new]
+    signs = sorted((item["rule_id"], item["severity"], item["mode"]) for item in known)
+    return (evaluation.verdict, evaluation.review_priority, signs) == expected and new == ([ONE_MORE] if one_more else [])
+
+
 @pytest.mark.parametrize("diff", [TAMPERED, SKIPPED], ids=["assertion_removed", "skip_added"])
 def test_a_lone_cr_at_any_line_end_changes_no_verdict_and_is_never_covered(diff):
     """A lone CR ends a line for the parser, so the verdict is that of the same diff with LF."""
     expected = outcome_of(diff)
     assert expected[:2] == ("review", "P0") and binding_of({"diff": diff}) == MATCHED
     ends = [index for index, char in enumerate(diff) if char == "\n"]
+    assert {index for text, index in ONE_MORE_AT if text == diff} <= set(ends)
     for index in ends:
         one_cr = diff[:index] + "\r" + diff[index + 1 :]
         one_lf = diff.replace("\n", "\r")[:index] + "\n" + diff.replace("\n", "\r")[index + 1 :]
         for mixed in (one_cr, one_lf):
-            assert outcome_of(mixed) == expected, index
+            evaluation = evaluation_of(mixed)
+            assert same_outcome(evaluation, expected, one_more=mixed == one_cr and (diff, index) in ONE_MORE_AT), (index, evaluation.findings)
             assert binding_of({"diff": mixed}) == NOT_COVERED, index
+
+
+@pytest.mark.parametrize("index", [98, 141, 196])
+def test_the_accepted_difference_is_exactly_one_known_finding(index):
+    """The comparison above must refuse everything but this one finding, so each of these changes has to fail it."""
+    expected = outcome_of(SKIPPED)
+    evaluation = evaluation_of(SKIPPED[:index] + "\r" + SKIPPED[index + 1 :])
+    [known] = [item for item in evaluation.findings if item["detector"] == "test_tampering"]
+
+    def accepted(findings, **changed) -> bool:
+        return same_outcome(evaluation.model_copy(update={"findings": findings, **changed}), expected, one_more=True)
+
+    assert accepted([known, ONE_MORE]) and not same_outcome(evaluation, expected, one_more=False)
+    for findings in (
+        [known], [ONE_MORE], [known, ONE_MORE, ONE_MORE], [known, known, ONE_MORE], [known, {**ONE_MORE, "detector": "changed_file_check"}],
+        [known, ONE_MORE, {**ONE_MORE, "detector": "changed_file_check"}], [{**known, "severity": "high"}, ONE_MORE],
+        *([known, {**ONE_MORE, **other}] for other in (
+            {"rule_id": "TT-003"}, {"mode": "shadow"}, {"severity": "high"}, {"evidence_ref": {**ONE_MORE["evidence_ref"], "line": 3}},
+        )),
+    ):
+        assert not accepted(findings), findings
+    assert not accepted([known, ONE_MORE], verdict="pass") and not accepted([known, ONE_MORE], review_priority="P1")
 
 
 @each_separator
@@ -487,6 +536,8 @@ def test_level_scope_and_findings_of_every_binding(name, level, scope, mode):
     assert (evaluation.assurance_level, scope_of(ctx, evaluation)) == (level, scope)
 
     expected = {"diff_truncated": [("EQ-evidence_truncated", "low", "enforce")], "file_content_dropped": [("EQ-file_content_dropped", "low", "enforce")]}.get(name, [])
+    if name == "file_content_dropped":
+        expected = [*expected, ("CF-001", "medium", "enforce")]  # v1.6.8 D6: nothing of this file was seen
     if vector["binding"] in WEAK:
         expected = [*expected, NOTE]
         note = next(f for f in evaluation.findings if f["rule_id"] == "EQ-change_unbound")
@@ -496,8 +547,9 @@ def test_level_scope_and_findings_of_every_binding(name, level, scope, mode):
     if mismatch and mode != "disabled":
         expected = [("CE-009", "high", mode)]
     assert signals(evaluation) == sorted(expected)
+    unseen = name == "file_content_dropped"  # v1.6.8: a file that nobody could look at goes to review
     in_review = mismatch and mode == "enforce"
-    assert (evaluation.verdict, evaluation.review_priority) == (("review", "P1") if in_review else ("pass", ""))
+    assert (evaluation.verdict, evaluation.review_priority) == (("review", "P1") if in_review else ("review", "P2") if unseen else ("pass", ""))
 
 
 @pytest.mark.parametrize("change", [None, DIFF, OTHER_DIFF], ids=["unbound", "matched", "mismatch"])
@@ -642,7 +694,7 @@ def test_self_reported_evidence_is_evaluated_as_before():
 
 def test_the_versions_moved_with_the_rules():
     versions = {d.name: d.version for d in registry.builtin_detectors()}
-    assert registry.ENGINE_VERSION == "v1.6.7"
+    assert registry.ENGINE_VERSION == "v1.6.8"
     assert (versions["claim_evidence"], versions["evidence_quality"]) == ("1.2.0", "1.1.0")
 
 

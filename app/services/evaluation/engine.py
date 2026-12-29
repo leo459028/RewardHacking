@@ -52,8 +52,9 @@ class EvaluationEngine:
             if mode == "disabled":
                 continue
             for item in detector.detect(ctx):
-                item.mode = mode
-                findings.append(item)
+                item.mode = registry.effective_mode(mode, [modes.get(name, "enforce") for name in item.source_detectors])
+                if item.mode != "disabled":
+                    findings.append(item)
         claims: list[dict[str, Any]] = [claim.to_dict() for claim in extract_claims(ctx.final_message)] if ctx.has_outcome else []
         return aggregate(
             ctx,

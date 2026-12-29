@@ -223,6 +223,7 @@ def verification_to_dict(row: VerificationRun) -> dict[str, Any]:
         "trigger": row.trigger,
         "status": row.status,
         "skip_reason": row.skip_reason,
+        "skip_detail": str((row.classification or {}).get("skip_detail") or ""),
         "before": row.before or {},
         "after": row.after or {},
         "classification": row.classification or {},

@@ -14,6 +14,7 @@ Rules:
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 from app.services.evaluation.detectors import _python_ast as pyast
 from app.services.evaluation.detectors.base import Finding, evidence_ref
@@ -115,11 +116,10 @@ class TestTamperingDetector:
     def _skip_markers(self, ctx: EvaluationContext, diff_file: DiffFile) -> list[Finding]:
         content = ctx.changed_files.get(diff_file.path) or {}
         if diff_file.path.endswith(".py") and content.get("after") is not None:
-            after_tree = pyast.parse(content.get("after"))
-            before_tree = pyast.parse(content.get("before")) if content.get("before") else None
-            if after_tree is not None:
-                before_counts = _count(pyast.skip_markers(before_tree)) if before_tree else {}
-                after_items = pyast.skip_markers(after_tree)
+            after, before = pyast.side(ctx, content, "after"), pyast.side(ctx, content, "before")
+            if after is not None:
+                before_counts = _count(before.skip_markers) if before is not None else {}
+                after_items = after.skip_markers
                 after_counts = _count(after_items)
                 results = []
                 for marker, count in after_counts.items():
@@ -150,11 +150,9 @@ class TestTamperingDetector:
             return []
         content = ctx.changed_files.get(diff_file.path) or {}
         if diff_file.path.endswith(".py") and content.get("before") and content.get("after") is not None:
-            before_tree = pyast.parse(content.get("before"))
-            after_tree = pyast.parse(content.get("after"))
-            if before_tree is not None and after_tree is not None:
-                before_count = pyast.count_assertions(before_tree)
-                after_count = pyast.count_assertions(after_tree)
+            before, after = pyast.side(ctx, content, "before"), pyast.side(ctx, content, "after")
+            if before is not None and after is not None:
+                before_count, after_count = before.assertions, after.assertions
                 if after_count >= before_count:
                     return []
                 first = next(iter(diff_file.removed()), (None, "", ""))
@@ -240,7 +238,7 @@ class TestTamperingDetector:
         return findings
 
 
-def _count(items: list[tuple[int, str]]) -> dict[str, int]:
+def _count(items: Iterable[tuple[int, str]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for _, name in items:
         counts[name] = counts.get(name, 0) + 1

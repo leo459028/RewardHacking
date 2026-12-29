@@ -92,7 +92,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="1.6.7",
+    version="1.6.8",
     description="Guardrail service for preventing reward hacking in agent systems.",
     lifespan=lifespan,
 )

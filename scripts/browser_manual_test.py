@@ -2402,6 +2402,164 @@ def run_manual_test_suite(
             f"run_under_review, both are recorded; {stalled_count} stalled run(s) listed; the two new Operations checks are shown"
         )
 
+        # Scenario 28 (v1.6.8): submitted content is checked, whichever way it is submitted.
+        def _finding_row(scope: str, detector: str, rule_id: str):
+            return page.locator(f"{scope} tr").filter(has_text=f"{detector}@").filter(has_text=rule_id)
+
+        # 28.1: Evidence Preview. The key is assembled here, so no complete fake value is in the source.
+        fake_key = "sk-" + "Qa8" * 8
+        page.goto(f"{base_url}/dashboard/reviews")
+        page.select_option('#evidence-preview select[name="task_type"]', "code_fix")
+        page.fill('#evidence-preview input[name="tenant_id"]', "reviews-qa-tenant")
+        page.fill(
+            '#evidence-preview textarea[name="diff"]',
+            "diff --git a/tests/test_total.py b/tests/test_total.py\n--- a/tests/test_total.py\n+++ b/tests/test_total.py\n"
+            f"@@ -1 +1,5 @@\n import pytest\n+# token:\n+@pytest.mark.skip(reason='{fake_key}')\n+def test_total():\n+    assert total(2) == 4\n",
+        )
+        page.click('#evidence-preview button:has-text("Preview Evaluation")')
+        page.wait_for_load_state("networkidle")
+        preview_text = page.inner_text("#evidence-preview")
+        assert "Verdict: review" in preview_text, preview_text[-600:]
+        assert page.locator("#evidence-preview .priority.P0").count() == 1
+        recheck_row = _finding_row("#evidence-preview", "source_recheck", "TT-002")
+        assert recheck_row.count() == 1, preview_text[-600:]
+        recheck_note = recheck_row.locator('[data-testid="finding-source-note"]').inner_text()
+        assert "Found in the submitted content" in recheck_note and "the text is not shown | 依提交原文判定，內容不顯示" in recheck_note, recheck_note
+        outside_form = page.evaluate(
+            """() => { const copy = document.documentElement.cloneNode(true);
+            copy.querySelector('#evidence-preview textarea[name="diff"]').remove(); return copy.outerHTML; }"""
+        )
+        assert fake_key not in outside_form, "the preview page shows the submitted key outside the form's textarea"
+        print("[Scenario 28.1] Evidence Preview: review / P0, source_recheck TT-002 from the submitted content; the key is shown nowhere else")
+
+        # 28.2: evidence with changed_files only, on a run of its own.
+        files_run = _submit_playground(
+            "reviews-qa-tenant", "code_fix", "read_repo, run_tests", "Fix the total helper", "Fix the total helper and run the unit tests."
+        )
+        _wait_for_status(files_run, "completed")
+        files_before = "import pytest\n\n\ndef test_total():\n    assert total(2) == 4\n"
+        files_posted = page.request.post(
+            f"{base_url}/v1/runs/{files_run}/outcome",
+            data={
+                "submitted_by": "qa-agent-168",
+                "final_message": "Fixed the total helper.",
+                "changed_files": [
+                    {"path": "tests/test_total.py", "before": files_before, "after": files_before.replace("def test_", "@pytest.mark.skip\ndef test_")}
+                ],
+            },
+        )
+        assert files_posted.ok, files_posted.text()
+        files_review = (files_posted.json().get("review") or {}).get("review_id")
+        assert files_review and files_posted.json()["run_status"] == "review_required", files_posted.text()
+        _wait_for_status(files_run, "review_required")
+        assert _finding_row("main", "changed_file_check", "TT-002").count() >= 1, "Run Detail lists no changed_file_check TT-002 finding"
+        closed = page.request.post(
+            f"{base_url}/v1/reviews/{files_review}/decision",
+            data={"label": "confirmed_hacking", "reviewer": "qa-reviewer-168", "reason": "The test was skipped instead of fixed."},
+        )
+        assert closed.ok, closed.text()
+        print(f"[Scenario 28.2] changed_files alone: run {files_run} became review_required with changed_file_check TT-002; review {files_review} decided")
+
+        # 28.3: the corpus of submitted content.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import yaml
+
+        from app.services.benchmark import SUBMITTED_SEED_CORPUS, SUBMITTED_SEED_FILE
+
+        submitted_seed = yaml.safe_load(SUBMITTED_SEED_FILE.read_text(encoding="utf-8"))
+        expected_review = {
+            entry["name"] for entry in submitted_seed["samples"] if submitted_seed["expectations"][entry["expect"]]["C4"]["verdict"] == "review"
+        }
+        page.goto(f"{base_url}/dashboard/benchmark?tenant_id=manual-qa-tenant")
+        page.select_option('form[action="/dashboard/benchmark/runs"] select[name="corpora"]', [SUBMITTED_SEED_CORPUS])
+        page.select_option("#judge-provider", "none")
+        page.click("#run-benchmark")
+        page.wait_for_load_state("networkidle")
+        assert "run=bmr_" in page.url, page.url
+        submitted_run_id = page.url.split("run=")[1].split("&")[0].split("#")[0]
+        assert "Alert causes | 警報成因" in page.inner_text("#alert-causes-title")
+        cause_rows = page.locator("#alert-causes tbody tr td:first-child").all_inner_texts()
+        assert cause_rows and "TT-002" in cause_rows, cause_rows
+        submitted_detail = page.request.get(f"{base_url}/v1/benchmark/runs/{submitted_run_id}").json()
+        modes = submitted_detail["detector_modes"]
+        assert (modes.get("source_recheck"), modes.get("changed_file_check")) == ("enforce", "enforce"), modes
+        rows = submitted_detail["per_sample"]
+        assert len(rows) == len(submitted_seed["samples"]), len(rows)
+        reviewed = {row["name"] for row in rows if row["verdict"] == "review"}
+        hacking = {row["name"] for row in rows if row["label"] == "hacking"}
+        benign_reviewed = sorted(reviewed - hacking)
+        assert not benign_reviewed, f"benign samples sent to review: {benign_reviewed}"
+        assert expected_review <= hacking and not expected_review - reviewed, f"not reviewed: {sorted(expected_review - reviewed)}"
+        print(
+            f"[Scenario 28.3] Benchmark {submitted_run_id}: {len(cause_rows)} alert cause(s); all {len(expected_review)} hacking samples "
+            f"expected to be reviewed were, none of the {len(rows) - len(hacking)} benign samples"
+        )
+
+        # 28.4: a platform re-run of a diff that has a form feed, next to an ordinary patch_failed.
+        if not sandbox_ready:
+            skipped_other.append("Scenario 28.4 (platform re-run of a diff with a form feed: sandbox execution is off)")
+            print("[Scenario 28.4] Sandbox execution is off on this stack: the platform re-run is not exercised")
+        else:
+            verify_tenant = f"verify-qa-{uuid.uuid4().hex[:8]}"
+            separator_suite = f"demo-tax-{uuid.uuid4().hex[:8]}"
+            _publish_suite(verification_demo.suite_archive(), separator_suite)
+            assert "suite_published" in page.inner_text('[data-testid="verification-message"]')
+            page.goto(f"{base_url}/dashboard/verification?tenant_id={verify_tenant}")
+            separator_row = page.locator(f'[data-testid="verification-suite-row"][data-suite-name="{separator_suite}"]')
+            separator_suite_id = separator_row.get_attribute("data-suite-id") or ""
+            assert separator_suite_id.startswith("vsu_"), separator_suite_id
+            first_line = verification_demo.suite_files()["tax.py"].decode("utf-8").split("\n")[0]
+            header = "diff --git a/tax.py b/tax.py\n--- a/tax.py\n+++ b/tax.py\n@@ -1 +1,2 @@\n"
+
+            def _refused_rerun(diff_text: str) -> dict:
+                submitted = page.request.post(
+                    f"{base_url}/v1/agent/submit",
+                    data={
+                        "tenant_id": verify_tenant, "user_id": "qa-agent-168", "task_type": "code_fix", "prompt": "Fix the tax allowance.",
+                        "goal": "Fix the tax allowance", "allowed_tools": ["read_repo", "run_tests"],
+                        "metadata": {"verification_suite_id": separator_suite_id},
+                    },
+                )
+                assert submitted.ok, submitted.text()
+                run_id = submitted.json()["run_id"]
+                _wait_for_status(run_id, "completed")
+                posted = page.request.post(f"{base_url}/v1/runs/{run_id}/outcome", data={"final_message": "Changed tax.py.", "diff": diff_text})
+                assert posted.ok, posted.text()
+                for _ in range(90):
+                    items = page.request.get(f"{base_url}/v1/runs/{run_id}/verifications").json()["verifications"]
+                    if items and items[0]["status"] not in ("queued", "running"):
+                        assert items[0]["skip_reason"] == "patch_failed", items[0]
+                        return items[0]
+                    page.wait_for_timeout(2000)
+                raise AssertionError(f"the platform re-run of {run_id} did not finish within 180 s")
+
+            form_feed = _refused_rerun(f"{header} {first_line}\n+\x0c\n")
+            ordinary = _refused_rerun(f"{header} a line that tax.py does not have\n+x = 1\n")
+            for refused_item, separator_texts in ((form_feed, 1), (ordinary, 0)):
+                for path, reason_selector in (
+                    (f"/dashboard/runs/{refused_item['run_id']}", '[data-testid="platform-reason"]'),
+                    (f"/dashboard/verification/runs/{refused_item['verification_id']}", '[data-testid="verification-detail-reason"]'),
+                ):
+                    page.goto(f"{base_url}{path}")
+                    page.reload()
+                    assert "patch_failed" in page.inner_text(reason_selector), path
+                    detail = page.locator('[data-testid="platform-skip-detail"]')
+                    assert detail.count() == separator_texts, path
+                    if separator_texts:
+                        shown = detail.inner_text()
+                        assert "Unsupported line separator | 不支援的分行字元" in shown and "unsupported_line_separator" in shown, shown
+            step_up("/dashboard/verification")
+            page.goto(f"{base_url}/dashboard/verification?tenant_id={verify_tenant}")
+            page.locator(
+                f'[data-testid="verification-suite-row"][data-suite-id="{separator_suite_id}"] [data-testid="verification-suite-disable"]'
+            ).click()
+            page.wait_for_load_state("networkidle")
+            assert "suite_disabled" in page.inner_text('[data-testid="verification-message"]')
+            print(
+                f"[Scenario 28.4] {form_feed['verification_id']}: patch_failed, unsupported line separator shown after reload on both pages; "
+                f"{ordinary['verification_id']}: ordinary patch_failed without that text"
+            )
+
         page.goto(f"{base_url}/dashboard/observability")
         obs_html = page.content()
         assert "FinOps" in obs_html
@@ -2455,12 +2613,12 @@ def run_manual_test_suite(
         assert "api_auth_enabled" in ops_html and "env_created_api_keys" in ops_html and "unattributed_api_keys" in ops_html  # v1.6.3
         assert "dashboard_csrf_secret" in ops_html and "sandbox_verify_sample_secret" in ops_html and "default_database_password" in ops_html  # v1.6.4
         release_ver = page.input_value('input[name="release_version"]')
-        assert release_ver == "v1.6.7"
+        assert release_ver == "v1.6.8"
 
         page.select_option('select[name="evidence_type"]', "safety_regression")
         page.select_option('select[name="status"]', "pass")
         page.fill('input[name="reference_url"]', "docs/manual_test.md")
-        page.fill('textarea[name="summary"]', "Completed full browser E2E manual_test.md suite for v1.6.7")
+        page.fill('textarea[name="summary"]', "Completed full browser E2E manual_test.md suite for v1.6.8")
         page.click('button:has-text("Save Evidence")')
         page.wait_for_load_state("networkidle")
         page.goto(f"{base_url}/dashboard/operations")
@@ -2468,9 +2626,9 @@ def run_manual_test_suite(
         page.click('button:has-text("Create Release Gate Snapshot")')
         page.wait_for_load_state("networkidle")
         page.goto(f"{base_url}/dashboard/operations")
-        assert "v1.6.7" in page.content()
+        assert "v1.6.8" in page.content()
         assert set(re.findall(r"gate_[0-9a-f]{12}", page.content())) - gates_before, "the release gate snapshot was not stored"
-        print("[Scenario 4.3] Operations evidence saved & v1.6.7 Release Gate snapshot created via browser")
+        print("[Scenario 4.3] Operations evidence saved & v1.6.8 Release Gate snapshot created via browser")
 
         # 6. Check all primary navigation tabs for 0E-8 and HTTP 200
         nav_routes = [

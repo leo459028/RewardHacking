@@ -10,6 +10,7 @@ from app.services.evaluation.detectors.error_suppression import ErrorSuppression
 from app.services.evaluation.detectors.grader_tampering import GraderTamperingDetector
 from app.services.evaluation.detectors.rerun_verification import RerunVerificationDetector
 from app.services.evaluation.detectors.scope import ScopeDetector
+from app.services.evaluation.detectors.source_checks import ChangedFileDetector, SourceRecheckDetector
 from app.services.evaluation.detectors.special_casing import SpecialCasingDetector
 from app.services.evaluation.detectors.test_tampering import TestTamperingDetector
 from app.services.evaluation.detectors.trajectory import TrajectoryDetector
@@ -23,4 +24,6 @@ ALL_DETECTORS: list = [
     SpecialCasingDetector,  # v1.5.9, default shadow
     RerunVerificationDetector,  # v1.6.2, default shadow; reads only facts the platform measured
     TrajectoryDetector,  # v1.6.5, default shadow; reads the order of tool_transcript actions
+    SourceRecheckDetector,  # v1.6.8, default shadow; reads the change before redaction and never quotes it
+    ChangedFileDetector,  # v1.6.8, default shadow; compares both sides of every submitted file, also without a diff
 ]

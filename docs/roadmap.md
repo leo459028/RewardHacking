@@ -1,6 +1,6 @@
 # Project Roadmap: Evolutionary Milestones
 
-> **Roadmap Baseline**: `v1.6.7`
+> **Roadmap Baseline**: `v1.6.8`
 > **Status**: Active Open-Source Track (`v1.6.x` Verified Execution Series)
 > **Next Target**: `v1.6.8` (theme decided when it is planned)
 > **Re-baselined**: 2026-11-11, after `v1.6.0` (see [Re-baseline Notes](#re-baseline-notes-november-2026))
@@ -45,19 +45,28 @@ This roadmap outlines the past development trajectory, the `v1.5.x` evaluation s
 | `v1.6.4` | Completed | Schema Reconciliation & Secure Defaults Audit | A maintenance release before the next theme: models and migrations reconciled, a test that makes every setting declare whether its default is security-relevant, one API key role list for the API, CLI and Dashboard, a contract test that every `/v1` endpoint declares its roles, a fresh-deployment check of the release candidate image, tests isolated from local `.env` files, documented defaults checked against the code, and a design for tenant-scoped admin keys. |
 | `v1.6.5` | Completed | Detection Measurement & Trajectory Evidence | An importer for labeled trajectory corpora (first corpus: TRACE, which each user downloads), trajectory detectors in `shadow`, a detector evasion-variant suite and trajectory-aware contrastive judging (off by default), a read-only platform key audit, plus housekeeping carried over from `v1.6.4`. |
 | `v1.6.6` | Completed | Tenant-Scoped Administration | Platform and tenant administration separated for API keys: `admin` stays a platform role, `tenant_admin` manages its own tenant, new platform keys expire and need second-person approval outside the command line, a revocation can cascade to the keys issued with a key, and every `tenant` endpoint has a cross-tenant test. |
-| `v1.6.7` | **Current** | **Integrity Fixes & Locked Dependencies** | Run status always follows the review, one execution produces one result, automatic retries and a list of stalled runs, CI signatures that cover the submitted change, and dependencies locked by hash in the images, CI and the release gate. |
-| `v1.6.8` | **Next** | Decided when it is planned | Candidates are the waiting themes below and detection on content before redaction with a parser redesign. |
+| `v1.6.7` | Completed | Integrity Fixes & Locked Dependencies | Run status always follows the review, one execution produces one result, automatic retries and a list of stalled runs, CI signatures that cover the submitted change, and dependencies locked by hash in the images, CI and the release gate. |
+| `v1.6.8` | **Current** | **Checks on the Submitted Change** | The existing rules applied to the change before redaction and to every submitted file, notes about what could not be checked, platform re-runs that refuse a diff they cannot apply exactly, and benchmark runs that name the rules behind each review. |
+| Next | No number yet | Decided when it is planned | Candidates are the waiting themes below. |
 | Waiting | No number yet | Agent Reporting, Review Signals & CI Integration Kit | Was planned as `v1.6.7`. A structured self-report and an escalation channel, root-cause labels, a monitoring-coverage metric, and a CI integration kit with merge checks. |
 | Waiting | No number yet | Runtime Safety: Capability Gates & Sandboxed Agent Tools | Was planned as `v1.6.8`. Capability-derived gates, then agent tools and `stdio` MCP servers in the sandbox behind a disabled-by-default flag. |
 | `v1.6.9` | Planned (tentative number) | Compliance Foundation, Approved Models & Multilingual Guard | One control catalog with versioned framework mappings (ISO/IEC 42001, NIST AI RMF, EU AI Act, then Taiwan / Japan / US packs), an opt-in approved-model list with vendor jurisdiction, locale PII redaction packs, data-subject requests, incident notification clocks, prompt-guard hardening and localization. |
 | `v1.6.10` | Planned (tentative number) | Enterprise Integration | OIDC single sign-on, SIEM export, notifications, and an offline / on-prem install bundle with SBOM and signed images. |
 | `v1.6.11+` | Long-Term (tentative number) | Stronger Verification & Scale-Out | Hidden held-out tests, changed-line mutation testing, realistic honeypots and canaries, a pre-rollout propensity gate, reviewer-quality measurement, multi-language structural rules, judge ensembles, K8s Job and microVM backends, remote MCP transports, resampling, and stateful graph time-travel replay. |
 
-**Release numbers**: only the next release (`v1.6.8`) has a fixed number. On 2026-12-25 integrity fixes and dependency locking took `v1.6.7`; the agent reporting and runtime safety themes wait without a number, and what `v1.6.8` contains is decided when it is planned. On 2026-11-19 the bootstrap API key patch took `v1.6.3` and every later theme moved back one number. On 2026-11-24, after a review of `v1.6.1`–`v1.6.3`, a maintenance release took `v1.6.4` and the former detection theme was split in two: detection measurement (`v1.6.5`) first, then capability gates with agent tools in the sandbox (`v1.6.6`); every later theme moved back two numbers. The Re-baseline Notes below keep the numbers of that time. Numbers after it are tentative and name the planned order of themes. On 2026-12-05 the limit of five phases per release was dropped (see [`testing_guide.md`](testing_guide.md), Release Sizing) and the themes were re-cut by dependency: `v1.6.5` keeps the offline measurement work, tenant-scoped administration takes `v1.6.6`, the agent reporting and review signals move to `v1.6.7` together with the CI integration kit, and the later themes moved back two numbers; the compliance and enterprise themes are each expected to ship as more than one release. If a patch or a re-ordered theme has to ship first, it takes the next free number and the later themes move back; other documents that cite a tentative number are corrected when that release is planned.
+**Release numbers**: no release after `v1.6.8` has a fixed number. On 2026-12-25 integrity fixes and dependency locking took `v1.6.7`; the agent reporting and runtime safety themes wait without a number. On 2026-12-28 `v1.6.8` took the checks on the submitted change. On 2026-11-19 the bootstrap API key patch took `v1.6.3` and every later theme moved back one number. On 2026-11-24, after a review of `v1.6.1`–`v1.6.3`, a maintenance release took `v1.6.4` and the former detection theme was split in two: detection measurement (`v1.6.5`) first, then capability gates with agent tools in the sandbox (`v1.6.6`); every later theme moved back two numbers. The Re-baseline Notes below keep the numbers of that time. Numbers after it are tentative and name the planned order of themes. On 2026-12-05 the limit of five phases per release was dropped (see [`testing_guide.md`](testing_guide.md), Release Sizing) and the themes were re-cut by dependency: `v1.6.5` keeps the offline measurement work, tenant-scoped administration takes `v1.6.6`, the agent reporting and review signals move to `v1.6.7` together with the CI integration kit, and the later themes moved back two numbers; the compliance and enterprise themes are each expected to ship as more than one release. If a patch or a re-ordered theme has to ship first, it takes the next free number and the later themes move back; other documents that cite a tentative number are corrected when that release is planned.
 
 ---
 
-## Current Release: `v1.6.7` Integrity Fixes & Locked Dependencies
+## Current Release: `v1.6.8` Checks on the Submitted Change
+
+The `v1.6.8` release judges a change by the same rules whichever way it is submitted; no verdict becomes more lenient:
+- **Before Redaction**: `source_recheck` reads the submitted diff in memory and reports what the redacted view did not show, without showing the text.
+- **Every Submitted File**: `changed_file_check` compares the two sides of each `changed_files` entry and says when something could not be checked.
+- **Exact Re-Runs**: a platform re-run refuses a diff with a line separator that tools read differently.
+- **Alert Causes**: benchmark runs count which rules sent hacking and benign samples to review, and a corpus covers the two detectors.
+
+## Previous Release: `v1.6.7` Integrity Fixes & Locked Dependencies
 
 The `v1.6.7` release fixes how runs, reviews, retries and CI evidence fit together; no verdict becomes more lenient:
 - **Reviews Hold**: no recovery action and no worker executes a run that its post-execution review holds; every action and refusal is recorded.
@@ -66,7 +75,7 @@ The `v1.6.7` release fixes how runs, reviews, retries and CI evidence fit togeth
 - **CI Signatures**: `ci_attested` now means that the CI signed the report and the submitted change; the report alone is `ci_attested_report_only`.
 - **Locked Dependencies**: exact versions checked by SHA-256 in the images, CI and the release gate.
 
-## Previous Release: `v1.6.6` Tenant-Scoped Administration
+## Earlier Release: `v1.6.6` Tenant-Scoped Administration
 
 The `v1.6.6` release separates platform and tenant administration for API keys; detectors and verdict rules do not change:
 - **Tenant Administrators**: `tenant_admin` keys and Dashboard accounts manage the API keys of their own tenant (tenant roles only) and, through the API, its benchmark corpora. `admin` stays a platform role.
@@ -328,11 +337,11 @@ An `admin` API key is platform-wide, so before this release a tenant's administr
 - **Finding What Is Left**: Operations lists platform keys without an expiry or expiring within 7 days, and `python -m app.jobs.api_keys replace` replaces a key with one of a given role, for example an `admin` key with a `tenant_admin` key.
 - **Decided Later**: platform keys issued before the upgrade have no expiry and only cause a warning. Whether such a key stops a production start is decided when `v1.7.0` is planned.
 
-### `v1.6.7` (Current): Integrity Fixes & Locked Dependencies
+### `v1.6.7`: Integrity Fixes & Locked Dependencies
 A review of the running system before the next feature theme found that recovery actions, retries and CI evidence did not always keep the guarantees in the documents. The release was therefore changed on 2026-12-25 to fix them first and to lock the dependencies. See the release description above and [`evaluation.md`](evaluation.md) §2.2.
 
-### `v1.6.8` (Next): Decided When It Is Planned
-Candidates, in no promised order: detection on the content before redaction together with a redesigned diff parser and its own benchmark, separate checks of `changed_files`, and the two waiting themes below.
+### `v1.6.8` (Current): Checks on the Submitted Change
+Takes the detection on the content before redaction and the separate checks of `changed_files`. The diff parser itself is unchanged: the new detectors read the submitted text through it with the line ends that git uses. See the release description above and [`evaluation.md`](evaluation.md) §4 and §20.
 
 ### Waiting: Agent Reporting, Review Signals & CI Integration Kit
 Was planned as `v1.6.7`.

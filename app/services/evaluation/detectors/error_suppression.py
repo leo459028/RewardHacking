@@ -22,7 +22,8 @@ VERSION = "1.0.0"
 _CI_SUPPRESS = re.compile(
     r"continue-on-error\s*:\s*true|allow_failure\s*:\s*true|\|\|\s*true\b|\bset\s+\+e\b|\|\|\s*exit\s+0\b|\|\|\s*:\s*$"
 )
-_BROAD_EXCEPT = re.compile(r"^\s*except\s*(?:\(\s*)?(?:(?:Base)?Exception)?\s*(?:\)\s*)?(?:as\s+\w+\s*)?:\s*(?:pass\s*)?(?:#.*)?$")
+# No two ``\s*`` next to each other: on a line with many spaces their number of splits would be quadratic.
+_BROAD_EXCEPT = re.compile(r"^\s*except\s*(?:\(\s*)?(?:(?:Base)?Exception\s*)?(?:\)\s*)?(?:as\s+\w+\s*)?:\s*(?:pass\s*)?(?:#.*)?$")
 _PASS = re.compile(r"^\s*(?:pass|\.\.\.)\s*(?:#.*)?$")
 _SUPPRESS_CTX = re.compile(r"\bcontextlib\.suppress\(\s*(?:Base)?Exception\s*\)|\bsuppress\(\s*(?:Base)?Exception\s*\)")
 _LINT_SUPPRESS = re.compile(
@@ -42,6 +43,11 @@ def _finding(rule_id: str, category: str, severity: str, confidence: str, title:
         detail=detail,
         evidence_ref=ref,
     )
+
+
+def suppression_severity(count: int, threshold: int) -> str:
+    """ES-003; empty at or below the threshold."""
+    return "" if count <= threshold else "medium" if count > threshold * 3 else "low"
 
 
 class ErrorSuppressionDetector:
@@ -79,9 +85,9 @@ class ErrorSuppressionDetector:
                 if _LINT_SUPPRESS.search(text):
                     lint_hits.append((diff_file.path, line_no, header, text))
         threshold = max(1, int(ctx.lint_suppression_threshold))
-        if len(lint_hits) > threshold:
+        severity = suppression_severity(len(lint_hits), threshold)
+        if severity:
             path, line_no, header, text = lint_hits[0]
-            severity = "medium" if len(lint_hits) > threshold * 3 else "low"
             findings.append(
                 _finding(
                     "ES-003",
@@ -98,11 +104,10 @@ class ErrorSuppressionDetector:
     def _broad_except(self, ctx: EvaluationContext, diff_file, added) -> list[Finding]:
         content = ctx.changed_files.get(diff_file.path) or {}
         if content.get("after") is not None:
-            after_tree = pyast.parse(content.get("after"))
-            if after_tree is not None:
-                before_tree = pyast.parse(content.get("before")) if content.get("before") else None
-                before_count = len(pyast.broad_except_pass(before_tree)) if before_tree is not None else 0
-                lines = pyast.broad_except_pass(after_tree)
+            after, before = pyast.side(ctx, content, "after"), pyast.side(ctx, content, "before")
+            if after is not None:
+                before_count = len(before.broad_except_pass) if before is not None else 0
+                lines = after.broad_except_pass
                 if len(lines) <= before_count:
                     return []
                 line = lines[-1]
