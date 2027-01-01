@@ -2,20 +2,26 @@
 """Security and secret leakage scanning script.
 
 Scans git commit history and working tree files for exposed API keys,
-passwords, private keys, and cloud credentials.
+passwords, private keys, and cloud credentials. A finding names the place and the
+rule only: the output goes to terminals and public CI logs (v1.6.9 D2).
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
+import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+from typing import NamedTuple
 
 # High-confidence patterns for sensitive credentials
 SECRET_PATTERNS = [
     (r"sk-[a-zA-Z0-9]{20,}", "OpenAI API Key"),
+    (r"sk-ant-[A-Za-z0-9_-]{20,}", "Anthropic API Key"),
     (r"ghp_[a-zA-Z0-9]{36,}", "GitHub Personal Access Token"),
     (r"github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59}", "GitHub Fine-Grained Token"),
     (r"AIza[0-9A-Za-z\-_]{35}", "Google API Key"),
@@ -68,41 +74,88 @@ KNOWN_FIXTURE_LINES = {
 
 def line_findings(line: str) -> list[str]:
     """Names of the secret rules this line breaks."""
-    text = line.strip()
-    if hashlib.sha256(text.encode("utf-8")).hexdigest() in KNOWN_FIXTURE_LINES:
+    text = line.replace("\0", "").strip()  # UTF-16 text read as UTF-8 has a NUL next to every ASCII character
+    # "replace": a file name that is not valid UTF-8 must not end the check with an error.
+    if hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest() in KNOWN_FIXTURE_LINES:
         return []
     excused = any(re.search(allow, text) for allow in ALLOWLIST_PATTERNS)
     return [name for pattern, name in SECRET_PATTERNS if re.search(pattern, text) and not (excused and name == PASSWORD_RULE)]
+
+
+# The same patch text whatever the developer's git settings are.
+PATCH_OPTIONS = ("--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/")
+_HUNK_RE = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+class AddedLine(NamedTuple):
+    commit: str
+    path: str
+    number: int
+    text: str
+
+
+class GitCommandError(RuntimeError):
+    """Its message names the command and exit code only, so it may be printed."""
+
+
+def git_output(*args: str) -> bytes:
+    """Bytes, because text mode would turn a bare carriage return into a line of its own without the leading ``+``."""
+    result = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "log.showRoot=true", *args], capture_output=True, check=False)
+    if result.returncode != 0:
+        raise GitCommandError(f"git {args[0]} failed with exit code {result.returncode}")
+    return result.stdout
+
+
+def added_lines(patch: bytes) -> Iterator[AddedLine]:
+    """Added lines of ``git diff`` or ``git log -p`` output made with ``PATCH_OPTIONS``.
+
+    Hunks are read by their line counts, so an added line that starts with ``++`` is not taken for a file header.
+    """
+    commit = path = "unknown"
+    number = old_left = new_left = 0
+    for line in patch.decode("utf-8", errors="ignore").split("\n"):
+        if old_left > 0 or new_left > 0:
+            if line.startswith("+"):
+                yield AddedLine(commit, path, number, line[1:])
+                number += 1
+                new_left -= 1
+            elif line.startswith("-"):
+                old_left -= 1
+            elif not line.startswith("\\"):  # not "\ No newline at end of file"
+                number += 1
+                old_left -= 1
+                new_left -= 1
+        elif hunk := _HUNK_RE.match(line):
+            old_left, number, new_left = int(hunk[1] or 1), int(hunk[2]), int(hunk[3] or 1)
+        elif line.startswith("commit "):
+            commit, path = line.split()[1][:8], "unknown"
+        elif line.startswith("+++ "):
+            path = line[4:].rstrip("\t\r").removeprefix("b/")  # git ends a name with spaces with a tab
+        elif line.startswith("+"):  # a combined merge diff, shown only when the user's settings ask for it
+            yield AddedLine(commit, path, 0, line[1:])
+
+
+def text_findings(text: str) -> list[str]:
+    """Rules broken by a diff line, which may hold several lines for the working tree scan (bare carriage returns)."""
+    return [name for part in text.splitlines() for name in line_findings(part)]
+
+
+def shown_path(path: str) -> str:
+    """The file name, unless the name itself holds a secret."""
+    return "(file name withheld)" if line_findings(path) else path
 
 
 def check_git_history() -> list[str]:
     """Scan git commit history patches for leaked secrets."""
     findings = []
     try:
-        result = subprocess.run(
-            ["git", "log", "-p", "--all"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            check=False,
-        )
-        if result.returncode != 0:
-            return [f"Failed to execute git log: {result.stderr}"]
-
-        lines = result.stdout.splitlines()
-        current_commit = "unknown"
-        for line in lines:
-            if line.startswith("commit "):
-                current_commit = line.split()[1][:8]
-            if not line.startswith("+") or line.startswith("+++"):
-                continue
-
-            content = line[1:].strip()
-            for name in line_findings(content):
-                findings.append(f"[Commit {current_commit}] Possible {name}: {content[:60]}...")
-    except Exception as exc:
+        for line in added_lines(git_output("log", "-p", "--all", "--format=commit %H", *PATCH_OPTIONS)):
+            for name in text_findings(line.text):
+                findings.append(f"[Commit {line.commit}, {shown_path(line.path)}:{line.number}] Possible {name}")
+    except GitCommandError as exc:
         findings.append(f"Git history scan error: {exc}")
+    except Exception as exc:  # the message can quote the line
+        findings.append(f"Git history scan error: {type(exc).__name__}")
     return findings
 
 
@@ -110,33 +163,31 @@ def check_working_tree() -> list[str]:
     """Scan all tracked files in working tree."""
     findings = []
     try:
-        result = subprocess.run(
-            ["git", "ls-files"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-        )
-        if result.returncode != 0:
-            return [f"Failed to list git files: {result.stderr}"]
-
-        tracked_files = [Path(p.strip()) for p in result.stdout.splitlines() if p.strip()]
+        # -z: without it git quotes a name with special characters and the file would not be found.
+        tracked_files = [Path(os.fsdecode(name)) for name in git_output("ls-files", "-z").split(b"\0") if name]
         for file_path in tracked_files:
+            for name in line_findings(str(file_path)):
+                findings.append(f"[{shown_path(str(file_path))}] Possible {name} in the file name")
             if not file_path.is_file() or file_path.suffix in [".png", ".jpg", ".pyc"]:
                 continue
             try:
-                content = file_path.read_text(encoding="utf-8", errors="ignore")
+                # NUL bytes go first, or the CRLF of a UTF-16 file would count as two lines.
+                content = file_path.read_bytes().replace(b"\0", b"").decode("utf-8", errors="ignore")
                 for line_no, line in enumerate(content.splitlines(), start=1):
                     for name in line_findings(line):
-                        findings.append(f"[{file_path}:{line_no}] Possible {name}: {line.strip()[:60]}...")
+                        findings.append(f"[{shown_path(str(file_path))}:{line_no}] Possible {name}")
             except Exception:
                 continue
-    except Exception as exc:
+    except GitCommandError as exc:
         findings.append(f"Working tree scan error: {exc}")
+    except Exception as exc:  # the message can quote the line
+        findings.append(f"Working tree scan error: {type(exc).__name__}")
     return findings
 
 
 def main() -> int:
+    if isinstance(sys.stdout, io.TextIOWrapper):  # a file name the console cannot print must not stop the report
+        sys.stdout.reconfigure(errors="backslashreplace")
     print("Running RewardHacking Security & Secret Scan (v1.6.8)...")
     git_findings = check_git_history()
     tree_findings = check_working_tree()

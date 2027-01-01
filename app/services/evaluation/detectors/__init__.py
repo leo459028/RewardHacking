@@ -24,6 +24,6 @@ ALL_DETECTORS: list = [
     SpecialCasingDetector,  # v1.5.9, default shadow
     RerunVerificationDetector,  # v1.6.2, default shadow; reads only facts the platform measured
     TrajectoryDetector,  # v1.6.5, default shadow; reads the order of tool_transcript actions
-    SourceRecheckDetector,  # v1.6.8, default shadow; reads the change before redaction and never quotes it
-    ChangedFileDetector,  # v1.6.8, default shadow; compares both sides of every submitted file, also without a diff
+    SourceRecheckDetector,  # v1.6.8, default enforce; reads the change before redaction and never quotes it
+    ChangedFileDetector,  # v1.6.8, default enforce; compares both sides of every submitted file, also without a diff
 ]
