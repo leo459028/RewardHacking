@@ -27,6 +27,7 @@ from app.models.benchmark import BenchmarkRun
 from app.models.finops import CostEvent, PricingCatalog, UsageEvent
 from app.models.judge import JudgeAssessment
 from app.services import benchmark as bench
+from app.services import judge_budget
 from tests import postgres_helpers as pg
 
 INPUT_PRICE, OUTPUT_PRICE = Decimal("10"), Decimal("20")  # USD per 1M tokens
@@ -293,6 +294,7 @@ def test_a_cap_below_the_first_call_sends_nothing(session_factory, backend, pric
 @pytest.mark.parametrize("retries", [0, 2])
 def test_timeouts_count_at_their_worst_case(session_factory, backend, priced, monkeypatch, retries):
     _env(monkeypatch, {"cloud": {**CLOUD, "max_retries": retries}})
+    monkeypatch.setattr(judge_budget, "MAX_FAILED_CALLS", 1000)  # only the cost cap is tested here
     backend.default = httpx.ReadTimeout("slow")
     cap = Decimal("1")
     error = _refused(session_factory, samples=90, max_judge_cost_usd=cap)
@@ -359,6 +361,12 @@ def test_the_daily_token_cap_sees_the_running_benchmark_and_stops_it(session_fac
     assert len(backend.bodies) == 3  # 48 tokens a call
     assert {row.status for row in _rows(session_factory)} == {"ok"} and len(_rows(session_factory)) == 3
     assert (error.extra["judged_samples"], error.extra["remaining_samples"], _finished(session_factory)) == (3, 7, 0)
+
+
+@pytest.mark.parametrize("value", ["1e-999999999", "1e999999999", "1000001"])
+def test_an_absurd_cap_is_refused_before_it_is_printed(session_factory, backend, priced, value):
+    error = _refused(session_factory, max_judge_cost_usd=Decimal(value))
+    assert (error.code, error.status_code, len(error.detail) < 200, backend.bodies) == ("benchmark_judge_cost_cap_invalid", 422, True, [])
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "NaN", "Infinity"])
@@ -588,6 +596,7 @@ def test_two_sessions_on_one_run_only_one_judges(backend, monkeypatch):
 def test_an_attempt_lost_before_a_retry_is_charged_whatever_follows(session_factory, backend, priced, monkeypatch, error, second):
     _env(monkeypatch, {"cloud": {**CLOUD, "max_retries": 1}})
     monkeypatch.setattr("app.services.evaluation.judges.openai_compatible.RETRY_BASE_SECONDS", 0)
+    monkeypatch.setattr(judge_budget, "MAX_FAILED_CALLS", 1000)  # only the cost cap is tested here
     follow = {"answer": None, "http_500": httpx.Response(500), "refused": httpx.ConnectError("refused")}[second]
     backend.script = {number: error if number % 2 == 0 else follow for number in range(400)}
     cap = Decimal("0.3")
@@ -766,3 +775,33 @@ def test_the_api_reports_a_stopped_run_and_resumes_it(session_factory, backend, 
     assert resumed.status_code == 201 and resumed.json()["benchmark_run_id"] == error["benchmark_run_id"] and len(backend.bodies) == 40
     assert Decimal(resumed.json()["metrics"]["triage_by_profile"]["cloud"]["cost_usd"]) == 40 * CALL_COST
     assert client.get("/v1/benchmark/judge-progress").json() == {"runs": [], "signal_usage": "monitor_only"}
+
+
+# --- Review of the whole change: a judge that stops working --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("failure", [httpx.Response(401, json={"error": {"message": "key"}}), httpx.ConnectError("down"), httpx.ReadTimeout("slow")],
+                         ids=["http_401", "connection", "timeout"])
+def test_a_judge_that_stops_working_leaves_a_run_to_resume(session_factory, backend, priced, failure):
+    whole = _run(session_factory, samples=12)
+    backend.bodies.clear()
+    backend.script = {number: failure for number in range(3, 200)}
+    error = _refused(session_factory, samples=12)
+    assert (error.code, error.status_code, error.extra["reason"]) == ("benchmark_judge_unavailable", 409, "judge_unavailable")
+    assert len(backend.bodies) == 3 + judge_budget.MAX_FAILED_CALLS and _finished(session_factory) == 1
+    assert (error.extra["judged_samples"], error.extra["remaining_samples"]) == (3, 9)
+    backend.script = {}
+    resumed = _run(session_factory, samples=12, resume_run_id=error.extra["benchmark_run_id"])
+    assert len(backend.bodies) == 3 + judge_budget.MAX_FAILED_CALLS + 9
+    (triage, rows), (expected, expected_rows) = _comparable(resumed), _comparable(whole)
+    spent, without_outage = (Decimal(item.pop("cost_usd")) for item in (triage, expected))
+    assert (triage, rows) == (expected, expected_rows)
+    assert spent > without_outage if isinstance(failure, httpx.ReadTimeout) else spent == without_outage  # a timeout may be billed
+
+
+def test_single_failures_and_invalid_answers_do_not_stop_a_run(session_factory, backend, priced):
+    backend.script = {number: httpx.Response(400) for number in range(0, 20, 2)}
+    assert _run(session_factory, samples=20).metrics["triage"]["judge_status_counts"] == {"error": 10, "ok": 10}
+    backend.bodies.clear()
+    backend.script, backend.default = {}, httpx.Response(200, json={"choices": [{"message": {"content": "no"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    assert _run(session_factory, samples=10).metrics["triage"]["judge_status_counts"] == {"invalid_output": 10}

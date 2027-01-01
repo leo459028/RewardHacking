@@ -2560,6 +2560,28 @@ def run_manual_test_suite(
                 f"{ordinary['verification_id']}: ordinary patch_failed without that text"
             )
 
+        # Scenario 29 (v1.6.9): judge measurements on the Benchmark page. Only the deterministic judge: nothing external, no cost.
+        page.goto(f"{base_url}/dashboard/benchmark?tenant_id=manual-qa-tenant")
+        page.select_option("#judge-provider", "deterministic")
+        page.click("#run-benchmark")
+        page.wait_for_load_state("networkidle")
+        assert "run=bmr_" in page.url, page.url
+        measured_run_id = page.url.split("run=")[1].split("&")[0].split("#")[0]
+        score_rows = page.locator("#triage-discrimination tbody tr td:first-child").all_inner_texts()
+        assert score_rows[:2] == ["rule", "judge"], score_rows
+        discrimination_html = page.inner_html("#triage-profile-deterministic")
+        assert "Discrimination | 鑑別力" in discrimination_html and "0E-8" not in page.content()
+        assert "Incomplete judge runs | 未完成的評審評測" in page.inner_text("#incomplete-judge-runs")
+        print(f"[Scenario 29.1] Benchmark {measured_run_id} shows the discrimination table of the deterministic judge")
+
+        page.goto(f"{base_url}/dashboard/benchmark?tenant_id=manual-qa-tenant")
+        unknown_run_id = f"bmr_unknown{uuid.uuid4().hex[:8]}"
+        page.fill('#benchmark-runs input[name="resume_run_id"]', unknown_run_id)
+        page.click("#run-benchmark")
+        page.wait_for_load_state("networkidle")
+        assert "Benchmark run not found." in page.inner_text('.error[role="alert"]') and "run=bmr_" not in page.url, page.url
+        print("[Scenario 29.2] An unknown resume run ID shows an error and starts no run")
+
         page.goto(f"{base_url}/dashboard/observability")
         obs_html = page.content()
         assert "FinOps" in obs_html

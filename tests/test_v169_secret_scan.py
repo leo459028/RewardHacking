@@ -245,6 +245,23 @@ def test_an_error_message_does_not_echo_content(repo, monkeypatch, check):
     assert_no_fragment(findings[0])
 
 
+def test_a_tracked_file_that_cannot_be_read_is_a_finding(repo, monkeypatch):
+    repo.write("a.txt", "fine\n")
+    repo.write("b.txt", LINE)
+    repo.commit_unchecked()
+    monkeypatch.chdir(repo.path)
+    read = Path.read_bytes
+
+    def locked(self):
+        if self.name == "a.txt":
+            raise PermissionError(KEY)
+        return read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", locked)
+    findings = security_check.check_working_tree()
+    assert findings == ["[a.txt] could not be read (PermissionError), so it was not checked", f"[b.txt:1] Possible {RULE}"]
+
+
 @pytest.mark.parametrize("check", ["check_git_history", "check_working_tree"])
 def test_a_failing_git_command_is_a_finding(tmp_path, monkeypatch, check):
     monkeypatch.chdir(tmp_path)

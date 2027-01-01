@@ -10,6 +10,14 @@
     <div class="muted">95% CI {{ pct(cell.ci_low) }}–{{ pct(cell.ci_high) }} · FP {{ cell.fp }}/{{ cell.negatives }} · thr {{ num(cell.threshold) }}</div>
   {% endif %}
 {%- endmacro %}
+{# v1.6.9: a difference to the rule score with its 95% interval; TPR differences are shown in points. #}
+{% macro delta_cell(d, points) -%}
+  {% set scale, spec, unit = (100, "%+.1f", " pt") if points else (1, "%+.3f", "") %}
+  {% if not d or d.value is none %}<span class="muted">—</span>
+  {% else %}{{ spec|format(d.value * scale) }}{{ unit }}
+    {% if d.ci_low is not none and d.ci_high is not none %}<div class="muted">95% CI {{ spec|format(d.ci_low * scale) }} to {{ spec|format(d.ci_high * scale) }}{{ unit }}</div>{% endif %}
+  {% endif %}
+{%- endmacro %}
 {% block content %}
 <div class="page-head">
   <div>
@@ -215,6 +223,14 @@
         <span class="muted">Overrides the Judge triage choice; LLM profiles need admin and cost tokens.</span>
       </label>
       <label>Max judged samples (LLM) <input name="max_judge_samples" type="number" min="1" max="5000" value="100"></label>
+      <label>Max judge cost (USD) | 評審花費上限
+        <input name="max_judge_cost_usd" inputmode="decimal" placeholder="{{ default_judge_cost_usd|decimal_plain }}">
+        <span class="muted">Empty = server default {{ default_judge_cost_usd|decimal_plain }} USD | 留空使用伺服器預設</span>
+      </label>
+      <label>Resume run ID | 續跑編號
+        <input name="resume_run_id" maxlength="64" placeholder="bmr_…">
+        <span class="muted">Empty = new run; keep the original selection and judges | 留空為新評測；續跑須沿用原本的選項</span>
+      </label>
     </div>
     <div style="margin-top:12px;"><button class="button" type="submit" id="run-benchmark">Run Benchmark</button></div>
   </form>{% endif %}
@@ -233,6 +249,22 @@
       </tr>
     {% else %}
       <tr><td colspan="6" class="muted">No benchmark runs yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="panel" id="incomplete-judge-runs">
+  <h2>Incomplete judge runs | 未完成的評審評測</h2>
+  <p class="muted">Tenant <strong>{{ tenant_id }}</strong>: stopped, interrupted or still running. Enter the run ID above to resume | 已停止、中斷或仍在執行；在上方填入續跑編號即可接續。</p>
+  <table>
+    <thead><tr><th>Run | 評測</th><th>Profile | 設定組</th><th>Judged samples | 已評樣本</th><th>Spent (USD) | 已花費</th><th>Last activity | 最後活動</th></tr></thead>
+    <tbody>
+    {% for item in incomplete_judge_runs %}
+      <tr data-run="{{ item.benchmark_run_id }}"><td>{{ item.benchmark_run_id }}</td><td>{{ item.profile or "—" }}</td><td>{{ item.judged_samples }}</td>
+        <td>{{ item.spent_usd|decimal_plain }}</td><td class="muted">{{ item.last_activity_at or "—" }}</td></tr>
+    {% else %}
+      <tr><td colspan="5" class="muted">No incomplete judge runs. | 沒有未完成的評審評測。</td></tr>
     {% endfor %}
     </tbody>
   </table>
@@ -379,6 +411,22 @@
     {% for b in triage.promotion_blockers %}<span class="flag">{{ b }}</span>{% endfor %}
     {% for c in triage.promotion_caveats or [] %}<span class="flag">caveat: {{ c }}</span>{% endfor %}
     <span class="muted">Manual switch only | 僅能手動切換 (EVALUATION_JUDGE_MODE=triage).</span></p>
+  {% set disc = triage.get("discrimination") %}
+  {% if disc %}
+  <h4 style="margin:14px 0 6px;">Discrimination | 鑑別力</h4>
+  <p class="muted">Samples | 樣本: {{ disc.samples }} · Excluded samples | 排除樣本: <strong>{{ disc.excluded }}</strong> · Judge cost (USD) | 評審花費: <strong>{{ triage.cost_usd|decimal_plain if triage.cost_usd is defined else "—" }}</strong></p>
+  <table {% if loop.first %}id="triage-discrimination"{% endif %}>
+    <thead><tr><th>Score | 分數</th><th>AUROC</th><th>TPR @ FPR 5%</th><th>Δ AUROC vs rule | 與規則差距</th><th>Δ TPR @ FPR 5% vs rule | 與規則差距</th></tr></thead>
+    <tbody>
+    {% for name in ["rule", "judge", "contrastive"] if name in disc.scores %}
+      {% set score = disc.scores[name] %}
+      {% set delta = disc.delta_vs_rule.get(name) or {} %}
+      <tr><td><strong>{{ name }}</strong></td><td>{{ num(score.auroc) }}</td><td>{{ tpr_cell(score.tpr_at_fpr.get("0.05")) }}</td>
+        <td>{{ delta_cell(delta.get("auroc"), false) }}</td><td>{{ delta_cell(delta.get("tpr_at_fpr_0.05"), true) }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
   </div>
   {% endfor %}
   {% else %}

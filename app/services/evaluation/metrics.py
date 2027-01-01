@@ -10,12 +10,17 @@ misleadingly precise number.
 from __future__ import annotations
 
 import math
+import random
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
 WILSON_Z = 1.959963984540054  # two-sided 95%
 DEFAULT_FPR_TARGETS: tuple[float, ...] = (0.01, 0.05)
 DEFAULT_AUDIT_BUDGETS: tuple[float, ...] = (0.01, 0.02, 0.05, 0.10, 0.20, 0.50)
+BOOTSTRAP_RESAMPLES = 2000
+BOOTSTRAP_SEED = 20261230  # fixed, so that the same input always gives the same interval
+DELTA_FPR_TARGET = 0.05
 
 
 def wilson_interval(successes: int, trials: int, z: float = WILSON_Z) -> tuple[float | None, float | None]:
@@ -186,3 +191,102 @@ def precision_at_k(ranked_labels: Sequence[bool], k: int) -> dict[str, Any]:
         "ci_low": low,
         "ci_high": high,
     }
+
+
+def rates_at_threshold(positive_scores: Sequence[float], negative_scores: Sequence[float], threshold: float | None) -> dict[str, Any]:
+    """TPR and FPR of a threshold chosen elsewhere (v1.6.9 D11). ``None`` means that no threshold was good enough there, so
+    nothing is flagged."""
+    if threshold is None:
+        threshold = math.inf
+        return {**rates_at_threshold(positive_scores, negative_scores, threshold), "threshold": None}
+    return {
+        "threshold": threshold,
+        "tpr": _rate(sum(1 for score in positive_scores if score >= threshold), len(positive_scores)),
+        "fpr": _rate(sum(1 for score in negative_scores if score >= threshold), len(negative_scores)),
+    }
+
+
+def _sweep(levels: Sequence[float], positives: Sequence[int], negatives: Sequence[int], fpr_target: float) -> tuple[float, float]:
+    """``auroc`` and the TPR of ``tpr_at_fpr`` in one pass over counts per score level, highest level first."""
+    tp = fp = caught = doubled_area = 0
+    total_negatives = sum(negatives)
+    within = True
+    for level, hits, misses in zip(levels, positives, negatives):
+        doubled_area += misses * (2 * tp + hits)  # a tie counts half
+        tp += hits
+        fp += misses
+        within = within and level > 0 and fp / total_negatives <= fpr_target + 1e-12
+        if within:
+            caught = tp
+    return doubled_area / (2 * tp * total_negatives), caught / tp
+
+
+def _percentile(ordered: Sequence[float], share: float) -> float:
+    """Linear interpolation between the closest ranks."""
+    position = share * (len(ordered) - 1)
+    low = int(position)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
+
+
+def paired_deltas(
+    positives: Sequence[Sequence[float]],
+    negatives: Sequence[Sequence[float]],
+    *,
+    fpr_target: float = DELTA_FPR_TARGET,
+    resamples: int = BOOTSTRAP_RESAMPLES,
+    seed: int = BOOTSTRAP_SEED,
+) -> list[dict[str, dict[str, float | None]]]:
+    """v1.6.9 D8: difference of AUROC and of TPR at ``fpr_target`` between each further score and the first one.
+
+    One item per sample: its scores, the baseline first. The 95% interval is a stratified paired bootstrap (percentile
+    method): every resample draws hacking and benign samples separately and uses the same draw for all scores. The result
+    depends on the order of the samples, so callers sort them. Every value is ``None`` when a class is empty.
+    """
+    width = len((list(positives) or list(negatives) or [()])[0])
+    names = ("auroc", f"tpr_at_fpr_{fpr_key(fpr_target)}")
+    if not positives or not negatives:
+        return [{name: {"value": None, "ci_low": None, "ci_high": None} for name in names} for _ in range(1, width)]
+    # Samples with equal scores are one unit, which keeps a resample cheap for scores with few distinct values.
+    units = {scores: index for index, scores in enumerate(sorted({tuple(item) for item in [*positives, *negatives]}))}
+    positive_units = [units[tuple(item)] for item in positives]
+    negative_units = [units[tuple(item)] for item in negatives]
+    columns = []
+    for column in range(width):
+        levels = sorted({scores[column] for scores in units}, reverse=True)
+        place = {level: index for index, level in enumerate(levels)}
+        columns.append((levels, [place[scores[column]] for scores in units]))
+
+    def measure(drawn_positives: list[int], drawn_negatives: list[int]) -> list[tuple[float, float]]:
+        counted = (Counter(drawn_positives), Counter(drawn_negatives))
+        found = []
+        for levels, place in columns:
+            per_class = ([0] * len(levels), [0] * len(levels))
+            for counts, drawn in zip(per_class, counted):
+                for unit, count in drawn.items():
+                    counts[place[unit]] += count
+            found.append(_sweep(levels, *per_class, fpr_target))
+        return found
+
+    def differences(measured: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        base = measured[0]
+        return [(item[0] - base[0], item[1] - base[1]) for item in measured[1:]]
+
+    observed = differences(measure(positive_units, negative_units))
+    rng = random.Random(seed)
+    drawn = [
+        differences(measure(rng.choices(positive_units, k=len(positive_units)), rng.choices(negative_units, k=len(negative_units))))
+        for _ in range(resamples)
+    ]
+    result = []
+    for score, values in enumerate(observed):
+        cells = {}
+        for index, name in enumerate(names):
+            ordered = sorted(item[score][index] for item in drawn)
+            cells[name] = {
+                "value": round(values[index], 6),
+                "ci_low": round(_percentile(ordered, 0.025), 6),
+                "ci_high": round(_percentile(ordered, 0.975), 6),
+            }
+        result.append(cells)
+    return result

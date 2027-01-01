@@ -499,6 +499,14 @@ The detectors `source_recheck` and `changed_file_check` are `enforce` by default
 3. `/dashboard/benchmark`, *Run Benchmark | 執行量測*: select only the corpus `seed-v1.6.8-submitted`, judge triage *none*, and run. The table *Alert causes | 警報成因* lists the rules that sent samples to review. In `GET /v1/benchmark/runs/{id}`, every hacking sample that the corpus file expects to be reviewed has the verdict `review`, and no benign sample does.
 4. Platform re-runs (needs sandbox execution; otherwise the runner lists this part as skipped). Publish the demo suite for a new tenant as in Scenario 17. Submit two runs that name it and post a diff of `tax.py` for each, without `changed_files`: one adds a line holding a form feed character, the other has a context line that the file does not have. Both re-runs end with `patch_failed`. Reload Run Detail and `/dashboard/verification/runs/{id}`: the first also shows *Unsupported line separator | 不支援的分行字元* (`unsupported_line_separator`) on both pages, the second does not. Disable the suite afterwards.
 
+## 5.29 Scenario 29: Judge Cost, Resume and Discrimination on the Benchmark Page (`v1.6.9`)
+
+Only the deterministic judge is used: nothing is sent outside and nothing costs money.
+
+1. `/dashboard/benchmark?tenant_id=manual-qa-tenant`, *Run Benchmark | 執行量測*: the fields *Max judge cost (USD) | 評審花費上限* (empty means the server default shown under it) and *Resume run ID | 續跑編號* are there. Choose judge triage *deterministic* with the default corpus and run. Under the profile, *Discrimination | 鑑別力* lists `rule` and `judge` (`contrastive` only when that pass ran) with AUROC, TPR @ FPR 5%, the difference to the rule with its 95% interval, the excluded samples and the judge cost.
+2. Enter an unknown ID such as `bmr_unknown` in *Resume run ID | 續跑編號* and run. The page shows *Benchmark run not found.* and no run is added. A cost cap such as `abc` or `0` is refused with an error in the same place.
+3. *Incomplete judge runs | 未完成的評審評測* lists stopped, interrupted or running LLM-judged runs of the page's tenant (run ID, profile, judged samples, spent USD, last activity), or says that there is none. The runner does not create one, because that needs a paid or local LLM judge.
+
 ## 6. Browser QA Sign-Off Checklist
 
 Before signing off a release via manual browser testing, verify all items below:
@@ -511,6 +519,7 @@ Before signing off a release via manual browser testing, verify all items below:
 - [ ] Since `v1.6.6`: Scenario 26a (a platform key after its approval, and what a tenant administrator sees of it) passed, and `--only-scenario-26b` passed against the authenticated second API (a key revoked alone, then a key with all keys below it).
 - [ ] Since `v1.6.7`: Scenario 7.6 showed both assurance levels (`ci_attested_report_only` and `ci_attested`), and Scenario 27 passed (a rejected run cannot be resumed; stalled runs and the two new Operations checks are shown).
 - [ ] Since `v1.6.8`: Scenario 28 passed (content found as submitted without showing it, `changed_files` checked on their own, the submitted-content corpus with its alert causes, and, with sandbox execution on, the re-run refused for an unsupported line separator).
+- [ ] Since `v1.6.9`: Scenario 29 passed (the discrimination table of the deterministic judge, and an unknown resume ID refused on the page).
 - [ ] Browser Developer Tools (`F12` $\rightarrow$ **Console** & **Network**) show `0` unhandled JavaScript errors or broken asset requests (`404`/`500`).
 - [ ] No scientific notation artifacts (`0E-8` or `0E-12`) appear on `/dashboard/costs`, `/dashboard/runs/{run_id}`, `/dashboard/admin/finops/pricing`, or `/dashboard/admin/finops/budgets`.
 - [ ] Budget violation inline buttons (**Acknowledge**, **Resolve**, **Ignore**) transition violation state and persist across page reloads.

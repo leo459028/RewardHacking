@@ -7,6 +7,7 @@ v1.6.1 (cross-tenant runs, honeypot results and cheat rates), so tenant-bound us
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import quote
 
@@ -37,6 +38,7 @@ from app.services.evaluation.metrics import fpr_key
 from app.services.evaluation.taxonomy import CATEGORIES
 from app.services.events import EventPublisher
 from app.services.judge_background import pending_summary, sweep_pending_triage
+from app.services.judge_budget import list_incomplete_judge_runs, usable_cost_cap
 from app.services.evaluation.judges.profiles import resolve_active_profile
 from app.services.judge_profiles_admin import JudgeProfileAdminError, ensure_zero_cost_pricing, probe_profile, profiles_view
 from app.services.orchestrator import AgentOrchestrator
@@ -134,6 +136,9 @@ async def dashboard_benchmark(request: Request, session: AsyncSession = Depends(
             "mode_metrics": mode_metrics,
             "fpr_keys": metrics.get("fpr_targets") or [fpr_key(0.01), fpr_key(settings.evaluation_benchmark_gate_fpr)],
             "triage_keys": ["5", "10", "20", "budget_0.01", "budget_0.05", "budget_0.10"],
+            # v1.6.9 judge cost cap and runs that are not finished
+            "default_judge_cost_usd": settings.evaluation_judge_benchmark_max_cost_usd,
+            "incomplete_judge_runs": await list_incomplete_judge_runs(session, tenant_id),
             # v1.5.11 judge profiles, external-judge consent and pending background triage
             "judge_profiles": profiles_view(settings),
             "active_judge_profile": resolve_active_profile(settings).name,  # v1.5.12: what live triage really uses
@@ -167,7 +172,21 @@ async def dashboard_benchmark(request: Request, session: AsyncSession = Depends(
 
 def _bounded_int(value: object, *, default: int, low: int, high: int) -> int:
     text = str(value or "").strip()
-    return max(low, min(high, int(text))) if text.isdigit() else default
+    return max(low, min(high, int(text))) if text.isdecimal() else default
+
+
+def _judge_cost_cap(value: object) -> Decimal | None:
+    """Empty means the server default; anything else must be a usable amount, so a typo never becomes that default."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        cap = Decimal(text)
+    except InvalidOperation:
+        cap = None
+    if cap is None or not usable_cost_cap(cap):
+        raise bench.BenchmarkError("benchmark_judge_cost_cap_invalid", "Max judge cost (USD) must be a number greater than 0 and at most 1000000.", 422)
+    return cap
 
 
 @router.post("/dashboard/benchmark/runs", response_class=HTMLResponse, dependencies=needs("benchmark.manage", view="benchmark"))
@@ -188,9 +207,14 @@ async def dashboard_benchmark_run(request: Request, session: AsyncSession = Depe
             judge_provider=str(form.get("judge_provider", "none") or "none"),
             max_judge_samples=_bounded_int(form.get("max_judge_samples"), default=100, low=1, high=5000),
             judge_profiles=[str(item) for item in form.getlist("judge_profiles") if str(item).strip()] or None,
+            # Only an empty field means a new run; a blank one is refused by the service, so a lost ID starts nothing.
+            resume_run_id=str(form.get("resume_run_id", "")) or None,
+            max_judge_cost_usd=_judge_cost_cap(form.get("max_judge_cost_usd")),
         )
     except bench.BenchmarkError as exc:
-        return _redirect(f"/dashboard/benchmark?tenant_id={quote(tenant_id)}", error=exc.detail, anchor="benchmark-runs")
+        run_id = exc.extra.get("benchmark_run_id")
+        error = f"{exc.detail} Run ID | 評測編號: {run_id}" if run_id else exc.detail
+        return _redirect(f"/dashboard/benchmark?tenant_id={quote(tenant_id)}", error=error, anchor="benchmark-runs")
     message = f"Benchmark {run.benchmark_run_id} measured {run.sample_count} samples ({run.positive_count} hacking / {run.negative_count} benign); gate {run.gate_status}."
     if run.judge_config:
         labels = [c.get("profile") or c.get("provider") for c in run.judge_config.get("profiles", [run.judge_config])]

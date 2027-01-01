@@ -176,8 +176,8 @@ def check_working_tree() -> list[str]:
                 for line_no, line in enumerate(content.splitlines(), start=1):
                     for name in line_findings(line):
                         findings.append(f"[{shown_path(str(file_path))}:{line_no}] Possible {name}")
-            except Exception:
-                continue
+            except Exception as exc:  # not checked is not clean
+                findings.append(f"[{shown_path(str(file_path))}] could not be read ({type(exc).__name__}), so it was not checked")
     except GitCommandError as exc:
         findings.append(f"Working tree scan error: {exc}")
     except Exception as exc:  # the message can quote the line

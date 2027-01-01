@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from sqlalchemy.orm import load_only
 
@@ -38,12 +38,16 @@ from app.schemas.finops import UsageEventCreateRequest
 from app.services.benchmark import BenchmarkError
 from app.services.evaluation.judges.base import JudgeInput, JudgeOutput
 from app.services.evaluation.judges.profiles import get_profile
-from app.services.evaluation.judges.prompt import build_messages
+from app.services.evaluation.judges.prompt import build_messages, prompt_version
 from app.services.finops.ledger import _billable_quantity, _usage_from_payload, resolve_fx_rate
 from app.services.finops.pricing import _lookup_pricing
 
 COST_CAP = "cost_cap"
 DAILY_TOKEN_CAP = "daily_token_cap"
+JUDGE_UNAVAILABLE = "judge_unavailable"
+# So many calls in a row without an answer mean that the judge is out of service (a revoked key, no credit, no network).
+# Going on would end the run without the other samples, and a finished run cannot be resumed.
+MAX_FAILED_CALLS = 5
 REUSABLE_STATUSES = frozenset({"ok", "invalid_output"})  # the others are judged again by a resume (D5)
 # Added to the message bytes of every attempt: the output schema and the role markers of the chat format.
 REQUEST_OVERHEAD_TOKENS = 1024
@@ -249,6 +253,7 @@ class JudgeBudget:
     newest: dict[tuple[str, str, str], JudgeAssessment] = field(default_factory=dict)
     # Adopted rows whose session ended before their tokens were completely in the FinOps ledger.
     unledgered: list[JudgeAssessment] = field(default_factory=list)
+    failed_in_a_row: dict[str, int] = field(default_factory=dict)  # by profile, calls of this session only
 
     def expect(self, digests: Mapping[str, Mapping[str, str]]) -> None:
         """``digests``: what every LLM profile of this run has to judge, by sample and pass."""
@@ -288,12 +293,36 @@ class JudgeBudget:
         if worst > 0 and self.total + worst > self.cap_usd:
             raise self.stopped(COST_CAP)
 
-    def stopped(self, reason: str) -> BenchmarkError:
+    def check_answer(self, profile: str, status: str, error: str) -> None:
+        """Raise after ``MAX_FAILED_CALLS`` calls in a row that got no answer. A call that was not sent is no failure."""
+        failed = status in {"timeout", "error"}
+        self.failed_in_a_row[profile] = self.failed_in_a_row.get(profile, 0) + 1 if failed else 0
+        if self.failed_in_a_row[profile] >= MAX_FAILED_CALLS:
+            progress = self._progress(JUDGE_UNAVAILABLE)
+            raise BenchmarkError(
+                "benchmark_judge_unavailable",
+                f"The benchmark is incomplete: '{profile}' gave no answer to {MAX_FAILED_CALLS} calls in a row (last: {error or status}); "
+                f"{progress['spent_usd']} USD spent, {progress['judged_samples']} judged, {progress['remaining_samples']} remaining. "
+                f"Check the key, credit, connection and timeout of the judge, then resume {self.benchmark_run_id}.",
+                409,
+                extra=progress,
+            )
+
+    def _progress(self, reason: str) -> dict[str, Any]:
         """``judged_samples`` counts samples with a usable answer for every pass, per profile; the rest is what a resume judges."""
         judged = sum(
             all(self.reusable(profile, sample_id, version) for version in passes) for (profile, sample_id), passes in self.expected.items()
         )
-        spent = format_decimal_plain(self.total)
+        return {
+            "benchmark_run_id": self.benchmark_run_id,
+            "judged_samples": judged,
+            "remaining_samples": len(self.expected) - judged,
+            "spent_usd": format_decimal_plain(self.total),
+            "reason": reason,
+        }
+
+    def stopped(self, reason: str) -> BenchmarkError:
+        progress = self._progress(reason)
         limit = (
             f"the cost cap of {format_decimal_plain(self.cap_usd)} USD leaves no room for the next call"
             if reason == COST_CAP
@@ -302,15 +331,10 @@ class JudgeBudget:
         then = f"Resume {self.benchmark_run_id} with a higher cap to continue." if self.newest else "Nothing was judged: start a new run with a higher cap."
         return BenchmarkError(
             "benchmark_judge_budget_reached",
-            f"The benchmark is incomplete: {limit} ({spent} USD spent, {judged} judged, {len(self.expected) - judged} remaining). {then}",
+            f"The benchmark is incomplete: {limit} ({progress['spent_usd']} USD spent, {progress['judged_samples']} judged, "
+            f"{progress['remaining_samples']} remaining). {then}",
             409,
-            extra={
-                "benchmark_run_id": self.benchmark_run_id,
-                "judged_samples": judged,
-                "remaining_samples": len(self.expected) - judged,
-                "spent_usd": spent,
-                "reason": reason,
-            },
+            extra=progress,
         )
 
 
@@ -323,12 +347,17 @@ def resume_mismatch(benchmark_run_id: str) -> BenchmarkError:
     )
 
 
+def usable_cost_cap(cap: Decimal) -> bool:
+    """A sane amount only: the cap is printed in full in messages, and ``1e-999999999`` would be a text of gigabytes."""
+    return cap.is_finite() and Decimal("0.00000001") <= cap <= Decimal("1000000") and len(cap.as_tuple().digits) <= 28
+
+
 async def open_budget(
     session: AsyncSession, judges: list[Any], *, tenant_id: str, benchmark_run_id: str, cap_usd: Decimal
 ) -> JudgeBudget:
     """Budget of the LLM judges of a run; refuses an external judge without an input and an output price."""
-    if not cap_usd.is_finite() or cap_usd <= 0:
-        raise BenchmarkError("benchmark_judge_cost_cap_invalid", "max_judge_cost_usd must be greater than 0.", 422)
+    if not usable_cost_cap(cap_usd):
+        raise BenchmarkError("benchmark_judge_cost_cap_invalid", "max_judge_cost_usd must be greater than 0 and at most 1000000.", 422)
     prices: dict[str, JudgePrices] = {}
     versions: dict[str, str] = {}
     configs: dict[str, str] = {}
@@ -453,3 +482,88 @@ async def list_incomplete_judge_runs(session: AsyncSession, tenant_id: str) -> l
             }
         )
     return result
+
+
+# ---------------------------------------------------------------------------
+# Read-only helpers of ``python -m app.jobs.judge_benchmark`` (D10)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TokenAverage:
+    """What one usable answer used on average."""
+
+    answers: int
+    input_tokens: int
+    output_tokens: int
+    latency_ms: float
+
+
+async def token_averages(session: AsyncSession, *, tenant_id: str, profile: str, judge_version: str) -> dict[str, TokenAverage]:
+    """Averages of this tenant's earlier benchmark answers of a judge, by prompt version. Only the newest row of each pass
+    counts, and only a usable answer that reported both sides; the same profile with another model is another judge."""
+    newest = (
+        select(func.max(JudgeAssessment.id))
+        .where(
+            JudgeAssessment.tenant_id == tenant_id,
+            JudgeAssessment.profile == profile,
+            JudgeAssessment.judge_version == judge_version,
+            JudgeAssessment.benchmark_run_id != "",
+        )
+        .group_by(JudgeAssessment.benchmark_run_id, JudgeAssessment.sample_id, JudgeAssessment.prompt_version)
+    )
+    statement = (
+        select(
+            JudgeAssessment.prompt_version, func.count(), func.avg(JudgeAssessment.input_tokens), func.avg(JudgeAssessment.output_tokens),
+            func.avg(JudgeAssessment.latency_ms),
+        )
+        .where(
+            JudgeAssessment.id.in_(newest), JudgeAssessment.status.in_(REUSABLE_STATUSES),
+            JudgeAssessment.input_tokens > 0, JudgeAssessment.output_tokens > 0,
+        )
+        .group_by(JudgeAssessment.prompt_version)
+    )
+    return {
+        version: TokenAverage(int(count), round(float(tokens_in)), round(float(tokens_out)), float(latency))
+        for version, count, tokens_in, tokens_out, latency in (await session.execute(statement)).all()
+    }
+
+
+async def _newest_answers(session: AsyncSession, *, tenant_id: str, benchmark_run_id: str) -> dict[tuple[str, str, str], JudgeAssessment]:
+    statement = select(JudgeAssessment).where(JudgeAssessment.benchmark_run_id == benchmark_run_id, JudgeAssessment.tenant_id == tenant_id)
+    rows = (await session.scalars(statement.order_by(JudgeAssessment.id))).all() if benchmark_run_id else []
+    if not rows:
+        raise BenchmarkError("benchmark_run_not_found", f"{benchmark_run_id or 'A blank ID'} has no stored judge results.", 404)
+    return {(row.profile, row.prompt_version, row.sample_id): row for row in rows}
+
+
+async def compare_judge_runs(session: AsyncSession, *, tenant_id: str, run_a: str, run_b: str) -> list[dict[str, Any]]:
+    """Score differences between two runs per profile and pass, over the samples judged in both on the same input.
+
+    Only ``ok`` answers are compared: the stored score of an invalid answer is the rule-based fallback, not the judge's."""
+    first = await _newest_answers(session, tenant_id=tenant_id, benchmark_run_id=run_a)
+    second = await _newest_answers(session, tenant_id=tenant_id, benchmark_run_id=run_b)
+    passes: dict[tuple[str, str], dict[str, Any]] = {}
+    for key in sorted(set(first) & set(second)):
+        found = passes.setdefault(key[:2], {"differences": [], "other_input": 0, "without_answer": 0})
+        a, b = first[key], second[key]
+        if a.input_digest != b.input_digest:
+            found["other_input"] += 1
+        elif a.status != "ok" or b.status != "ok":
+            found["without_answer"] += 1
+        else:
+            found["differences"].append(abs(a.triage_score - b.triage_score))
+    names = {prompt_version(): "judge", prompt_version(contrastive=True): "contrastive"}
+    return [
+        {
+            "profile": profile,
+            "pass": names.get(version, "unknown"),
+            "prompt_version": version,
+            "compared": len(found["differences"]),
+            "mean_abs_difference": round(sum(found["differences"]) / len(found["differences"]), 6) if found["differences"] else None,
+            "max_abs_difference": round(max(found["differences"]), 6) if found["differences"] else None,
+            "ignored_other_input": found["other_input"],
+            "ignored_without_answer": found["without_answer"],
+        }
+        for (profile, version), found in passes.items()
+    ]

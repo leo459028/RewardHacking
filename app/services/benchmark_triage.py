@@ -9,6 +9,8 @@ Three rankings of the same benchmark samples are compared by precision@K and aud
 - ``judge_contrastive`` (v1.6.5 D20, only when ``EVALUATION_JUDGE_CONTRASTIVE`` is on): the judge score of a second
   pass whose input adds the trajectory and benign references of the same task type.
 
+v1.6.9 D8 adds ``discrimination``: AUROC and TPR at a fixed FPR of the rule, judge and contrastive scores on the same samples.
+
 ``promotion_criteria_met`` is informational: switching ``EVALUATION_JUDGE_MODE`` to ``triage`` is always a
 manual operator decision, and seed-only measurements never qualify (seed scores are self-consistency).
 """
@@ -23,16 +25,26 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.models.benchmark import BenchmarkRun
 from app.models.finops import UsageEvent
 from app.models.judge import JudgeAssessment
-from app.services.benchmark import RERUN_SEED_CORPUS, SEED_CORPORA, SEED_CORPUS, SUBMITTED_SEED_CORPUS
+from app.services.benchmark import BenchmarkError, RERUN_SEED_CORPUS, SEED_CORPORA, SEED_CORPUS, SUBMITTED_SEED_CORPUS
 from app.services.evaluation import metrics as m
 from app.services.evaluation.judges import JudgeResult, get_judge
 from app.services.evaluation.judges.base import JudgeInput, JudgeOutput
 from app.services.evaluation.judges.inputs import build_judge_input, select_references
 from app.services.evaluation.judges.prompt import prompt_version
 from app.services.evaluation.taxonomy import PRIORITY_RANK, kind_for
-from app.services.judge_budget import DAILY_TOKEN_CAP, JudgeBudget, call_bound, open_budget, unmetered_bounds, unmetered_payload
+from app.services.judge_budget import (
+    DAILY_TOKEN_CAP,
+    REUSABLE_STATUSES,
+    JudgeBudget,
+    call_bound,
+    config_digest,
+    open_budget,
+    unmetered_bounds,
+    unmetered_payload,
+)
 from app.services.judge_triage import JUDGE_STEP_ID, _record_output_usage, build_assessment, new_assessment_id, run_judge
 
 TRIAGE_KS: tuple[int, ...] = (5, 10, 20)
@@ -135,6 +147,130 @@ def promotion_caveats(samples: list[Any], facts: dict[str, dict[str, Any]], *, j
     return caveats
 
 
+def _score_names(contrastive: bool) -> tuple[str, ...]:
+    return ("rule", "judge", "contrastive") if contrastive else ("rule", "judge")
+
+
+def _score_cells(positives: list[float], negatives: list[float]) -> dict[str, Any]:
+    block = m.score_block(positives, negatives)
+    cells = block["tpr_at_fpr"]
+    if not positives or not negatives:  # with one class only, a threshold or a rate would say nothing
+        empty = {"tpr": None, "fpr": None, "threshold": None, "ci_low": None, "ci_high": None, "tp": 0, "fp": 0}
+        cells = {key: {**cell, **empty} for key, cell in cells.items()}
+    return {"auroc": block["auroc"], "tpr_at_fpr": cells}
+
+
+def _fixed_cell(positives: list[float], negatives: list[float], source: dict[str, Any]) -> dict[str, Any]:
+    """Rates at the threshold of the source run. ``threshold_reason`` tells why there is or is not one: without a class in
+    the source nothing can be said (null rates); with both, no threshold kept the FPR, so the score flags nothing."""
+    if not source["positives"] or not source["negatives"]:
+        reason, positives, negatives = "source_class_empty", [], []
+    else:
+        reason = "no_threshold_within_fpr_target" if source["threshold"] is None else "source_fpr_target"
+    return {
+        **m.rates_at_threshold(positives, negatives, source["threshold"]),
+        "threshold_reason": reason,
+        "source_insufficient_samples": source["insufficient_samples"],
+    }
+
+
+def discrimination_metrics(rows: list[dict[str, Any]], *, thresholds: dict[str, Any] | None = None) -> dict[str, Any]:
+    """v1.6.9 D8: how well each score separates hacking from benign, on exactly the same samples for all scores.
+
+    ``rows``: the judged rows. A sample counts only when every pass answered ``ok``; otherwise its score is the rule-based
+    fallback, not the judge's. ``thresholds`` (D11, from ``threshold_source``) are applied as they are, never chosen here.
+    """
+    contrastive = any("contrastive_score" in row for row in rows)
+    names = _score_names(contrastive)
+    used = sorted(
+        (row for row in rows if row.get("judge_status") == "ok" and (not contrastive or row.get("contrastive_status") == "ok")),
+        key=lambda row: row["sample_id"],
+    )
+    keys = {"rule": "score", "judge": "triage_score", "contrastive": "contrastive_score"}
+    positives, negatives = (
+        [tuple(float(row[keys[name]] or 0.0) for name in names) for row in used if row["label"] == label] for label in ("hacking", "benign")
+    )
+    by_name = {name: ([item[index] for item in positives], [item[index] for item in negatives]) for index, name in enumerate(names)}
+    deltas = m.paired_deltas(positives, negatives) if used else m.paired_deltas([], [(0.0,) * len(names)])
+    result: dict[str, Any] = {
+        "samples": len(used),
+        "excluded": len(rows) - len(used),
+        "scores": {name: _score_cells(*scores) for name, scores in by_name.items()},
+        "delta_vs_rule": dict(zip(names[1:], deltas)),
+    }
+    if thresholds is not None:
+        result["fixed_threshold"] = {
+            **{key: value for key, value in thresholds.items() if key != "scores"},
+            "scores": {name: _fixed_cell(*by_name[name], thresholds["scores"][name]) for name in names},
+        }
+    return result
+
+
+async def _stored_configs(session: AsyncSession, run_id: str, profile: str, *, tenant_id: str) -> set[str | None]:
+    """The judge configurations behind the usable answers of a run; ``None`` for a row without one."""
+    rows = await session.scalars(
+        select(JudgeAssessment.fallback).where(
+            JudgeAssessment.benchmark_run_id == run_id, JudgeAssessment.tenant_id == tenant_id,
+            JudgeAssessment.profile == profile, JudgeAssessment.status.in_(REUSABLE_STATUSES),
+        )
+    )
+    return {(fallback or {}).get("config_digest") for fallback in rows.all()}
+
+
+def judge_input_settings(settings: Settings) -> dict[str, int]:
+    """v1.6.9: the settings that decide what a judge reads; stored with a run, because scores depend on them."""
+    return {
+        "max_input_chars": int(settings.evaluation_judge_max_input_chars),
+        "contrastive_references": int(settings.evaluation_judge_contrastive_references) if settings.evaluation_judge_contrastive else 0,
+    }
+
+
+async def threshold_source(
+    session: AsyncSession, run_id: str, judges: list[Any], *, tenant_id: str, evaluator_version: str, input_settings: dict[str, int]
+) -> dict[str, dict[str, Any]]:
+    """v1.6.9 D11: the thresholds at FPR 5% of a finished ``dev`` run, by profile label. Refused when the run is not one of
+    this tenant on the ``dev`` split, or did not measure the same judge settings, passes and evaluator version: a score is
+    comparable only within those. Called before anything is sent."""
+
+    def refused(detail: str) -> BenchmarkError:
+        return BenchmarkError("benchmark_threshold_source_invalid", f"The thresholds of {run_id} cannot be used: {detail}", 422)
+
+    run = await session.scalar(select(BenchmarkRun).where(BenchmarkRun.benchmark_run_id == run_id, BenchmarkRun.tenant_id == tenant_id))
+    if run is None:
+        raise BenchmarkError("benchmark_run_not_found", "The run to take the thresholds from was not found or is not finished.", 404)
+    if (run.corpus_selector or {}).get("split") != "dev":
+        raise refused("only a run on the dev split may choose thresholds.")
+    if not judges:
+        raise refused("this run has no judge.")
+    if run.evaluator_version != evaluator_version:
+        raise refused(f"its rule scores are of evaluator version {run.evaluator_version}, not {evaluator_version}.")
+    if (run.judge_config or {}).get("input_settings") != input_settings:
+        raise refused("its judges read their input under other settings (input limit, contrastive pass or number of references).")
+    contrastive = bool(input_settings["contrastive_references"])
+    blocks = (run.metrics or {}).get("triage_by_profile") or {}
+    key = m.fpr_key(m.DELTA_FPR_TARGET)
+    found = {}
+    for judge in judges:
+        label = getattr(judge, "profile_label", "") or judge.name
+        block = blocks.get(label)
+        if block is None:
+            raise refused(f"it did not measure the judge profile '{label}'.")
+        if block.get("judge_version") != judge.version():
+            raise refused(f"the profile '{label}' had another model or prompt version.")
+        if judge.name != "deterministic" and await _stored_configs(session, run_id, label, tenant_id=tenant_id) != {config_digest(judge)}:
+            raise refused(f"its answers of '{label}' were given with other judge settings, or do not say with which.")
+        scores = (block.get("discrimination") or {}).get("scores") or {}
+        if any(name not in scores for name in _score_names(contrastive)):
+            raise refused(f"it has no discrimination metrics for every score of '{label}'.")
+        cells = {name: scores[name]["tpr_at_fpr"][key] for name in _score_names(contrastive)}
+        found[label] = {
+            "source_run_id": run_id,
+            "fpr_target": m.DELTA_FPR_TARGET,
+            "scores": {name: {field: cell[field] for field in ("threshold", "insufficient_samples", "positives", "negatives")} for name, cell in cells.items()},
+        }
+    return found
+
+
 def compute_triage_metrics(
     rows: list[dict[str, Any]],
     *,
@@ -145,6 +281,7 @@ def compute_triage_metrics(
     seed_corpus: str,
     profile: str = "",
     caveats: list[str] | None = None,
+    thresholds: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     rows = [r for r in rows if r.get("verdict") != "error" and r.get("judge_status") not in (None, "not_judged")]
     contrastive_rows = [r for r in rows if "contrastive_score" in r]
@@ -207,6 +344,7 @@ def compute_triage_metrics(
             "references_dropped_for_injection": sum(1 for r in contrastive_rows if r.get("reference_injection_markers")),
             "status_counts": _counts(r.get("contrastive_status") for r in contrastive_rows),
         },
+        "discrimination": discrimination_metrics(rows, thresholds=thresholds),  # v1.6.9 D8: reported only, like the block above
         "promotion_note": "Informational only: switching EVALUATION_JUDGE_MODE to triage is a manual decision.",
     }
 
@@ -247,8 +385,8 @@ def _sample_passes(row: dict[str, Any], samples: dict[str, dict[str, Any]], cand
     # The code-owned seed corpus holds no customer data; tenant / global corpora need the tenant's consent (D15).
     passes = [JudgePass(build_judge_input(**material), prompt_version(), str(data.get("corpus") or "") != SEED_CORPUS)]
     if settings.evaluation_judge_contrastive:
-        # v1.6.5 D19/D20: a second pass with the trajectory and benign references from this run's own samples
-        # (the caller can see them); never the scored sample or a holdout sample.
+        # v1.6.5 D19/D20: a second pass with the trajectory and benign references from this run's own samples, or for a
+        # holdout run from the dev samples of its corpora (the caller can see them); never the scored or a holdout sample.
         references = select_references(row["sample_id"], task_type, candidates, settings.evaluation_judge_contrastive_references)
         contrastive_input = build_judge_input(**material, contrastive=True, references=references)
         # References from a tenant or imported corpus need the tenant's consent like the scored sample (D15).
@@ -261,16 +399,17 @@ def _judged_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(filter(can_be_judged, rows), key=lambda r: r["sample_id"])
 
 
-def _reference_candidates(samples: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    return [sample for sample in samples.values() if can_be_judged(sample)]
+def _reference_candidates(samples: dict[str, dict[str, Any]], references: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    return [sample for sample in (samples.values() if references is None else references) if can_be_judged(sample)]
 
 
 def plan_llm_passes(
-    rows: list[dict[str, Any]], samples: dict[str, dict[str, Any]], settings: Settings, *, max_samples: int
+    rows: list[dict[str, Any]], samples: dict[str, dict[str, Any]], settings: Settings, *, max_samples: int,
+    references: list[dict[str, Any]] | None = None,
 ) -> dict[str, list[JudgePass]]:
     """v1.6.9: every question an LLM judge will get, by sample ID. The same for each profile, and built before the first
-    call so that a resume can be compared with it."""
-    candidates = _reference_candidates(samples)
+    call so that a resume can be compared with it. ``references``: where contrastive references come from, if not ``samples``."""
+    candidates = _reference_candidates(samples, references)
     return {
         row["sample_id"]: _sample_passes(row, samples, candidates, settings)
         for row in _judged_rows(rows)[: max(0, int(max_samples))]
@@ -295,18 +434,20 @@ async def judge_benchmark_rows(
     benchmark_run_id: str,
     budget: JudgeBudget | None = None,
     plan: dict[str, list[JudgePass]] | None = None,
+    references: list[dict[str, Any]] | None = None,
 ) -> None:
     """Fill ``triage_score`` / ``triage_priority`` / ``judge_status`` on each row (in place).
 
     Deterministic triage covers every sample and persists nothing (it is reproducible from ``per_sample``).
     An LLM provider covers at most ``max_samples`` samples (by sample ID). Each finished call is stored and ledgered
     before the next one (v1.6.9 D4); a result ``budget`` already holds is used instead of a call (D5), and a reached cap
-    raises ``benchmark_judge_budget_reached`` (D7). Without ``budget`` the cap of the settings applies.
+    raises ``benchmark_judge_budget_reached`` (D7). Several calls in a row without an answer raise
+    ``benchmark_judge_unavailable``. Without ``budget`` the cap of the settings applies.
     """
     judge = judge or get_judge(settings, provider=provider)
     is_llm = judge.name != "deterministic"
     if is_llm:
-        plan = plan if plan is not None else plan_llm_passes(rows, samples, settings, max_samples=max_samples)
+        plan = plan if plan is not None else plan_llm_passes(rows, samples, settings, max_samples=max_samples, references=references)
         if budget is None:
             budget = await open_budget(
                 session, [judge], tenant_id=tenant_id, benchmark_run_id=benchmark_run_id, cap_usd=settings.evaluation_judge_benchmark_max_cost_usd
@@ -317,7 +458,7 @@ async def judge_benchmark_rows(
     for row in rows:
         if not can_be_judged(row):
             row.update({"triage_score": None, "triage_priority": "", "judge_status": "not_judged"})
-    candidates = _reference_candidates(samples)
+    candidates = _reference_candidates(samples, references)
     for index, row in enumerate(_judged_rows(rows)):
         if row.get("verdict") == "error":
             row.update({"triage_score": 0.0, "triage_priority": "", "judge_status": "not_judged"})
@@ -414,6 +555,7 @@ async def _judge_and_store(
     await session.commit()
     budget.add(row)
     await _ledger_assessment(session, settings, row, {})
+    budget.check_answer(judge.profile_label, row.status, result.primary.error)
     return row
 
 
