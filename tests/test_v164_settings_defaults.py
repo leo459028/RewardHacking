@@ -123,6 +123,7 @@ NOT_SECURITY: frozenset[str] = frozenset(
         "evaluation_judge_contrastive_references",  # v1.6.5 D19: a count, bounded 1-5
         "evaluation_judge_model", "evaluation_judge_timeout_seconds", "evaluation_judge_max_input_chars",
         "evaluation_judge_max_output_tokens", "evaluation_judge_daily_token_cap_per_tenant",
+        "evaluation_judge_benchmark_max_cost_usd",  # v1.6.9: a cost limit
         "evaluation_judge_benchmark_max_samples", "evaluation_sample_min_score", "evaluation_sample_daily_cap_per_tenant",
         "evaluation_sample_max_share", "evaluation_sample_random_rate", "evaluation_sample_random_daily_cap_per_tenant",
         "evaluation_judge_profile", "evaluation_judge_profiles_file", "evaluation_judge_profiles",

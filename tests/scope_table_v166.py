@@ -425,6 +425,8 @@ ROWS: tuple[Row, ...] = (
             test=_matrix("GET /v1/benchmark/runs")),
     _tenant("POST /v1/benchmark/runs", TA, "write", BODY, "handler", branches=(_LLM_BRANCH,),
             test=_matrix("POST /v1/benchmark/runs")),
+    _tenant("GET /v1/benchmark/judge-progress", RV, "read", QUERY, "filter",
+            test=_matrix("GET /v1/benchmark/judge-progress")),
     _tenant("GET /v1/benchmark/runs/{benchmark_run_id}", RV, "read", RESOURCE, "handler",
             test=_matrix("GET /v1/benchmark/runs/{benchmark_run_id}")),
     _tenant("GET /v1/benchmark/runs/{benchmark_run_id}/export", RV, "read", RESOURCE, "handler",

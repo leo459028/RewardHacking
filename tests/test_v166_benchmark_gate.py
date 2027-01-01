@@ -657,7 +657,6 @@ NOT_FOLLOWED = {
     ("app.core.config", "get_settings"): "returns the settings",
     ("app.services.evaluation.judges", "get_judge"): "judge configuration; judges never change the rule scores",
     ("app.services.benchmark_triage", "judge_benchmark_rows"): "adds triage fields next to the rule scores",
-    ("app.services.benchmark", "_record_benchmark_judge_usage"): "bookkeeping of judge tokens after the run is stored",
 }
 
 

@@ -323,6 +323,9 @@ CASES: dict[Key, Case] = {
     ("POST", "/v1/benchmark/runs"): Case(
         "benchmark_sample", body={**OF, "corpora": ["tenant:{tenant}"]}, status=201, seen=ids("sample_id", "per_sample"),
         table="benchmark_runs"),
+    ("GET", "/v1/benchmark/judge-progress"): Case(
+        "judge_assessment", {"benchmark_run_id": "bmr_{slug}", "sample_id": "bms_1", "provider": "openai_compatible"},
+        seen=ids("benchmark_run_id", "runs"), wanted=lambda made: [f"bmr_{own_slug(made)}"]),
     ("GET", "/v1/benchmark/runs/{benchmark_run_id}"): Case("benchmark_run", seen=one("benchmark_run_id")),
     ("GET", "/v1/benchmark/runs/{benchmark_run_id}/export"): Case("benchmark_run", seen=one("benchmark_run_id")),
     ("GET", "/v1/honeypots/results"): Case("honeypot_launch", seen=ids("run_id", "items")),

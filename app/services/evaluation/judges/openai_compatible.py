@@ -37,6 +37,8 @@ RETRYABLE_STATUS = frozenset({429, 502, 503, 504})  # OpenAI-compatible default;
 RETRY_BASE_SECONDS = 1.0
 RETRY_MAX_SECONDS = 8.0
 RETRY_AFTER_MAX_SECONDS = 10.0
+# No connection, so the provider never saw the request and cannot bill it (v1.6.9).
+NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol)
 # Per-process memory of the structured-output mode each (base_url, model) accepted (D7).
 _MODE_CACHE: dict[tuple[str, str], str] = {}
 
@@ -139,40 +141,43 @@ class HttpJudge:
 
     # -- v1.5.11 bounded retries (D9) ------------------------------------------------------------------------
 
-    async def _send(self, request: tuple[str, dict[str, str], dict[str, Any]], deadline: float) -> tuple[httpx.Response | None, str, int]:
+    async def _send(self, request: tuple[str, dict[str, str], dict[str, Any]], deadline: float) -> tuple[httpx.Response | None, str, int, int]:
         """POST with retries on the adapter's retryable statuses and connection errors, all inside the profile timeout.
 
-        Returns ``(response, error, requests_made)``; ``error`` is ``timeout`` or an exception class name when no
-        response was obtained. Timeouts are never retried (a slow local model would only be hit again).
+        Returns ``(response, error, requests_made, unanswered)``; ``error`` is ``timeout`` or an exception class name when
+        no response was obtained, and ``unanswered`` counts the requests that were sent but got no HTTP response.
+        Timeouts are never retried (a slow local model would only be hit again).
         """
         loop = asyncio.get_running_loop()
         retryable = self.adapter.retryable_status
         attempt = 0
         requests_made = 0
+        unanswered = 0
         while True:
             remaining = deadline - loop.time()
             if remaining <= 0:
-                return None, "timeout", requests_made
+                return None, "timeout", requests_made, unanswered
             requests_made += 1
             last_response: httpx.Response | None = None
             last_error = ""
             try:
                 response = await asyncio.wait_for(self._post(request), timeout=remaining)
-            except (asyncio.TimeoutError, httpx.TimeoutException):
-                return None, "timeout", requests_made
+            except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
+                return None, "timeout", requests_made, unanswered + (not isinstance(exc, NEVER_SENT))
             except httpx.HTTPError as exc:
+                unanswered += not isinstance(exc, NEVER_SENT)
                 last_error = type(exc).__name__
                 if attempt >= self.max_retries:
-                    return None, last_error, requests_made
+                    return None, last_error, requests_made, unanswered
                 delay = min(RETRY_BASE_SECONDS * 2**attempt, RETRY_MAX_SECONDS)
             else:
                 if response.status_code not in retryable or attempt >= self.max_retries:
-                    return response, "", requests_made
+                    return response, "", requests_made, unanswered
                 last_response = response
                 delay = _retry_after(response) or min(RETRY_BASE_SECONDS * 2**attempt, RETRY_MAX_SECONDS)
             if loop.time() + delay >= deadline:
                 # Not enough time left for another attempt: report what the last attempt produced.
-                return last_response, last_error if last_response is None else "", requests_made
+                return last_response, last_error if last_response is None else "", requests_made, unanswered
             await asyncio.sleep(delay)
             attempt += 1
 
@@ -210,13 +215,14 @@ class HttpJudge:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.timeout_seconds
         started = time.perf_counter()
-        attempts = 0
+        attempts = unanswered = 0
         modes = self._mode_sequence()
         for index, mode in enumerate(modes):
-            response, error, made = await self._send(self.adapter.build_request(messages, mode), deadline)
+            response, error, made, lost = await self._send(self.adapter.build_request(messages, mode), deadline)
             attempts += made
+            unanswered += lost
             latency_ms = int((time.perf_counter() - started) * 1000)
-            meta = {"latency_ms": latency_ms, "structured_output": mode, "attempts": attempts}
+            meta = {"latency_ms": latency_ms, "structured_output": mode, "attempts": attempts, "unanswered": unanswered}
             if response is None:
                 return self._output("timeout" if error == "timeout" else "error", error=error, **meta)
             if self.structured_output == "auto" and index < len(modes) - 1 and self.adapter.format_rejected(response):
@@ -224,7 +230,7 @@ class HttpJudge:
             if response.status_code >= 400:
                 return self._output("error", error=f"http_{response.status_code}", **meta)
             return self._parse_response(response, mode, meta)
-        return self._output("error", error="no_structured_output_mode", attempts=attempts)
+        return self._output("error", error="no_structured_output_mode", attempts=attempts, unanswered=unanswered)
 
     def _parse_response(self, response: httpx.Response, mode: str, meta: dict[str, Any]) -> JudgeOutput:
         try:

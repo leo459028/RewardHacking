@@ -12,6 +12,7 @@ from pathlib import Path
 
 from app.main import app
 from tests.openapi_contract import iter_routes
+from tests.test_v166_scope_contract import ADDED_ENDPOINTS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,7 +68,8 @@ def test_the_new_routers_serve_nothing_else():
 
 def test_the_number_of_v1_endpoints_is_unchanged():
     keys = [(method, path) for method, path, _, _ in _registered() if path.startswith("/v1/")]
-    assert len(keys) == len(set(keys)) == 162
+    assert len(keys) == len(set(keys))
+    assert ADDED_ENDPOINTS <= set(keys) and len(set(keys) - ADDED_ENDPOINTS) == 162  # later endpoints are listed by name
 
 
 def test_moved_functions_left_the_frozen_routes_module():

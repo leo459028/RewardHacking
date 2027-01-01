@@ -957,11 +957,13 @@ def test_internal_hosts_are_exact_and_external_can_only_be_forced():
     assert built.is_external is False
 
 
-def test_seed_benchmark_with_external_profile_needs_no_tenant_consent(session_factory, monkeypatch):
+def test_seed_benchmark_with_external_profile_needs_no_tenant_consent(client, session_factory, monkeypatch):
     from app.services import benchmark as bench
 
     monkeypatch.setenv("GEMINI_TEST_API_KEY", "gemini-test-key-placeholder")
     calls = _use_profiles(monkeypatch, {"gemini-t": CLOUD_PROFILE}, "gemini-t", lambda body: _content(json.dumps(GOOD)), allow_external=True)
+    for token_type in ("input", "output"):  # v1.6.9: an external judge needs both prices
+        _price(client, "google", "gemini-judge-test", token_type, "1")
     run = _db(
         session_factory,
         lambda s: bench.run_benchmark(s, tenant_id="default", settings=get_settings(), judge_provider="openai_compatible", max_judge_samples=2),
