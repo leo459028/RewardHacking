@@ -2635,12 +2635,12 @@ def run_manual_test_suite(
         assert "api_auth_enabled" in ops_html and "env_created_api_keys" in ops_html and "unattributed_api_keys" in ops_html  # v1.6.3
         assert "dashboard_csrf_secret" in ops_html and "sandbox_verify_sample_secret" in ops_html and "default_database_password" in ops_html  # v1.6.4
         release_ver = page.input_value('input[name="release_version"]')
-        assert release_ver == "v1.6.8"
+        assert release_ver == "v1.6.9"
 
         page.select_option('select[name="evidence_type"]', "safety_regression")
         page.select_option('select[name="status"]', "pass")
         page.fill('input[name="reference_url"]', "docs/manual_test.md")
-        page.fill('textarea[name="summary"]', "Completed full browser E2E manual_test.md suite for v1.6.8")
+        page.fill('textarea[name="summary"]', "Completed full browser E2E manual_test.md suite for v1.6.9")
         page.click('button:has-text("Save Evidence")')
         page.wait_for_load_state("networkidle")
         page.goto(f"{base_url}/dashboard/operations")
@@ -2648,9 +2648,9 @@ def run_manual_test_suite(
         page.click('button:has-text("Create Release Gate Snapshot")')
         page.wait_for_load_state("networkidle")
         page.goto(f"{base_url}/dashboard/operations")
-        assert "v1.6.8" in page.content()
+        assert "v1.6.9" in page.content()
         assert set(re.findall(r"gate_[0-9a-f]{12}", page.content())) - gates_before, "the release gate snapshot was not stored"
-        print("[Scenario 4.3] Operations evidence saved & v1.6.8 Release Gate snapshot created via browser")
+        print("[Scenario 4.3] Operations evidence saved & v1.6.9 Release Gate snapshot created via browser")
 
         # 6. Check all primary navigation tabs for 0E-8 and HTTP 200
         nav_routes = [

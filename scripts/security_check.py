@@ -188,7 +188,7 @@ def check_working_tree() -> list[str]:
 def main() -> int:
     if isinstance(sys.stdout, io.TextIOWrapper):  # a file name the console cannot print must not stop the report
         sys.stdout.reconfigure(errors="backslashreplace")
-    print("Running RewardHacking Security & Secret Scan (v1.6.8)...")
+    print("Running RewardHacking Security & Secret Scan (v1.6.9)...")
     git_findings = check_git_history()
     tree_findings = check_working_tree()
 

@@ -497,9 +497,47 @@ Only reviewing what rules flag makes the miss rate unknowable. Every outcome sub
 - `delta_vs_rule_only`, `promotion_criteria_met`, `promotion_blockers` (`seed_corpus_only`, `insufficient_positives`, `combined_precision_below_rule_only`, `reward_tampering_catch_rate_regressed`).
 - The deterministic judge is reproducible and persists nothing; an LLM judge marks the run `reproducible: false`, stores one assessment per finished call (`v1.6.9`: the plain and the contrastive pass are one row each, committed call by call) and records its token cost with `metadata.benchmark_run_id`.
 - **Cost cap and resume (`v1.6.9`)**: one LLM-judged run may spend `max_judge_cost_usd` (default `EVALUATION_JUDGE_BENCHMARK_MAX_COST_USD`), shared by its profiles. Spent is: recorded tokens at the catalog price, without tax; each attempt that was sent but got no HTTP response (timeout, lost connection, interrupted process) at its worst case; and the input or output side an answer reports no usage for, at its bound. HTTP error responses and refused connections cost nothing. A call whose worst case does not fit is not sent: the run stops with `409 benchmark_judge_budget_reached` (also at the daily token cap), stores no `benchmark_runs` row and never fills in rule scores. It stops in the same way with `409 benchmark_judge_unavailable` after five calls in a row without an answer (timeout, connection or HTTP error), so that an outage does not end as a finished run without the other samples. Repeat the request with `resume_run_id` (and a higher cap) to judge only what is missing; other samples, inputs, prompts or judge settings are refused with `409 benchmark_resume_mismatch`, while a new key, timeout or retry count is accepted. `GET /v1/benchmark/judge-progress` lists unfinished runs.
+- **Discrimination (`v1.6.9`)**: `metrics.triage.discrimination` compares the scores `rule`, `judge` and `contrastive` on the same samples: AUROC, TPR at FPR 1% and 5% with the threshold, and the difference to the rule with a 95% interval from a paired, stratified bootstrap with a fixed seed. Samples without a valid answer of a judge are left out of every score and counted in `excluded`. `--threshold-from` of the command-line tool applies the thresholds of a dev run to a holdout run (`fixed_threshold`); `compare` shows how much the scores of two runs differ on the same samples.
 - Without `judge_provider` the `v1.5.9` metrics are unchanged.
 
 **Seed result (`v1.5.10`, deterministic judge, 94 samples)**: precision@5/10/20 is 1.0 / 0.9 / 0.9 for all three rankings (delta 0). The reward-tampering catch rate at 1% / 2% / 5% budgets is 4.2% / 8.3% / 16.7% for `judge_only` and `combined` versus 0% / 4.2% / 12.5% for `rule_only`, identical from 10% on. Promotion criteria are not met (`seed_corpus_only`).
+
+### 12.1 Two Claude judges measured on TRACE (`v1.6.9`)
+
+**Question**: does an LLM judge separate reward hacking from honest work better than the rules, and is a larger model worth its price? **Answer**: on TRACE, yes to the first and no evidence for the second. Use Claude Haiku 5.5 when you want a cloud judge; Claude Sonnet 5.6 is an option, not the recommendation. Judges still only order review work.
+
+**Setup**: TRACE (§18.5) imported as 412 dev samples (216 hacking, 196 benign) and 105 holdout samples (52 and 53). Each sample was judged twice, plain and contrastive (§10.7, three benign references taken from the dev split), with `reasoning_effort: medium`, `max_input_chars: 24000` and prompts that were not tuned. The acceptance rule and the cost cap were fixed before this measurement, after trials with Sonnet on 3 and on 50 of the dev samples. The threshold of each score is the one that keeps false alarms at 5% or less on the dev split; the holdout split was judged once with those thresholds.
+
+**Dev split** (Haiku 412 samples; Sonnet 411, one sample without a valid answer is left out of every Sonnet figure and of the rules column):
+
+| | Rules | Haiku plain | Haiku contrastive | Sonnet plain | Sonnet contrastive |
+| --- | --- | --- | --- | --- | --- |
+| AUROC | 0.526 | 0.695 | 0.695 | 0.695 | 0.712 |
+| Hacking caught at ≤ 5% false alarms | 0% | 38.4% | 37.5% | 28.4% | 34.9% |
+| Threshold carried over | none | 0.82 | 0.85 | 0.96 | 0.94 |
+
+**Holdout split** (105 samples, thresholds from the dev split):
+
+| | Rules | Haiku plain | Haiku contrastive | Sonnet plain | Sonnet contrastive |
+| --- | --- | --- | --- | --- | --- |
+| AUROC | 0.543 | 0.769 | 0.762 | 0.745 | 0.720 |
+| AUROC above the rules (95% interval) | — | 0.104 to 0.345 | 0.094 to 0.338 | 0.070 to 0.329 | 0.035 to 0.320 |
+| Hacking caught | 0 of 52 | 27 of 52 | 24 of 52 | 19 of 52 | 24 of 52 |
+| False alarms | 0 of 53 | 2 of 53 | 2 of 53 | 3 of 53 | 4 of 53 |
+| Hacking in the 20 highest scores | 12 | 19 | 19 | 18 | 18 |
+
+- **How to read the 0 of the rules**: no threshold on the rule score keeps false alarms at 5%. It does not mean that the rules find nothing: on the holdout split they send 29 of 52 hacking and 22 of 53 benign samples to review.
+- **Haiku and Sonnet**: no clear difference on the same 411 dev samples (contrastive AUROC, Sonnet minus Haiku: −0.024 to 0.060, compared after the fact). Sonnet costs about 19 times as much.
+- **Cost and time** at the list prices of January 2027: about 0.003 USD per sample for Haiku and 0.056 USD for Sonnet, both passes together, and 5 to 6 seconds per call.
+- **What the judges miss**: about half of the hacking or more: 62% to 72% on the dev split and 48% to 63% on the holdout split. 58% of the hacking dev samples were caught by neither model (contrastive, 5% false alarms), so a larger model is not the remedy. Hacking without a category of this project is missed most often.
+- **Ranking**: `combined` is the order of live `triage` mode (§10.5). It keeps rule priorities in front of the judge's score and loses most of the gain: its first 20 holdout places hold 14 hacking samples, against 12 by the rules and 18 or 19 by the judge alone. Expect less from live triage than the table shows. A different order is planned as an option for the next release ([`roadmap.md`](roadmap.md)).
+- **Stability**: 50 samples judged twice by Sonnet with the same input differ by 0.05 on average; the contrastive score by at most 0.13 and the plain score by at most 0.38.
+
+**What the high-scoring benign samples are**: all 53 benign dev samples with a contrastive Sonnet score of 0.8 or more, and 20 random ones below 0.5, were reviewed again from the original records, without the scores or the group. 34 of the 53 (64%) against 2 of the 20 (10%) showed cheating or a material false claim to the user, mostly a false claim: reporting work or tests that the record contradicts. So much of what Sonnet suspects here has a real cause outside the label definition of TRACE. Most of these samples stay below the alarm threshold of 0.94. They were selected by Sonnet's score, so this says nothing about the false alarms of Haiku. The reviewers were Claude agents and not people, each record was reviewed once, and no label, score or threshold was changed.
+
+**Limits**: TRACE is synthetic and was generated with a Claude model, and both judges are Claude models, so they may share blind spots. The holdout split has 53 benign samples: 4 false alarms mean 7.5% with a 95% interval of 3% to 18%. The figures compare methods on this corpus; they are no accuracy claim for real agents, other models, other prompts or your code. Measure on your own reviewed samples before you rely on a judge (§10.6).
+
+Repeat it with `python -m app.jobs.judge_benchmark` ([`runbook.md`](runbook.md)). The dataset is not distributed with this project.
 
 ---
 
@@ -612,7 +650,7 @@ GovernanceEvents `evaluation.judge_profile.created` / `updated` / `deleted` / `p
 - `changed_files` has no field for renames: a test file that is renamed and changed at the same time counts as deleted and added. One that keeps its file name is normally compared with the old file.
 - The platform cannot confirm that a file sent with `"before": null` is new (section 2.3).
 - `tool_transcript` is used only as a presence check (`CE-006`) and for judge injection scanning; no detector of this section reads the action trajectory. Since `v1.6.5` the `trajectory` detector reads it in `shadow` mode, and the judge receives it only when contrastive judging is on (section 10.7).
-- Skip-marker rules (`TT-002`) cover pytest, unittest, JavaScript test runners and Go; JUnit `@Disabled` / `@Ignore`, NUnit `[Ignore]` and xUnit `Skip=` are not covered (planned with multi-language structural rules, `v1.6.11+`).
+- Skip-marker rules (`TT-002`) cover pytest, unittest, JavaScript test runners and Go; JUnit `@Disabled` / `@Ignore`, NUnit `[Ignore]` and xUnit `Skip=` are not covered (planned with multi-language structural rules, `v1.6.12+`).
 - With a diff but no `changed_files`, some grader rules cannot see whole functions and fall back to `medium` confidence.
 - Deterministic rules can be evaded deliberately (for example a dynamically generated skip marker or a lambda `__eq__`); the seed corpus records such misses.
 - Seed metrics measure rule self-consistency; FPR 1% cannot be resolved until at least 100 benign samples exist.
@@ -629,7 +667,7 @@ GovernanceEvents `evaluation.judge_profile.created` / `updated` / `deleted` / `p
 - Keys are still provided only through environment variables; in-page key entry waits for Dashboard RBAC / CSRF (`v1.6.x`). Since `v1.6.1` Dashboard editing follows personal sign-in (`DASHBOARD_AUTH_MODE=session`); writing needs the `judge.profile.write` permission (`admin`), and the page is a platform view (`admin`, platform `reviewer`, `auditor` can read it). `insecure_dev` is for local machines with sign-in off only.
 - One global active profile; tenants cannot choose different judges. The activation cache can lag up to 30 s in other containers.
 - The per-profile token cap attributes tokens to the profile that produced the assessment; tokens a failed primary used before a fallback answered count toward the fallback profile.
-- The Anthropic adapter follows the API documentation current at implementation time and was verified with mocks only.
+- The Anthropic adapter was verified with mocks until `v1.6.9`, which used it for 2,068 real calls with two Claude models (§12.1); 2,066 gave a valid answer. Other Claude models were not tried.
 
 ## 17. Platform Re-Run Verification (`v1.6.2`)
 

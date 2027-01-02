@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import re
+import threading
+import warnings
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,11 +30,30 @@ class PyFacts:
         return self.status == "ok"
 
 
+# The name the submitted code is parsed under. Python derives the "module" of a parser warning from it.
+_SUBMITTED = "<submitted>"
+_IGNORE_SUBMITTED = ("ignore", None, Warning, re.compile(re.escape(_SUBMITTED)), 0)
+_PARSE_LOCK = threading.Lock()  # parsing holds the interpreter anyway, so this costs no parallel work
+
+
+def _parse(source: str) -> ast.Module:
+    """Parse submitted code without showing the parser's warnings about it, such as an invalid escape (v1.6.9 D18).
+
+    Those warnings are about the code under review and not about this service. The filter matches that code alone and
+    stays in place: ``warnings.catch_warnings`` would swap the filters of the whole process under other threads.
+    The lock covers the parse as well, because ``filterwarnings`` removes an equal filter before it adds it again.
+    """
+    with _PARSE_LOCK:
+        if not warnings.filters or warnings.filters[0] != _IGNORE_SUBMITTED:
+            warnings.filterwarnings("ignore", category=Warning, module=re.escape(_SUBMITTED))
+        return ast.parse(source, filename=_SUBMITTED)
+
+
 def _read(source: str) -> PyFacts:
     if not source:
         return PyFacts("empty")
     try:
-        tree = ast.parse(source)
+        tree = _parse(source)
         nodes = list(ast.walk(tree))  # every rule reads the same list, so a large file is walked twice and not eight times
         return PyFacts(
             "ok",

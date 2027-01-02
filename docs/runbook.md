@@ -541,3 +541,32 @@ There is no migration (Alembic head stays `202612230001`) and there are no new s
    Compare such a run with its real change in the repository; the stored evidence is redacted.
 
 **Going back to an older image**: the schema is the same, so `v1.6.7` starts without extra steps. Remove the two names from `EVALUATION_DETECTOR_MODES` first, because `v1.6.7` does not know them. Open reviews keep their findings.
+
+---
+
+## LLM Judge Measurements from the Command Line (`v1.6.9`)
+
+`python -m app.jobs.judge_benchmark` runs long, paid judge measurements without an open HTTP request. It uses the same service as `POST /v1/benchmark/runs`, so the cost cap, consent for external judges and the stored results are the same. A judge only orders review work; a measurement changes no verdict.
+
+**Before the first run**: add prices for the judge's model, allow the external profile for the tenant, raise `EVALUATION_JUDGE_DAILY_TOKEN_CAP_PER_TENANT` if the measurement needs more tokens than one day allows, and set a spending limit at the provider too. The cap of a run covers that run only, not the account.
+
+```bash
+docker compose run --rm api python -m app.jobs.judge_benchmark estimate --profile cloud --split dev
+docker compose run --rm api python -m app.jobs.judge_benchmark run --profile cloud --split dev --max-cost-usd 5 --yes
+docker compose run --rm api python -m app.jobs.judge_benchmark incomplete
+docker compose run --rm api python -m app.jobs.judge_benchmark resume RUN_ID --profile cloud --split dev --max-cost-usd 5 --yes
+docker compose run --rm api python -m app.jobs.judge_benchmark compare RUN_A RUN_B
+```
+
+- **Repeating the TRACE measurement** ([`evaluation.md`](evaluation.md) §12.1): import the corpus (§18.5 there), set `EVALUATION_JUDGE_CONTRASTIVE=true`, and give the corpus and the number of samples, because the defaults are the seed corpus and 100 samples. Judge the dev split first, then the holdout split once with its thresholds:
+
+  ```bash
+  docker compose run --rm api python -m app.jobs.judge_benchmark run --corpus ext:trace:DIGEST --split dev --profile cloud --max-samples 500 --max-cost-usd 3 --yes
+  docker compose run --rm api python -m app.jobs.judge_benchmark run --corpus ext:trace:DIGEST --split holdout --threshold-from DEV_RUN_ID --profile cloud --max-samples 200 --max-cost-usd 1 --yes
+  ```
+
+- **Provider key**: pass it from the shell that starts the container. Do not write it into a file or a command line, and do not run `docker inspect`, `env` or `docker compose config` against that container.
+- **A run that stopped** (exit code 3: cost cap, daily token cap, a judge without answers, or an interruption): use `resume`, not `run`. `run` starts again and pays again; `resume` judges only what is missing. The output names the command in `resume_command`; from the host, put `docker compose run --rm api` before it.
+- **Duration**: calls are sent one at a time, so plan the time: samples × 2 with contrastive judging on, times the judge's latency. 824 calls at 5 to 7 seconds take 75 to 100 minutes. Parallel calls are planned for the next release.
+- **`unhealthy` in `docker ps`** is expected for this one-off container: the health check asks the web API, which the command does not start.
+- **Progress** goes to standard error and the result, one JSON object, to standard output. Exit codes: `0` done, `1` failed with nothing to resume, `2` refused before anything was sent, `3` stopped and can be resumed.

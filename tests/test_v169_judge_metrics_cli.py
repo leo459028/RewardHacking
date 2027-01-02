@@ -14,6 +14,7 @@ import shlex
 import signal
 import time
 from decimal import Decimal
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -229,8 +230,13 @@ def test_a_finished_run_reports_progress_and_a_summary(session_factory, backend,
     p2._env(monkeypatch, {"cloud": {**p2.CLOUD, "api_key_env": "V169_CLI_API_KEY"}, "local": p2.LOCAL})
     code, payload, err = run_cli("run", *CLOUD_RUN, "--profile", "local", "--max-samples", "25", "--split", "dev")
     assert code == 0 and payload["finished"] and payload["split"] == "dev"
-    progress = [line.split(",")[0] for line in err.splitlines() if line.startswith("progress")]
-    assert progress == [f"progress {name}: {count}/25 samples" for name in ("cloud", "local") for count in (10, 20, 25)]
+    progress = [line.split(" | ") for line in err.splitlines() if line.startswith("progress")]
+    assert [line[0] for line in progress] == [
+        f"progress {name}: {count}/25 samples judged" for name in ("cloud", "local") for count in (10, 20, 25)
+    ]
+    assert {line[1] for line in progress} == {"0 failed calls"}
+    assert all(re.fullmatch(r"\d+\.\d+ USD spent", line[2]) for line in progress)  # v1.6.9 D19
+    assert "Only if this run stops, continue it with" in err
     assert f"{format_decimal_plain(25 * p2.CALL_COST)} USD spent" in err and payload["benchmark_run_id"] in err
     block = payload["profiles"]["cloud"]
     assert Decimal(block["cost_usd"]) == 25 * p2.CALL_COST and block["compared_samples"] == 25 and block["judge_status_counts"] == {"ok": 25}
@@ -521,7 +527,7 @@ def test_a_resume_shows_an_adopted_row_once_after_its_ledger_entry(session_facto
 
     p2._db(session_factory, unledger)
     code, payload, err = run_cli("resume", run_id, *CLOUD_RUN, "--max-samples", "4")
-    assert code == 0 and f", {payload['profiles']['cloud']['cost_usd']} USD spent" in err.splitlines()[-1]
+    assert code == 0 and f"| {payload['profiles']['cloud']['cost_usd']} USD spent" in err.splitlines()[-1]
 
 
 def test_a_source_without_a_usable_threshold_flags_nothing(session_factory):
@@ -612,3 +618,16 @@ def test_references_of_a_holdout_run_from_a_tenant_corpus_need_consent():
     settings = get_settings().model_copy(update={"evaluation_judge_contrastive": True})
     plan = bt.plan_llm_passes([{"sample_id": "h", "corpus": bench.SEED_CORPUS}], {"h": sample}, settings, max_samples=5, references=[own])
     assert [item.needs_consent for item in plan["h"]] == [False, True]
+
+
+@pytest.mark.parametrize(("spent", "shown"), [("0.4148549", "0.41"), ("22.9", "22.90"), ("0.0056", "0.0056")])
+def test_the_progress_line_reads_plainly(spent, shown, capsys):
+    """v1.6.9 D19: no double negative, and cents from ten cents on."""
+    chosen = SimpleNamespace(
+        plan={f"bms_{n}": [SimpleNamespace(prompt_version="p")] for n in range(10)},
+        budget=SimpleNamespace(total=Decimal(spent), add=lambda row: None, prices={"cloud": None}),
+    )
+    watcher = cli.Progress(None, None, chosen=chosen, run_id="bmr_1", started=True, _reported={"cloud": 0})
+    for n in range(10):
+        watcher._stored(JudgeAssessment(assessment_id=f"jdg_{n}", sample_id=f"bms_{n}", profile="cloud", prompt_version="p", status="ok"))
+    assert capsys.readouterr().err.strip() == f"progress cloud: 10/10 samples judged | 0 failed calls | {shown} USD spent"

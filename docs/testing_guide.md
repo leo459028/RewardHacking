@@ -1,6 +1,6 @@
 # Testing Guide & Red-Team Corpus
 
-> **Testing Baseline**: `v1.6.8`
+> **Testing Baseline**: `v1.6.9`
 > **Test Suite**: `pytest`  
 > **Linter**: `ruff`
 
@@ -147,7 +147,11 @@ Facts that drifted once are now checked. In pytest: every variable in [`configur
 | `tests/test_v168_source_leak.py` | `v1.6.8`: a fake key in the submitted text appears in no answer, page, stored row, event, span or log; only one module reads the unredacted view. |
 | `tests/test_v168_source_limits.py` / `tests/test_v168_never_more_lenient.py` / `tests/test_v168_modes.py` | `v1.6.8`: work limits counted while the detectors run, findings of the older detectors unchanged on random input, and every combination of detector modes with the reason of the review. |
 | `tests/test_v168_submitted_corpus.py` / `tests/test_v168_alert_causes.py` | `v1.6.8` corpus `seed-v1.6.8-submitted` in each mode, kept out of the readiness gate and the judge promotion; the alert causes of a benchmark run. |
-| `tests/test_v168_release.py` | `v1.6.8` release: exact version anchors, the release documents and upgrade notes, the default modes, Known Boundary 20, and Scenario 28. |
+| `tests/test_v168_release.py` | `v1.6.8` release (history since `v1.6.9`): the upgrade notes, the default modes, Known Boundary 20, and Scenario 28. |
+| `tests/test_v169_secret_scan.py` | `v1.6.9`: Anthropic keys are refused by the scan and by a real commit, and no output shows the line. |
+| `tests/test_v169_judge_budget_resume.py` / `tests/test_v169_judge_metrics_cli.py` / `tests/test_v169_benchmark_dashboard.py` | `v1.6.9` judged benchmark runs: cost cap, storage per call, resume, discrimination metrics, the command-line tool and the page. No real judge is called. |
+| `tests/test_v169_parser_warnings.py` | `v1.6.9`: Python's warnings about submitted code are not shown, with the same facts read and in several threads. |
+| `tests/test_v169_release.py` | `v1.6.9` release: exact version anchors, the release documents, the published measurement with its limits, and no internal detail in public documents. |
 | `tests/test_v168_docs_only_ci.py` | Which changes let CI skip its long steps, on real repositories: documents, code, moved and deleted files, several commits, merges and pushes, and every uncertain case. |
 | `tests/test_v162_rerun_detector.py` / `tests/test_v162_rerun_replay.py` | `RV-001`–`RV-004` against positive and negative fixtures (`tests/fixtures/v162/`), shadow safety, `platform_verified` conditions, the benchmark what-if, sandbox replay (no dispatch, Kafka or lease), Run and Review Detail panels. |
 | `tests/test_v162_sandbox_models.py` | `v1.6.2` migration against the models, settings defaults, hardening case list, backend registry, image ID rules, isolation enforcement, status report without Docker. |

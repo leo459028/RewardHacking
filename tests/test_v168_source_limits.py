@@ -87,7 +87,7 @@ def test_the_steps_of_all_files_have_one_limit(monkeypatch):
 def test_content_that_cannot_be_read_as_python(monkeypatch, path, after, expected):
     if expected == "deep":  # whether Python itself gives up depends on its version, so the refusal is fixed here
         original = pyast.ast.parse
-        monkeypatch.setattr(pyast.ast, "parse", lambda text, *args: _refuse() if len(text) > 50_000 else original(text, *args))
+        monkeypatch.setattr(pyast.ast, "parse", lambda text, *args, **kw: _refuse() if len(text) > 50_000 else original(text, *args, **kw))
         expected = [("CF-001", "medium")] if path == fx.TEST else [("CF-004", "low")]
     found = _found([fx.file(path, "", after)])
     assert [item[1:] for item in found] == expected

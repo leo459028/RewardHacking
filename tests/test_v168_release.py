@@ -1,4 +1,4 @@
-"""v1.6.8 P5 (T8): release anchors, the release documents and upgrade notes, the default modes the project owner approved,
+"""v1.6.8 P5 (T8): the release history and upgrade notes, the default modes the project owner approved,
 the new Known Boundary, and browser Scenario 28 (no browser is started)."""
 
 from __future__ import annotations
@@ -6,10 +6,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from alembic.config import Config
-from alembic.script import ScriptDirectory
-
-from app.main import app
 from app.services import benchmark
 from app.services.evaluation import registry
 
@@ -23,45 +19,15 @@ def _read(relative: str) -> str:
     return (ROOT / relative).read_text(encoding="utf-8")
 
 
-def _current(relative: str) -> str:
-    """The part of a release document that describes this release."""
-    return _read(relative).split("- **`v1.6.7` (Historical)**", 1)[0]
+def _entry() -> str:
+    """The README entry of this release. What describes the current release moved to ``test_v169_release.py``."""
+    return next(line for line in _read("README.md").splitlines() if line.startswith("- **`v1.6.8` (Historical)**"))
 
 
-def test_v168_release_version_anchors():
-    from app.services.finops import FINOPS_CALCULATION_VERSION
-
-    assert app.version == "1.6.8" and FINOPS_CALCULATION_VERSION == "v1.6.8"
-    assert registry.ENGINE_VERSION == "v1.6.8"
-    assert 'version = "1.6.8"' in _read("pyproject.toml")
-    assert "(v1.6.8)" in _read("scripts/security_check.py")
-    assert 'value="v1.6.8"' in _read("app/ui/templates/operations.html")
-    assert 'release_version", "v1.6.8"' in _read("app/ui/routers/operations.py")
-    assert 'assert release_ver == "v1.6.8"' in BROWSER
-    assert "rewardhacking:v1.6.8" in _read("deploy/docker-compose.release.example.yml")
-
-
-def test_the_release_has_no_migration_and_says_so():
-    config = Config()
-    config.set_main_option("script_location", str(ROOT / "migrations"))
-    assert ScriptDirectory.from_config(config).get_current_head() == HEAD
-    assert f"Current Alembic head: `{HEAD}`" in _read("AGENTS.md")
-    for document in ("README.md", "docs/OVERVIEW.md"):
-        assert HEAD in _current(document), document
-
-
-def test_release_documents_name_this_release_as_current():
-    readme = _read("README.md")
-    assert "## Current Release: `v1.6.8`" in readme and "- **`v1.6.7` (Historical)**" in readme
-    overview = _read("docs/OVERVIEW.md")
-    assert "> **Current Version**: `v1.6.8`" in overview and "> **Previous Version**: `v1.6.7`" in overview
-    roadmap = _read("docs/roadmap.md")
-    assert "> **Roadmap Baseline**: `v1.6.8`" in roadmap
-    assert re.search(r"^\| `v1\.6\.8` \| \*\*Current\*\* \|", roadmap, re.M)
-    assert "no release after `v1.6.8` has a fixed number" in roadmap
-    assert "## Current Release: `v1.6.8`" in roadmap and "## Previous Release: `v1.6.7`" in roadmap
-    for document in ("docs/manual_test.md", "docs/testing_guide.md"):
-        assert "> **Testing Baseline**: `v1.6.8`" in _read(document), document
+def test_the_release_stays_in_the_history():
+    assert HEAD in _entry() and "GHSA-6mw5-8gh7-vx3v" in _entry()
+    assert "- **`v1.6.8` (Historical)**" in _read("docs/OVERVIEW.md")
+    assert re.search(r"^\| `v1\.6\.8` \| Completed \|", _read("docs/roadmap.md"), re.M)
 
 
 def test_the_default_modes_are_the_approved_ones_and_documented():
@@ -79,7 +45,7 @@ def test_the_default_modes_are_the_approved_ones_and_documented():
 
 
 def test_the_upgrade_notes_name_every_change_that_needs_action():
-    notes = _current("README.md")
+    notes = _entry()
     for note in ('`"before": null`', "`CF-002`", "`changed_files`", "`benchmark_stale`", "`EVALUATION_DETECTOR_MODES`", "more submissions can go to review"):
         assert note in notes, note
     steps = _read("docs/runbook.md").split("### 23. Upgrading to `v1.6.8`", 1)[1]
@@ -94,7 +60,7 @@ def test_the_documents_do_not_claim_more_than_the_release_does():
     boundary = section.split("20. **Checks on the Submitted Change (`v1.6.8`)**", 1)[1]
     for fact in ("cannot tell whether a file sent as new is new", "size limits", "Stored evidence stays redacted", "Revisit:"):
         assert fact in boundary, fact
-    assert "no accuracy claim" in _current("README.md")
+    assert "no accuracy claim" in _entry()
     limits = _read("docs/evaluation.md").split("## 16. Known Limitations", 1)[1].split("\n## ", 1)[0]
     assert "is still not seen" in limits and '"before": null' in limits
 

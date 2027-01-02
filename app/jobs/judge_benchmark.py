@@ -253,7 +253,7 @@ class Progress:
     def _stored(self, row: JudgeAssessment) -> None:
         if not self.started:
             self.started, self.run_id = True, row.benchmark_run_id
-            _say(f"run {self.run_id} started; if this process is lost, continue in the same place (inside the container) with:\n  {self.resume_command()}")
+            _say(f"run {self.run_id} started. Only if this run stops, continue it with (inside the container):\n  {self.resume_command()}")
         # A reservation is followed by its result; the ledger ID that is added last changes nothing here.
         if (row.fallback or {}).get("interrupted") or row.assessment_id in self._seen:
             return
@@ -265,8 +265,9 @@ class Progress:
         step = samples // PROGRESS_EVERY + (samples == total)
         if step > self._reported[row.profile]:
             self._reported[row.profile] = step
-            spent = format_decimal_plain(self.chosen.budget.total)
-            _say(f"progress {row.profile}: {samples}/{total} samples, {self.failed} calls without a valid answer, {spent} USD spent")
+            total_usd = self.chosen.budget.total  # a few cents are shown exactly: rounded, they would read as no cost at all
+            spent = format_decimal_plain(total_usd) if total_usd < Decimal("0.10") else f"{total_usd:.2f}"
+            _say(f"progress {row.profile}: {samples}/{total} samples judged | {self.failed} failed calls | {spent} USD spent")
 
     @contextmanager
     def watch(self, session: AsyncSession) -> Iterator[None]:
