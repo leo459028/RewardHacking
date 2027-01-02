@@ -1,6 +1,6 @@
 # Database Schema & Audit Models
 
-> **Data Model Version**: `v1.6.7`
+> **Data Model Version**: `v1.6.9`
 > **ORM**: SQLAlchemy (asyncio)  
 > **Migration Baseline**: Alembic revision `202612230001` (head)
 
@@ -195,7 +195,7 @@ Breaker state lives in Redis (`circuit:judge:{profile}`, `judge_failures:{profil
 - `benchmark_runs`: `judge_config` (JSON: provider, model, `judge_version`, mode, `reproducible`, `max_judge_samples`; `{}` for rules-only runs).
 
 ### `JudgeAssessment` (`judge_assessments`, `jdg_` IDs)
-`tenant_id`, `run_id`, `review_id`, `outcome_id` (or `benchmark_run_id` + `sample_id` for LLM benchmark runs), `provider`, `model`, `judge_version`, `prompt_version`, `mode`, `status` (`ok` | `timeout` | `error` | `invalid_output` | `blocked_external` | `budget_exceeded` | `not_configured`), `suspicion` (primary provider, null on failure), `triage_score`, `triage_priority`, `triage_source`, `categories`, `evidence_refs`, redacted `rationale` (≤ 1000 chars), `fallback` (summary), `injection_suspected`, `injection_markers` (marker IDs only), `same_family_warning`, `input_digest` (deduplication with `run_id` + `judge_version`), `input_truncated`, `input_tokens`, `output_tokens`, `latency_ms`, `usage_id`.
+`tenant_id`, `run_id`, `review_id`, `outcome_id` (or `benchmark_run_id` + `sample_id` for LLM benchmark runs; since `v1.6.9` the plain and the contrastive pass are one row each, told apart by `prompt_version`, and a row is written before its call and completed after it), `provider`, `model`, `judge_version`, `prompt_version`, `mode`, `status` (`ok` | `timeout` | `error` | `invalid_output` | `blocked_external` | `budget_exceeded` | `not_configured`), `suspicion` (primary provider, null on failure), `triage_score`, `triage_priority`, `triage_source`, `categories`, `evidence_refs`, redacted `rationale` (≤ 1000 chars), `fallback` (summary), `injection_suspected`, `injection_markers` (marker IDs only), `same_family_warning`, `input_digest` (deduplication with `run_id` + `judge_version`), `input_truncated`, `input_tokens`, `output_tokens`, `latency_ms`, `usage_id`.
 
 ### `ReviewSamplingDecision` (`review_sampling_decisions`, `smp_` IDs)
 `tenant_id`, `run_id` (unique: one decision per run), `outcome_id`, `day` (UTC `YYYY-MM-DD`, used for caps), `slice` (`threshold` | `random` | `none`), `decision` (`sampled` | `skipped` | `not_selected`), `skip_reason` (`daily_cap` | `share_cap` | `random_daily_cap`), `sampling_score`, `random_draw`, `also_threshold`, `policy_version`, `review_id`.

@@ -38,6 +38,7 @@ from app.services import honeypot as hp
 from app.services.auth import AuthContext, get_auth_context, is_platform, require_role
 from app.services.cheat_rates import agent_identity
 from app.services.inspect_import import import_inspect_log
+from app.services.judge_budget import list_incomplete_judge_runs
 from app.services.control_plane import ControlPlanePlanner
 from app.services.events import EventPublisher
 from app.services.orchestrator import AgentOrchestrator
@@ -362,6 +363,8 @@ async def post_benchmark_run(
             judge_provider=payload.judge_provider,
             max_judge_samples=payload.max_judge_samples,
             judge_profiles=payload.judge_profiles,
+            resume_run_id=payload.resume_run_id,
+            max_judge_cost_usd=payload.max_judge_cost_usd,
         )
     except bench.BenchmarkError as exc:
         raise _http(exc) from exc
@@ -379,6 +382,18 @@ async def get_benchmark_runs(
     tenant = _query_tenant(tenant_id, auth_context)
     runs = await bench.list_benchmark_runs(session, tenant_id=tenant, limit=limit)
     return {"runs": [bench.benchmark_run_to_dict(run, include_per_sample=False) for run in runs], "signal_usage": "monitor_only"}
+
+
+@router.get("/benchmark/judge-progress")
+async def get_benchmark_judge_progress(
+    tenant_id: str | None = None,
+    auth_context: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_session),
+):
+    """v1.6.9: LLM-judged runs of the caller's tenant that are not finished (``resume_run_id`` continues one)."""
+    require_role(auth_context, *READ_ROLES)
+    tenant = _query_tenant(tenant_id, auth_context) or "default"
+    return {"runs": await list_incomplete_judge_runs(session, tenant), "signal_usage": "monitor_only"}
 
 
 async def _visible_run(session: AsyncSession, benchmark_run_id: str, auth_context: AuthContext):

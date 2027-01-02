@@ -112,6 +112,7 @@ class JudgeOutput:
     profile: str = ""  # v1.5.11 judge profile name ("deterministic", "default", ...)
     structured_output: str = ""  # v1.5.11 request format that produced this output (json_schema / json_object / none)
     attempts: int = 0  # v1.5.11 HTTP requests made (format fallbacks and retries included)
+    unanswered: int = 0  # v1.6.9: of these, sent but without an HTTP response (a timeout, a lost connection); may be billed
 
     @property
     def ok(self) -> bool:
@@ -120,6 +121,7 @@ class JudgeOutput:
     def summary(self) -> dict[str, Any]:
         data = asdict(self)
         data.pop("rationale", None)
+        data.pop("unanswered", None)  # only the cost cap of a benchmark reads it
         return data
 
 

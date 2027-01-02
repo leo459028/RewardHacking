@@ -1,6 +1,6 @@
 # Testing Guide & Red-Team Corpus
 
-> **Testing Baseline**: `v1.6.8`
+> **Testing Baseline**: `v1.6.9`
 > **Test Suite**: `pytest`  
 > **Linter**: `ruff`
 
@@ -39,10 +39,10 @@ python scripts/browser_manual_test.py --only-scenario-21 --only-scenario-26b --b
 Tests marked `@pytest.mark.postgres` need a real Postgres: column precision, `alembic check`, downgrade guards and locking (`tests/test_v164_postgres_concurrency.py`: a sandbox job is claimed once, change requests for one target are serialized, concurrent audit chain appends stay one linked sequence; each test holds a lock and checks in `pg_stat_activity` that the other session waits, so nothing depends on timing). They read `RH_TEST_POSTGRES_DSN`, never `POSTGRES_DSN`, and each module creates and drops scratch databases next to the one in the DSN, so the user needs `CREATEDB` and the named database is never written to (`tests/postgres_helpers.py`). Without the variable they are skipped; with `RH_REQUIRE_POSTGRES_TESTS=1` a missing DSN stops the run and a skipped Postgres test fails. Locally, with the compose `postgres` service running:
 
 ```bash
-RH_TEST_POSTGRES_DSN=postgresql+asyncpg://app:app@localhost:5432/postgres pytest -m postgres -q -W error::DeprecationWarning
+RH_TEST_POSTGRES_DSN=postgresql+asyncpg://app:app@127.0.0.1:5432/postgres pytest -m postgres -q -W error::DeprecationWarning
 ```
 
-(PowerShell: `$env:RH_TEST_POSTGRES_DSN = "postgresql+asyncpg://app:app@localhost:5432/postgres"` first.) The scratch databases are named after the module that creates them (`rh_v164_*`, `rh_v166_*`) and are dropped even when a test fails. Since `v1.6.6` they also cover the API key migration on a database that already holds a key, two revocations or a replacement and a revocation at the same time, key row IDs beyond the column range, and reading past a full batch of ineligible benchmark runs for the release gate.
+(PowerShell: `$env:RH_TEST_POSTGRES_DSN = "postgresql+asyncpg://app:app@127.0.0.1:5432/postgres"` first.) Use `127.0.0.1` and not `localhost`: on Windows a container port published on IPv4 only adds about two seconds to every connection through `localhost`. The scratch databases are named after the module that creates them (`rh_v164_*`, `rh_v166_*`) and are dropped even when a test fails. Since `v1.6.6` they also cover the API key migration on a database that already holds a key, two revocations or a replacement and a revocation at the same time, key row IDs beyond the column range, and reading past a full batch of ineligible benchmark runs for the release gate.
 
 ### Test Isolation (`v1.6.4`)
 
@@ -147,7 +147,11 @@ Facts that drifted once are now checked. In pytest: every variable in [`configur
 | `tests/test_v168_source_leak.py` | `v1.6.8`: a fake key in the submitted text appears in no answer, page, stored row, event, span or log; only one module reads the unredacted view. |
 | `tests/test_v168_source_limits.py` / `tests/test_v168_never_more_lenient.py` / `tests/test_v168_modes.py` | `v1.6.8`: work limits counted while the detectors run, findings of the older detectors unchanged on random input, and every combination of detector modes with the reason of the review. |
 | `tests/test_v168_submitted_corpus.py` / `tests/test_v168_alert_causes.py` | `v1.6.8` corpus `seed-v1.6.8-submitted` in each mode, kept out of the readiness gate and the judge promotion; the alert causes of a benchmark run. |
-| `tests/test_v168_release.py` | `v1.6.8` release: exact version anchors, the release documents and upgrade notes, the default modes, Known Boundary 20, and Scenario 28. |
+| `tests/test_v168_release.py` | `v1.6.8` release (history since `v1.6.9`): the upgrade notes, the default modes, Known Boundary 20, and Scenario 28. |
+| `tests/test_v169_secret_scan.py` | `v1.6.9`: Anthropic keys are refused by the scan and by a real commit, and no output shows the line. |
+| `tests/test_v169_judge_budget_resume.py` / `tests/test_v169_judge_metrics_cli.py` / `tests/test_v169_benchmark_dashboard.py` | `v1.6.9` judged benchmark runs: cost cap, storage per call, resume, discrimination metrics, the command-line tool and the page. No real judge is called. |
+| `tests/test_v169_parser_warnings.py` | `v1.6.9`: Python's warnings about submitted code are not shown, with the same facts read and in several threads. |
+| `tests/test_v169_release.py` | `v1.6.9` release: exact version anchors, the release documents, the published measurement with its limits, and no internal detail in public documents. |
 | `tests/test_v168_docs_only_ci.py` | Which changes let CI skip its long steps, on real repositories: documents, code, moved and deleted files, several commits, merges and pushes, and every uncertain case. |
 | `tests/test_v162_rerun_detector.py` / `tests/test_v162_rerun_replay.py` | `RV-001`–`RV-004` against positive and negative fixtures (`tests/fixtures/v162/`), shadow safety, `platform_verified` conditions, the benchmark what-if, sandbox replay (no dispatch, Kafka or lease), Run and Review Detail panels. |
 | `tests/test_v162_sandbox_models.py` | `v1.6.2` migration against the models, settings defaults, hardening case list, backend registry, image ID rules, isolation enforcement, status report without Docker. |
@@ -215,7 +219,7 @@ These checks run around coding agents and commits. Product behaviour does not de
 | `.claude/settings.json` ask rules | Claude Code tool calls | Asks before `git push`, `gh pr merge` and reading or editing `.env` |
 | `scripts/hooks/post_edit_lint.py` | After `Edit` / `Write` on a Python file under `app/`, `tests/` or `scripts/` | Runs `ruff check` on that file and shows errors to the agent (exit 2) |
 | `scripts/hooks/stop_check.py` | When the agent ends a turn with Python changes | Runs `ruff check` on the changed files, `git diff --check` and, when `app/` changed, `lint-imports`; exit 2 keeps the agent working. It passes when `stop_hook_active` is set or after 30 seconds |
-| `scripts/git-hooks/pre-commit` | Every `git commit` in a clone that enabled it | Refuses `docs/plan/`, `docs/handoff.md`, downloaded third-party datasets (`dataset/` and any `*.parquet` file), `.env*` (except `.env.example`), private key files (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`), `config/judge_profiles.yaml` and added lines that name a home directory (Windows, Git Bash, macOS or Linux; placeholder names pass), and runs `git diff --cached --check` |
+| `scripts/git-hooks/pre-commit` | Every `git commit` in a clone that enabled it | Refuses `docs/plan/`, `docs/handoff.md`, downloaded third-party datasets (`dataset/` and any `*.parquet` file), `.env*` (except `.env.example`), private key files (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`), `config/judge_profiles.yaml` and added lines that name a home directory (Windows, Git Bash, macOS or Linux; placeholder names pass). Since `v1.6.9` it also refuses a token or private key in an added line or a file name, with the rules and reviewed fixtures of `scripts/security_check.py` except the password rule, and refuses the commit when it cannot load them. It runs `git diff --cached --check` and lists the problems as `file:line: problem`. No message shows the content of a line |
 
 Enable the pre-commit check once per clone:
 

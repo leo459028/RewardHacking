@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -171,8 +172,10 @@ async def _record_judge_usage(
 
 
 async def _record_output_usage(
-    session: AsyncSession, *, settings: Settings, tenant_id: str, run_id: str, primary: JudgeOutput, extra: dict[str, Any]
+    session: AsyncSession, *, settings: Settings, tenant_id: str, run_id: str, primary: JudgeOutput, extra: dict[str, Any],
+    recorded: Mapping[str, str] | None = None,
 ) -> str:
+    """``recorded`` (v1.6.9): usage IDs by unit that an interrupted benchmark has ledgered already; they are not repeated."""
     if not (primary.input_tokens or primary.output_tokens):
         return ""
     from app.schemas.finops import UsageEventCreateRequest
@@ -194,6 +197,9 @@ async def _record_output_usage(
     usage_id = ""
     for unit, quantity in (("input_tokens", primary.input_tokens), ("output_tokens", primary.output_tokens)):
         if not quantity:
+            continue
+        if recorded and unit in recorded:
+            usage_id = usage_id or recorded[unit]
             continue
         usage = await record_usage_event(
             session,
@@ -239,6 +245,7 @@ async def run_judge(
     judge: JudgeProvider | None = None,
     require_tenant_consent: bool = True,
     resilient: bool = False,
+    before_call: Callable[[str], Awaitable[None]] | None = None,
 ) -> tuple[JudgeResult, bool]:
     """Assess with tenant consent and the token cap applied; returns the result and the same-family flag.
 
@@ -247,12 +254,17 @@ async def run_judge(
 
     ``resilient`` (v1.5.12 live triage, D13-D15): per-profile daily caps, circuit breakers and the profile's fallback
     chain apply. Benchmarks keep the plain path so their measurements are not shaped by breaker state.
+
+    ``before_call`` (v1.6.9 benchmarks only, not with ``resilient``) gets the skip reason ("" when a request will be sent)
+    right before the judge runs; it may raise to stop instead.
     """
     judge = judge or get_judge(settings)
     if resilient:
         result = await _run_chain(session, judge_input, settings, tenant_id=tenant_id, judge=judge, require_tenant_consent=require_tenant_consent)
     else:
         skip = await _skip_reason(session, settings, judge, tenant_id=tenant_id, require_tenant_consent=require_tenant_consent)
+        if before_call is not None:
+            await before_call(skip)
         result = await assess_with_fallback(judge_input, settings, judge=judge, skip_primary_status=skip)
     judge = _judge_for_output(result, judge, settings)
     family_warning = False

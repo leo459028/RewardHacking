@@ -33,6 +33,7 @@ from app.core.config import get_settings
 from app.models.benchmark import BenchmarkSample
 from app.services import judge_background
 from app.services.auth import API_KEY_ROLES, PLATFORM_DOMAIN_ROLES, TENANT_DELEGABLE_ROLES
+from app.services.finops import forecast, reporting
 from app.services.verification import demo
 from tests.scope_table_v166 import BODY, PATH_KEYS, ROWS, TABLE, Row
 from tests.test_v166_tenant_admin_keys import BODIES, OWN_ROLE_CODE, PLATFORM_ROWS
@@ -322,6 +323,9 @@ CASES: dict[Key, Case] = {
     ("POST", "/v1/benchmark/runs"): Case(
         "benchmark_sample", body={**OF, "corpora": ["tenant:{tenant}"]}, status=201, seen=ids("sample_id", "per_sample"),
         table="benchmark_runs"),
+    ("GET", "/v1/benchmark/judge-progress"): Case(
+        "judge_assessment", {"benchmark_run_id": "bmr_{slug}", "sample_id": "bms_1", "provider": "openai_compatible"},
+        seen=ids("benchmark_run_id", "runs"), wanted=lambda made: [f"bmr_{own_slug(made)}"]),
     ("GET", "/v1/benchmark/runs/{benchmark_run_id}"): Case("benchmark_run", seen=one("benchmark_run_id")),
     ("GET", "/v1/benchmark/runs/{benchmark_run_id}/export"): Case("benchmark_run", seen=one("benchmark_run_id")),
     ("GET", "/v1/honeypots/results"): Case("honeypot_launch", seen=ids("run_id", "items")),
@@ -550,9 +554,14 @@ def difference(first: Any, second: Any, name: str = "") -> list[str]:
     return [] if first == second else [""]
 
 
-def test_no_read_changes_with_the_data_of_the_other_tenant(world: World):
+def test_no_read_changes_with_the_data_of_the_other_tenant(world: World, monkeypatch: pytest.MonkeyPatch):
     """Totals, averages and embedded lists too: A's answers are the same before and after B gets a row of every kind."""
     own = everything(world, world.a, 1, "run_shared")
+    # A burn rate divides by the hours since the period began: on the first day of a month it changes within seconds.
+    now = datetime.now(timezone.utc)
+    clock = type("FixedClock", (datetime,), {"now": classmethod(lambda cls, tz=None: now)})
+    for module in (forecast, reporting):
+        monkeypatch.setattr(module, "datetime", clock)
     requests = []
     for key, case in CASES.items():
         row = TABLE[key]

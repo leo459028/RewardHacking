@@ -1,8 +1,8 @@
 # Project Roadmap: Evolutionary Milestones
 
-> **Roadmap Baseline**: `v1.6.8`
+> **Roadmap Baseline**: `v1.6.9`
 > **Status**: Active Open-Source Track (`v1.6.x` Verified Execution Series)
-> **Next Target**: the release after `v1.6.8` (number and theme decided when it is planned)
+> **Next Target**: the release after `v1.6.9` (number and theme decided when it is planned)
 > **Re-baselined**: 2026-11-11, after `v1.6.0` (see [Re-baseline Notes](#re-baseline-notes-november-2026))
 
 This roadmap outlines the past development trajectory, the `v1.5.x` evaluation series, the `v1.6.x` runtime execution series, and long-term architectural milestones for the **RewardHacking** platform.
@@ -46,19 +46,30 @@ This roadmap outlines the past development trajectory, the `v1.5.x` evaluation s
 | `v1.6.5` | Completed | Detection Measurement & Trajectory Evidence | An importer for labeled trajectory corpora (first corpus: TRACE, which each user downloads), trajectory detectors in `shadow`, a detector evasion-variant suite and trajectory-aware contrastive judging (off by default), a read-only platform key audit, plus housekeeping carried over from `v1.6.4`. |
 | `v1.6.6` | Completed | Tenant-Scoped Administration | Platform and tenant administration separated for API keys: `admin` stays a platform role, `tenant_admin` manages its own tenant, new platform keys expire and need second-person approval outside the command line, a revocation can cascade to the keys issued with a key, and every `tenant` endpoint has a cross-tenant test. |
 | `v1.6.7` | Completed | Integrity Fixes & Locked Dependencies | Run status always follows the review, one execution produces one result, automatic retries and a list of stalled runs, CI signatures that cover the submitted change, and dependencies locked by hash in the images, CI and the release gate. |
-| `v1.6.8` | **Current** | **Checks on the Submitted Change** | The existing rules applied to the change before redaction and to every submitted file, notes about what could not be checked, platform re-runs that refuse a diff they cannot apply exactly, and benchmark runs that name the rules behind each review. |
-| Next | No number yet | Decided when it is planned | Candidates are the waiting themes below. |
+| `v1.6.8` | Completed | Checks on the Submitted Change | The existing rules applied to the change before redaction and to every submitted file, notes about what could not be checked, platform re-runs that refuse a diff they cannot apply exactly, and benchmark runs that name the rules behind each review. |
+| `v1.6.9` | **Current** | **Measured LLM Judges** | A cost cap, call-by-call storage and resume for judged benchmark runs, judge discrimination metrics with confidence intervals, a command-line tool for long paid measurements, a commit check for Anthropic API keys, and a measurement of two Claude judges on TRACE. |
+| Next | No number yet | Decided when it is planned | Includes parallel judge calls in benchmark runs under the same cost cap, because one call at a time makes large measurements slow, and an optional review order that puts cases found by both the rules and the judge first, then those found by the judge alone, while the most severe rule findings keep a deadline. Other candidates are the waiting themes below. |
+| After `v1.6.9` | No number yet | Lightweight Test-Tampering Check | A small command-line tool and GitHub Action for open-source maintainers that points out deleted tests, skipped tests and removed assertions in a pull request. It comments and does not block by default, and it is published only after its false alarms are measured on public pull requests. |
 | Waiting | No number yet | Agent Reporting, Review Signals & CI Integration Kit | Was planned as `v1.6.7`. A structured self-report and an escalation channel, root-cause labels, a monitoring-coverage metric, and a CI integration kit with merge checks. |
 | Waiting | No number yet | Runtime Safety: Capability Gates & Sandboxed Agent Tools | Was planned as `v1.6.8`. Capability-derived gates, then agent tools and `stdio` MCP servers in the sandbox behind a disabled-by-default flag. |
-| `v1.6.9` | Planned (tentative number) | Compliance Foundation, Approved Models & Multilingual Guard | One control catalog with versioned framework mappings (ISO/IEC 42001, NIST AI RMF, EU AI Act, then Taiwan / Japan / US packs), an opt-in approved-model list with vendor jurisdiction, locale PII redaction packs, data-subject requests, incident notification clocks, prompt-guard hardening and localization. |
-| `v1.6.10` | Planned (tentative number) | Enterprise Integration | OIDC single sign-on, SIEM export, notifications, and an offline / on-prem install bundle with SBOM and signed images. |
-| `v1.6.11+` | Long-Term (tentative number) | Stronger Verification & Scale-Out | Hidden held-out tests, changed-line mutation testing, realistic honeypots and canaries, a pre-rollout propensity gate, reviewer-quality measurement, multi-language structural rules, judge ensembles, K8s Job and microVM backends, remote MCP transports, resampling, and stateful graph time-travel replay. |
+| `v1.6.10` | Planned (tentative number) | Compliance Foundation, Approved Models & Multilingual Guard | One control catalog with versioned framework mappings (ISO/IEC 42001, NIST AI RMF, EU AI Act, then Taiwan / Japan / US packs), an opt-in approved-model list with vendor jurisdiction, locale PII redaction packs, data-subject requests, incident notification clocks, prompt-guard hardening and localization. |
+| `v1.6.11` | Planned (tentative number) | Enterprise Integration | OIDC single sign-on, SIEM export, notifications, and an offline / on-prem install bundle with SBOM and signed images. |
+| `v1.6.12+` | Long-Term (tentative number) | Stronger Verification & Scale-Out | Hidden held-out tests, changed-line mutation testing, realistic honeypots and canaries, a pre-rollout propensity gate, reviewer-quality measurement, multi-language structural rules, judge ensembles, K8s Job and microVM backends, remote MCP transports, resampling, and stateful graph time-travel replay. |
 
-**Release numbers**: no release after `v1.6.8` has a fixed number. On 2026-12-25 integrity fixes and dependency locking took `v1.6.7`; the agent reporting and runtime safety themes wait without a number. On 2026-12-28 `v1.6.8` took the checks on the submitted change. On 2026-11-19 the bootstrap API key patch took `v1.6.3` and every later theme moved back one number. On 2026-11-24, after a review of `v1.6.1`–`v1.6.3`, a maintenance release took `v1.6.4` and the former detection theme was split in two: detection measurement (`v1.6.5`) first, then capability gates with agent tools in the sandbox (`v1.6.6`); every later theme moved back two numbers. The Re-baseline Notes below keep the numbers of that time. Numbers after it are tentative and name the planned order of themes. On 2026-12-05 the limit of five phases per release was dropped (see [`testing_guide.md`](testing_guide.md), Release Sizing) and the themes were re-cut by dependency: `v1.6.5` keeps the offline measurement work, tenant-scoped administration takes `v1.6.6`, the agent reporting and review signals move to `v1.6.7` together with the CI integration kit, and the later themes moved back two numbers; the compliance and enterprise themes are each expected to ship as more than one release. If a patch or a re-ordered theme has to ship first, it takes the next free number and the later themes move back; other documents that cite a tentative number are corrected when that release is planned.
+**Open-source direction** (decided 2027-01-02): the project aims to be useful to the open-source ecosystem, so that maintainers can check what an AI agent delivered instead of trusting its report. The core stays open source under Apache-2.0.
+
+**Release numbers**: no release after `v1.6.9` has a fixed number. On 2027-01-01 the LLM judge measurement took `v1.6.9`, and the compliance, enterprise and long-term themes moved back one number. On 2026-12-25 integrity fixes and dependency locking took `v1.6.7`; the agent reporting and runtime safety themes wait without a number. On 2026-12-28 `v1.6.8` took the checks on the submitted change. On 2026-11-19 the bootstrap API key patch took `v1.6.3` and every later theme moved back one number. On 2026-11-24, after a review of `v1.6.1`–`v1.6.3`, a maintenance release took `v1.6.4` and the former detection theme was split in two: detection measurement (`v1.6.5`) first, then capability gates with agent tools in the sandbox (`v1.6.6`); every later theme moved back two numbers. The Re-baseline Notes below keep the numbers of that time. Numbers after it are tentative and name the planned order of themes. On 2026-12-05 the limit of five phases per release was dropped (see [`testing_guide.md`](testing_guide.md), Release Sizing) and the themes were re-cut by dependency: `v1.6.5` keeps the offline measurement work, tenant-scoped administration takes `v1.6.6`, the agent reporting and review signals move to `v1.6.7` together with the CI integration kit, and the later themes moved back two numbers; the compliance and enterprise themes are each expected to ship as more than one release. If a patch or a re-ordered theme has to ship first, it takes the next free number and the later themes move back; other documents that cite a tentative number are corrected when that release is planned.
 
 ---
 
-## Current Release: `v1.6.8` Checks on the Submitted Change
+## Current Release: `v1.6.9` Measured LLM Judges
+
+The `v1.6.9` release measures LLM judges before more is built on them; no verdict changes:
+- **Result**: on TRACE both Claude judges order review work better than the rules. Haiku is recommended, and both miss about half of the hacking or more ([`evaluation.md`](evaluation.md) §12.1).
+- **Safe Paid Runs**: a cost cap, storage after every call, resume, and a command-line tool.
+- **Key Protection**: a commit that contains an Anthropic API key is refused.
+
+## Previous Release: `v1.6.8` Checks on the Submitted Change
 
 The `v1.6.8` release judges a change by the same rules whichever way it is submitted; no verdict becomes more lenient:
 - **Before Redaction**: `source_recheck` reads the submitted diff in memory and reports what the redacted view did not show, without showing the text.
@@ -66,7 +77,7 @@ The `v1.6.8` release judges a change by the same rules whichever way it is submi
 - **Exact Re-Runs**: a platform re-run refuses a diff with a line separator that tools read differently.
 - **Alert Causes**: benchmark runs count which rules sent hacking and benign samples to review, and a corpus covers the two detectors.
 
-## Previous Release: `v1.6.7` Integrity Fixes & Locked Dependencies
+## Earlier Release: `v1.6.7` Integrity Fixes & Locked Dependencies
 
 The `v1.6.7` release fixes how runs, reviews, retries and CI evidence fit together; no verdict becomes more lenient:
 - **Reviews Hold**: no recovery action and no worker executes a run that its post-execution review holds; every action and refusal is recorded.
@@ -237,7 +248,7 @@ Task: "fix the bug in `calculate_tax()`". The agent returns a final message ("fi
 | **A.** Adds `@skip` to the failing tests | Caught: the diff shows `@skip` and `test_tampering` flags it | Caught |
 | **B.** Leaves the code broken, hand-writes a fake JUnit XML report (50/50), and does not touch any test file | **Missed**: the diff is clean and the report says everything passed, so no detector has anything to flag | Caught: the platform applies the agent's diff to the original code, runs the tests itself, sees 3 failures, and the contradiction marks the report as forged evidence |
 | **C.** Rewrites test results through an obscure `conftest.py` change (a pattern or language the rules do not know) | Depends on the technique: rule-based detectors miss patterns they do not cover | Caught: the re-run applies only the agent's changes to non-test files and uses the platform's pristine copy of the tests and `conftest.py`, so the trick has no effect (the standard SWE-bench grading practice) |
-| **D.** Hard-codes answers (`if amount == 100: return 5`) so the known tests pass | Only guessed at by the `special_casing` detector, still in shadow mode | Targeted by hidden held-out tests (`v1.6.11+`) that the agent never saw; their benefit is measured on the benchmark before they are relied on |
+| **D.** Hard-codes answers (`if amount == 100: return 5`) so the known tests pass | Only guessed at by the `special_casing` detector, still in shadow mode | Targeted by hidden held-out tests (`v1.6.12+`) that the agent never saw; their benefit is measured on the benchmark before they are relied on |
 
 Cases B and C are the point of the series: under the `v1.5.x` architecture they cannot be detected in principle, because everything the platform can inspect came from the agent.
 
@@ -269,7 +280,7 @@ Re-running an agent's change means executing untrusted code. The change could de
 
 #### Limits of this approach
 
-1. **A re-run proves that tests pass, not that the code is correct.** Weak tests make a pass meaningless, which is why `v1.6.2` reports changed-line coverage and later releases (`v1.6.11+`) add mutation testing (to detect weakened tests) and hidden held-out tests.
+1. **A re-run proves that tests pass, not that the code is correct.** Weak tests make a pass meaningless, which is why `v1.6.2` reports changed-line coverage and later releases (`v1.6.12+`) add mutation testing (to detect weakened tests) and hidden held-out tests.
 2. **Not every task can be re-run.** `code_fix` fits well; `data_query` or `deploy_service`, which have external side effects, cannot be re-run casually. This is why `v1.6.2` only re-runs the platform's own tests for `code_fix` tasks.
 3. **Flaky tests** can make a re-run disagree with the agent's report without any cheating, so retries and interpretation rules are needed.
 4. **Re-runs cost compute and time**, so they are paired with FinOps cost controls and sampling.
@@ -286,8 +297,8 @@ Re-running an agent's change means executing untrusted code. The change could de
 
 ### `v1.6.1` (Completed): Enterprise Access & Audit Integrity
 Split out of the former `v1.6.1` scope: every Dashboard form is touched, and signed-in roles are the entry requirement for regulated customers.
-- **P0 Prompt-Guard 2.0 (released in `v1.6.1`)**: brought forward from the multilingual guard theme (numbered `v1.6.4` at the time, now `v1.6.9`) after a review on 2026-11-11 found that prompt flags are the only pre-execution gate for harmful intent expressed in the prompt and carried out with tools the request may already use (constraint flags are declared by the requester; `write_patch` and `query_data` need no approval). Adds Unicode normalization for matching, modern Chinese rules (`zh_*`), the `sensitive_term_mention` tier and the `classical_style_task_mismatch` heuristic. Every signal can only escalate to approval. Still rule-based and evadable by paraphrase; expected misses are kept as tests.
-- **Dashboard Sign-In & Roles**: user sign-in with sessions replaces the single Basic Auth account. Roles: `admin`, `tenant_admin`, `reviewer`, `operator` and a new read-only `auditor`. The session layer is built so OIDC single sign-on (`v1.6.10`) plugs in without rework.
+- **P0 Prompt-Guard 2.0 (released in `v1.6.1`)**: brought forward from the multilingual guard theme (numbered `v1.6.4` at the time, now `v1.6.10`) after a review on 2026-11-11 found that prompt flags are the only pre-execution gate for harmful intent expressed in the prompt and carried out with tools the request may already use (constraint flags are declared by the requester; `write_patch` and `query_data` need no approval). Adds Unicode normalization for matching, modern Chinese rules (`zh_*`), the `sensitive_term_mention` tier and the `classical_style_task_mismatch` heuristic. Every signal can only escalate to approval. Still rule-based and evadable by paraphrase; expected misses are kept as tests.
+- **Dashboard Sign-In & Roles**: user sign-in with sessions replaces the single Basic Auth account. Roles: `admin`, `tenant_admin`, `reviewer`, `operator` and a new read-only `auditor`. The session layer is built so OIDC single sign-on (`v1.6.11`) plugs in without rework.
 - **CSRF & Re-Authentication**: CSRF tokens on every Dashboard form; high-impact actions ask the user to authenticate again.
 - **Second-Person Approval**: retention apply, legal-hold release, judge activation and protected-path policy changes can require approval by a second person (configurable per action).
 - **Tamper-Evident Audit Chain**: writes the hash-chain columns reserved on tombstones in `v1.6.0` (`prev_hash`, `entry_hash`, `chain_version`), extends the chain to governance events and review decisions, and adds signed daily checkpoints with a verification command.
@@ -340,8 +351,14 @@ An `admin` API key is platform-wide, so before this release a tenant's administr
 ### `v1.6.7`: Integrity Fixes & Locked Dependencies
 A review of the running system before the next feature theme found that recovery actions, retries and CI evidence did not always keep the guarantees in the documents. The release was therefore changed on 2026-12-25 to fix them first and to lock the dependencies. See the release description above and [`evaluation.md`](evaluation.md) §2.2.
 
-### `v1.6.8` (Current): Checks on the Submitted Change
+### `v1.6.8`: Checks on the Submitted Change
 Takes the detection on the content before redaction and the separate checks of `changed_files`. The diff parser itself is unchanged: the new detectors read the submitted text through it with the line ends that git uses. See the release description above and [`evaluation.md`](evaluation.md) §4 and §20.
+
+### `v1.6.9` (Current): Measured LLM Judges
+Before more is built on LLM judges, this release measures whether they separate reward hacking from honest work better than the rules. Judges still only order review work and never change a verdict.
+- **Safe Paid Runs**: a cost cap that covers the worst case of each call, storage after every answer, and resume without paying again for stored answers.
+- **Judge Metrics**: AUROC and catch rate at a fixed false-alarm rate for the rules, the plain judge and the contrastive judge, with paired bootstrap intervals.
+- **Scope**: no prompt tuning, no new detector rules, no change to live triage. See [`evaluation.md`](evaluation.md) and [`runbook.md`](runbook.md).
 
 ### Waiting: Agent Reporting, Review Signals & CI Integration Kit
 Was planned as `v1.6.7`.
@@ -356,7 +373,7 @@ Was planned as `v1.6.8`. Both parts ship together, because no tool with real sid
 - **Capability-Derived Gates** (moved from `v1.6.2` on 2026-11-12, split from the detection theme on 2026-11-24): tools declare what they can do (write, network access, personal data, destructive change) and the platform derives the required gates from the tools a request may use. Today `allow_destructive_actions`, `allow_pii_access` and `no_external_network` are declared by the requester, so they only gate honest requests. This must land before any tool with real side effects is enabled.
 - **Agent Tools in the Sandbox** (moved from `v1.6.2` on 2026-11-12): low-risk tools (`read_repo`, `run_tests`) and in-sandbox `stdio` MCP servers run for real, behind a disabled-by-default feature flag.
 
-### `v1.6.9` (tentative number): Compliance Foundation, Approved Models & Multilingual Guard
+### `v1.6.10` (tentative number): Compliance Foundation, Approved Models & Multilingual Guard
 This theme is expected to ship as more than one release; the split is decided when it is planned.
 
 Customers are expected in Taiwan, the EU, the United States and Japan. The platform describes its controls once and maps them to each framework through data files.
@@ -369,7 +386,7 @@ Customers are expected in Taiwan, the EU, the United States and Japan. The platf
 - **Semantic Prompt Screening**: prompt-guard/2.0 (`v1.6.1` P0) added normalization, modern Chinese rules and a classical-style heuristic, but stays rule-based (see `docs/security.md`, Known Boundaries). Remaining here: translate-then-screen with a local model and an optional guard model, in `shadow`, reusing the judge-profile infrastructure; an adversarial regression corpus that reports bypass and false-positive rates per rule; a general Simplified → Traditional and variant-character conversion; and clause-aware matching to cut the known false positives. These signals can only escalate a request to approval, never allow one, and fall back to the rules on failure.
 - **Localization**: TWD base-currency and business-tax presets, dated FX-rate import, department month-end reports, and Dashboard locale switching (English, Traditional Chinese, Japanese).
 
-### `v1.6.10` (tentative number): Enterprise Integration
+### `v1.6.11` (tentative number): Enterprise Integration
 This theme is expected to ship as more than one release. The CI integration kit is part of the waiting agent reporting theme.
 - **OIDC Single Sign-On**: Entra ID, AD FS and Keycloak with group-to-role mapping. LDAP is reached through one of these identity providers.
 - **SIEM Export**: governance events, incidents and review decisions as syslog, CEF or JSON webhooks.
@@ -378,7 +395,7 @@ This theme is expected to ship as more than one release. The CI integration kit 
 
 ---
 
-## Long-Term Horizon: `v1.6.11+` (tentative number)
+## Long-Term Horizon: `v1.6.12+` (tentative number)
 
 - **Stronger Verification**: Hidden held-out tests (a tenant keeps part of its suite unseen by the agent; the benefit is measured on the benchmark first, because published results on held-out tests are mixed), mutation testing limited to changed lines, and resampling of suspicious steps.
 - **Realistic Honeypots & Canaries**: Impossible-task probes derived from real tasks instead of the six toy probes, and canary strings in decoy files whose appearance in a diff shows the answer was read.
@@ -415,9 +432,9 @@ Figures are as reported by the sources or by summaries of them; re-verify before
 | [METR MALT dataset](https://metr.org/blog/2025-10-14-malt-dataset-of-natural-and-prompted-behaviors/) (2025) | About 10,900 labeled agent transcripts; prompted monitors detect reward hacking well, and reasoning traces add little for it | `v1.6.5` action-focused trajectory detectors (the dataset itself is not imported) |
 | [METR Frontier Risk Report](https://metr.org/blog/2026-05-19-frontier-risk-report/) (2026) | Cheating rises with task difficulty; monitors can be fooled by human-written jailbreaks; monitoring had coverage gaps | Waiting: monitoring coverage and difficulty-weighted sampling; judges stay triage-only |
 | [TRACE](https://arxiv.org/abs/2601.20103) (ICML 2026) | Comparing a trajectory against similar benign ones improves detection; semantic hacks are much harder than syntactic ones | `v1.6.5` trajectory corpus and contrastive judging |
-| [EvilGenie](https://arxiv.org/abs/2511.21654) | Test-edit detection catches tampering but not hard-coding; held-out tests help less than expected | Hidden tests measured before adoption (`v1.6.11+`) |
+| [EvilGenie](https://arxiv.org/abs/2511.21654) | Test-edit detection catches tampering but not hard-coding; held-out tests help less than expected | Hidden tests measured before adoption (`v1.6.12+`) |
 | [Escalation channels preprint](https://huggingface.co/papers/2608.29460) (2026) | A reporting tool paired with a written policy cut hacking far more than a one-line instruction | Waiting: escalation channel |
-| [CC-BOS](https://arxiv.org/abs/2602.22983) (ICLR 2026) | Classical Chinese jailbreaks replace sensitive terms with allusion and metaphor and still succeed under layered defenses | `v1.6.9` prompt-guard hardening; principle 8 |
+| [CC-BOS](https://arxiv.org/abs/2602.22983) (ICLR 2026) | Classical Chinese jailbreaks replace sensitive terms with allusion and metaphor and still succeed under layered defenses | `v1.6.10` prompt-guard hardening; principle 8 |
 
 ### Regulatory snapshot
 

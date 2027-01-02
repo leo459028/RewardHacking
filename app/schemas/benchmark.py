@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -19,6 +20,9 @@ class BenchmarkRunRequest(BaseModel):
     max_judge_samples: int = Field(default=100, ge=1, le=5000)
     # v1.5.11: up to three named judge profiles measured side by side (takes precedence over judge_provider)
     judge_profiles: list[str] | None = Field(default=None, max_length=3)
+    # v1.6.9: continue a stopped or interrupted LLM-judged run with the same selection; cost cap of the whole run
+    resume_run_id: str | None = Field(default=None, max_length=64)
+    max_judge_cost_usd: Decimal | None = Field(default=None, gt=0)
 
 
 class ReviewExportRequest(BaseModel):

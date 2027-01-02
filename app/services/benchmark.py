@@ -18,7 +18,9 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, TypeVar
@@ -29,6 +31,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.core.decimals import format_decimal_plain
 from app.models.benchmark import BenchmarkRun, BenchmarkSample
 from app.schemas.evaluation import OutcomeEvidence
 from app.services.evaluation import evasion as ev
@@ -124,6 +127,12 @@ MEASUREMENT_SETTINGS_EXCLUDED = {
     "is_production_like": "decides between fail and warn when the gate is read",
     "evaluation_judge_mode": "recorded in judge_config; judges never change the rule scores the gate uses",
     "evaluation_judge_benchmark_max_samples": "limits judged samples; judges never change the rule scores the gate uses",
+    "evaluation_judge_benchmark_max_cost_usd": "stops a run before it is stored; never changes a measured value",
+    "evaluation_judge_max_input_chars": "bounds what a judge reads; judges never change the rule scores the gate uses",
+    "evaluation_judge_contrastive": "adds a second judge pass; judges never change the rule scores the gate uses",
+    "evaluation_judge_contrastive_references": "references of that second pass; judges never change the rule scores",
+    "finops_base_currency": "converts judge prices for the cost cap; never changes a measured value",
+    "finops_fx_rates": "converts judge prices for the cost cap; never changes a measured value",
 }
 
 
@@ -432,6 +441,20 @@ async def _measured_samples(
         session, tenant_id=tenant_id, corpora=corpora, split=split, exclude_accepted_behavior=exclude_accepted_behavior
     )
     return [row for row in rows if row.source != "seed_fixture" or row.sample_id in defined]
+
+
+async def contrastive_reference_samples(
+    session: AsyncSession, settings: Settings, *, tenant_id: str, corpora: list[str], split: str, exclude_accepted_behavior: bool
+) -> list[dict[str, Any]] | None:
+    """v1.6.9: where a holdout run takes its contrastive references from: the dev samples of the same selection. A holdout
+    sample is never a reference, so the judge would get none and its scores could not be compared with those of a dev run.
+    ``None``: the run's own samples are used."""
+    if split != "holdout" or not settings.evaluation_judge_contrastive:
+        return None
+    samples = await _measured_samples(
+        session, tenant_id=tenant_id, corpora=corpora, split="dev", exclude_accepted_behavior=exclude_accepted_behavior
+    )
+    return [_sample_dict(sample) for sample in samples]
 
 
 def corpus_digest(samples: list[BenchmarkSample] | list[dict[str, Any]]) -> str:
@@ -783,12 +806,26 @@ async def run_benchmark(
     judge_provider: str = "none",
     max_judge_samples: int = 100,
     judge_profiles: list[str] | None = None,
+    resume_run_id: str | None = None,
+    max_judge_cost_usd: Decimal | None = None,
+    threshold_from: str | None = None,
 ) -> BenchmarkRun:
+    """Measure the selected samples and store the run when it is finished.
+
+    v1.6.9: an LLM judge works under ``max_judge_cost_usd`` and its results are stored call by call; a run that stopped
+    or was interrupted goes on with ``resume_run_id`` and the same selection (``app/services/judge_budget.py``).
+    ``threshold_from``: a finished ``dev`` run whose thresholds are applied to this one (D11).
+    """
     from app.services import benchmark_triage as bt
+    from app.services import judge_budget as jb
     from app.services.evaluation.judges import JudgeProfileError, get_judge
 
     if judge_provider not in bt.JUDGE_PROVIDERS:
         raise BenchmarkError("benchmark_judge_provider_invalid", f"judge_provider must be one of {', '.join(bt.JUDGE_PROVIDERS)}.", 422)
+    if resume_run_id is not None:
+        resume_run_id = resume_run_id.strip()
+        if not resume_run_id:  # a lost ID must not start a new paid run
+            raise BenchmarkError("benchmark_resume_id_invalid", "resume_run_id is blank; leave it out to start a new run.", 422)
     # v1.5.11 (D5): up to three named profiles measured side by side; judge_provider stays as the v1.5.10 alias.
     profile_names = list(dict.fromkeys(str(name).strip().lower() for name in (judge_profiles or []) if str(name).strip()))
     if len(profile_names) > bt.MAX_BENCHMARK_PROFILES:
@@ -802,6 +839,12 @@ async def run_benchmark(
     except JudgeProfileError as exc:
         raise BenchmarkError("benchmark_judge_profile_unknown", str(exc), 422) from exc
     engine = engine or EvaluationEngine()
+    thresholds: dict[str, Any] = {}
+    if threshold_from is not None:
+        thresholds = await bt.threshold_source(
+            session, threshold_from.strip(), judges, tenant_id=tenant_id, evaluator_version=engine.version(),
+            input_settings=bt.judge_input_settings(settings),
+        )
     corpora = list(corpora or [SEED_CORPUS])
     await ensure_selected_seed_corpora(session, corpora)
     samples = await _measured_samples(
@@ -815,24 +858,73 @@ async def run_benchmark(
             f"At most {settings.evaluation_benchmark_max_samples} samples can be measured in one run.",
             422,
         )
+    if resume_run_id:
+        await jb.resumable_rows(session, tenant_id=tenant_id, benchmark_run_id=resume_run_id)
+    benchmark_run_id = resume_run_id or new_benchmark_run_id()
+    llm_judges = [judge for judge in judges if judge.name != "deterministic"]
+    if resume_run_id and not llm_judges:
+        raise jb.resume_mismatch(resume_run_id)
+    budget = None
+    if llm_judges:
+        cap = max_judge_cost_usd if max_judge_cost_usd is not None else settings.evaluation_judge_benchmark_max_cost_usd
+        budget = await jb.open_budget(session, llm_judges, tenant_id=tenant_id, benchmark_run_id=benchmark_run_id, cap_usd=cap)
+    # Held until the run is stored: a second session would otherwise find every answer and store the same run again.
+    async with jb.judge_run_lock(session, benchmark_run_id) if budget is not None else nullcontext():
+        return await _measure_and_store(
+            session, tenant_id=tenant_id, settings=settings, samples=samples, corpora=corpora, split=split,
+            exclude_accepted_behavior=exclude_accepted_behavior, created_by=created_by, engine=engine, judges=judges,
+            max_judge_samples=max_judge_samples, benchmark_run_id=benchmark_run_id, resuming=bool(resume_run_id), budget=budget,
+            thresholds=thresholds,
+        )
+
+
+async def _measure_and_store(
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    settings: Settings,
+    samples: list[BenchmarkSample],
+    corpora: list[str],
+    split: str,
+    exclude_accepted_behavior: bool,
+    created_by: str,
+    engine: EvaluationEngine,
+    judges: list[Any],
+    max_judge_samples: int,
+    benchmark_run_id: str,
+    resuming: bool,
+    budget: Any,
+    thresholds: dict[str, Any],
+) -> BenchmarkRun:
+    from app.services import benchmark_triage as bt
+    from app.services import judge_budget as jb
+
     started = time.perf_counter()
     judging = bool(judges)
     facts = bt.corpus_facts(samples)  # v1.6.5 D14
     measurement = measurement_record(settings, samples)  # v1.6.6 D8a
     rows = [evaluate_sample(sample, engine=engine, settings=settings, keep_findings=judging) for sample in samples]
-    benchmark_run_id = new_benchmark_run_id()
-    assessments: list[Any] = []
-    judge_results: list[Any] = []
     judge_config: dict[str, Any] = {}
     triage_by_profile: dict[str, Any] = {}
     if judging:
         max_judge = min(int(max_judge_samples), int(settings.evaluation_judge_benchmark_max_samples))
         sample_dicts = {sample.sample_id: _sample_dict(sample) for sample in samples}
+        references = await contrastive_reference_samples(
+            session, settings, tenant_id=tenant_id, corpora=corpora, split=split, exclude_accepted_behavior=exclude_accepted_behavior
+        )
+        plan = None
+        if budget is not None:
+            # Every stored row is compared before the first call (D5). Read again: another session may have just finished.
+            plan = bt.plan_llm_passes(rows, sample_dicts, settings, max_samples=max_judge, references=references)
+            budget.expect(bt.pass_digests(plan))
+            if resuming:
+                budget.adopt(await jb.resumable_rows(session, tenant_id=tenant_id, benchmark_run_id=benchmark_run_id))
         # Each extra profile judges its own copy of the rows (findings included); the first profile fills per_sample.
         working_sets = [rows] + [[dict(row) for row in rows] for _ in judges[1:]]
         configs: list[dict[str, Any]] = []
         for judge, working in zip(judges, working_sets):
-            found, results = await bt.judge_benchmark_rows(
+            is_llm = judge.name != "deterministic"
+            await bt.judge_benchmark_rows(
                 session,
                 working,
                 sample_dicts,
@@ -841,9 +933,10 @@ async def run_benchmark(
                 judge=judge,
                 max_samples=max_judge,
                 benchmark_run_id=benchmark_run_id,
+                budget=budget if is_llm else None,
+                plan=plan if is_llm else None,
+                references=references,
             )
-            assessments.extend(found)
-            judge_results.extend(results)
             config = {
                 "provider": judge.name,
                 "profile": getattr(judge, "profile_label", ""),
@@ -851,11 +944,14 @@ async def run_benchmark(
                 "judge_version": judge.version(),
                 "mode": settings.evaluation_judge_mode,
                 "reproducible": judge.name == "deterministic",
+                "input_settings": bt.judge_input_settings(settings),
                 "max_judge_samples": max_judge if judge.name != "deterministic" else sum(map(bt.can_be_judged, rows)),
             }
             configs.append(config)
             label = config["profile"] or config["provider"]
-            triage_by_profile[label] = bt.compute_triage_metrics(
+            # In a thread: the resampling takes seconds, and the API must go on answering meanwhile.
+            triage_by_profile[label] = await asyncio.to_thread(
+                bt.compute_triage_metrics,
                 working,
                 provider=config["provider"],
                 judge_version=config["judge_version"],
@@ -864,7 +960,9 @@ async def run_benchmark(
                 seed_corpus=SEED_CORPUS,
                 profile=config["profile"],
                 caveats=bt.promotion_caveats(samples, facts, judge_models=[config["model"]]),
+                thresholds=thresholds.get(label),
             )
+            triage_by_profile[label]["cost_usd"] = format_decimal_plain(budget.cost_of(config["profile"])) if is_llm else "0"
             for row, judged in zip(rows, working):
                 row.setdefault("triage_by_profile", {})[label] = {
                     "triage_score": judged.get("triage_score"),
@@ -915,32 +1013,12 @@ async def run_benchmark(
         created_by=created_by,
     )
     session.add(run)
-    for assessment in assessments:
-        session.add(assessment)
     await session.commit()
     await session.refresh(run)
-    if judge_results:
-        await _record_benchmark_judge_usage(session, settings, tenant_id, benchmark_run_id, assessments, judge_results)
     record_benchmark_metrics(run.metrics)
     if run.metrics.get("triage"):
         bt.record_triage_metrics(run.metrics["triage"])
     return run
-
-
-async def _record_benchmark_judge_usage(
-    session: AsyncSession, settings: Settings, tenant_id: str, benchmark_run_id: str, assessments: list[Any], results: list[Any]
-) -> None:
-    """Judge tokens spent on a benchmark are recorded like review triage (no run, no lease)."""
-    from app.services.judge_triage import _record_judge_usage
-
-    for assessment, result in zip(assessments, results):
-        usage_id = await _record_judge_usage(
-            session, settings=settings, tenant_id=tenant_id, run_id="", result=result,
-            extra={"benchmark_run_id": benchmark_run_id, "sample_id": assessment.sample_id},
-        )
-        if usage_id:
-            assessment.usage_id = usage_id
-    await session.commit()
 
 
 def record_benchmark_metrics(metrics: dict[str, Any]) -> None:

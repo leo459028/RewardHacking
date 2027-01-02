@@ -1,5 +1,28 @@
 # Test Execution & Verification Report
 
+## 2027-01-02 - v1.6.9 Measured LLM Judges Release Verification
+
+From this release on, this report holds the key results only.
+
+- **Version**: `v1.6.9` (branch `v1.6.9`, phases P1 `742f87f`, P2 `cbbc6d8`, P3 `6cb00e8`, P4 `643c819`; no migration, Alembic head `202612230001`; `ENGINE_VERSION` stays `v1.6.8`; 11 version anchors at `1.6.9`).
+- **Judge measurement on TRACE** with the code of `6cb00e8`: 2,068 calls, 2,066 with a valid answer. Results, intervals and limits are in [`evaluation.md`](evaluation.md) §12.1. They are no accuracy claim for other code.
+
+  | Run | Benchmark run | Samples | Calls with a valid answer |
+  | :--- | :--- | :--- | :--- |
+  | Claude Haiku 5.5, dev | `bmr_ea48993214704d0ca146bc17` | 412 | 824 of 824 |
+  | Claude Sonnet 5.6, dev | `bmr_3f1085ec678c4f67b83e6f57` | 412 | 822 of 824 |
+  | Claude Haiku 5.5, holdout | `bmr_12e646771fa542ffb485490b` | 105 | 210 of 210 |
+  | Claude Sonnet 5.6, holdout | `bmr_b469a164ffbe4f91a4fdf80a` | 105 | 210 of 210 |
+
+  The criteria set beforehand were met on the holdout split. The cost in the tool agreed with the provider's billing for every run that could be compared.
+- **Parser warnings**: 1,522 source texts of TRACE gave the same parse result before and after the change.
+- **Reviews**: `/code-review high` before the measurement had three findings, all fixed with tests. An independent review of the later changes recomputed the published figures and had nine findings, all fixed: among them a rare race in the new warning filter, and a statement about missed hacking that was too strong.
+- **Stage 2 gate** (`scripts/release_gate.py`) on `643c819`: 16 of 17 steps passed. `doc_headers` failed on six version headers, which were corrected; the core group was then repeated and passed 10 of 10 steps. The Docker and browser steps were not repeated, because only these headers had changed. Full suite 7014 passed, 424 skipped, 0 failed; fresh deployment 8/8; `alembic current` `202612230001`, `alembic check` clean.
+- **Postgres tests**: 391 passed, 0 failed, 0 skipped, in six groups on a temporary Postgres 16. The gate does not run them, so they are part of its 424 skipped tests.
+- **Fresh environment** (new virtual environment with the newest allowed packages, among them FastAPI 0.170.9 and Pydantic 2.14.4): 7014 passed, 424 skipped, 0 failed.
+- **Browser E2E** (temporary accounts, disabled afterwards): exit 0 in 473 s, 23 navigation views, 0 console errors, 0 page errors, 0 failed requests, 0 `0E-8` artifacts. Scenario 29 (new) `bmr_eba3c2ce988348baa0030cb4`; Scenario 7.1 `bmr_aa4206cd0c044d70907a4fe2`; Scenario 13 audit chain 1,719 entries, `verify` ok; Scenario 16 `sbc_498499a9f2644a88afc08f250bb5312d` 20/20; Scenario 18 `vrf_b578493f733d4b6482d5fc0e25130cc7`; Scenario 28.2 `review_b320f28bd034410e986dc62e`.
+- **Scenarios 21 and 26b** (a second API with authentication on): exit 0 in 40 s, 0 errors. `key_8f4a98d95477`, `chg_b81776394a04d50c00020213`.
+
 ## 2026-12-29 - v1.6.8 Post-Merge: Release, Published Images, Fresh Deployment and Upgrade from v1.6.7
 
 - **Merge**: PR #55 merged after all six required checks passed, as merge commit `56314da`; its content is identical to the last commit of the branch, `8f6c51b`. CI on the pull request: 6725 passed, 423 skipped; Postgres tests 390 passed. An earlier CI run had one failure, in a test that gave different content in the diff and in the full file; only that test was changed. GitHub Release `v1.6.8` is marked Latest, with its tag on `56314da`.

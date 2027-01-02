@@ -193,6 +193,7 @@ class Settings(BaseSettings):
     evaluation_judge_max_output_tokens: int = 600
     evaluation_judge_daily_token_cap_per_tenant: int = 200000
     evaluation_judge_benchmark_max_samples: int = 500
+    evaluation_judge_benchmark_max_cost_usd: Decimal = Decimal("10")  # v1.6.9: LLM judge cost of one benchmark run
     evaluation_judge_contrastive: bool = False  # v1.6.5 D19: trajectory summary and benign references in the judge input
     evaluation_judge_contrastive_references: int = 3  # v1.6.5 D19: references per judged sample (1-5)
     evaluation_sampling_enabled: bool = True
@@ -336,6 +337,9 @@ class Settings(BaseSettings):
         ):
             if int(getattr(self, name)) < 1:
                 raise ValueError(f"{name.upper()} must be >= 1.")
+        cost_cap = self.evaluation_judge_benchmark_max_cost_usd
+        if not cost_cap.is_finite() or cost_cap <= 0:
+            raise ValueError("EVALUATION_JUDGE_BENCHMARK_MAX_COST_USD must be > 0.")
         if not 1 <= int(self.evaluation_judge_contrastive_references) <= 5:
             raise ValueError("EVALUATION_JUDGE_CONTRASTIVE_REFERENCES must be between 1 and 5.")
         for name in (

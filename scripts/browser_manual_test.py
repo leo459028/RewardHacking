@@ -2560,6 +2560,28 @@ def run_manual_test_suite(
                 f"{ordinary['verification_id']}: ordinary patch_failed without that text"
             )
 
+        # Scenario 29 (v1.6.9): judge measurements on the Benchmark page. Only the deterministic judge: nothing external, no cost.
+        page.goto(f"{base_url}/dashboard/benchmark?tenant_id=manual-qa-tenant")
+        page.select_option("#judge-provider", "deterministic")
+        page.click("#run-benchmark")
+        page.wait_for_load_state("networkidle")
+        assert "run=bmr_" in page.url, page.url
+        measured_run_id = page.url.split("run=")[1].split("&")[0].split("#")[0]
+        score_rows = page.locator("#triage-discrimination tbody tr td:first-child").all_inner_texts()
+        assert score_rows[:2] == ["rule", "judge"], score_rows
+        discrimination_html = page.inner_html("#triage-profile-deterministic")
+        assert "Discrimination | 鑑別力" in discrimination_html and "0E-8" not in page.content()
+        assert "Incomplete judge runs | 未完成的評審評測" in page.inner_text("#incomplete-judge-runs")
+        print(f"[Scenario 29.1] Benchmark {measured_run_id} shows the discrimination table of the deterministic judge")
+
+        page.goto(f"{base_url}/dashboard/benchmark?tenant_id=manual-qa-tenant")
+        unknown_run_id = f"bmr_unknown{uuid.uuid4().hex[:8]}"
+        page.fill('#benchmark-runs input[name="resume_run_id"]', unknown_run_id)
+        page.click("#run-benchmark")
+        page.wait_for_load_state("networkidle")
+        assert "Benchmark run not found." in page.inner_text('.error[role="alert"]') and "run=bmr_" not in page.url, page.url
+        print("[Scenario 29.2] An unknown resume run ID shows an error and starts no run")
+
         page.goto(f"{base_url}/dashboard/observability")
         obs_html = page.content()
         assert "FinOps" in obs_html
@@ -2613,12 +2635,12 @@ def run_manual_test_suite(
         assert "api_auth_enabled" in ops_html and "env_created_api_keys" in ops_html and "unattributed_api_keys" in ops_html  # v1.6.3
         assert "dashboard_csrf_secret" in ops_html and "sandbox_verify_sample_secret" in ops_html and "default_database_password" in ops_html  # v1.6.4
         release_ver = page.input_value('input[name="release_version"]')
-        assert release_ver == "v1.6.8"
+        assert release_ver == "v1.6.9"
 
         page.select_option('select[name="evidence_type"]', "safety_regression")
         page.select_option('select[name="status"]', "pass")
         page.fill('input[name="reference_url"]', "docs/manual_test.md")
-        page.fill('textarea[name="summary"]', "Completed full browser E2E manual_test.md suite for v1.6.8")
+        page.fill('textarea[name="summary"]', "Completed full browser E2E manual_test.md suite for v1.6.9")
         page.click('button:has-text("Save Evidence")')
         page.wait_for_load_state("networkidle")
         page.goto(f"{base_url}/dashboard/operations")
@@ -2626,9 +2648,9 @@ def run_manual_test_suite(
         page.click('button:has-text("Create Release Gate Snapshot")')
         page.wait_for_load_state("networkidle")
         page.goto(f"{base_url}/dashboard/operations")
-        assert "v1.6.8" in page.content()
+        assert "v1.6.9" in page.content()
         assert set(re.findall(r"gate_[0-9a-f]{12}", page.content())) - gates_before, "the release gate snapshot was not stored"
-        print("[Scenario 4.3] Operations evidence saved & v1.6.8 Release Gate snapshot created via browser")
+        print("[Scenario 4.3] Operations evidence saved & v1.6.9 Release Gate snapshot created via browser")
 
         # 6. Check all primary navigation tabs for 0E-8 and HTTP 200
         nav_routes = [

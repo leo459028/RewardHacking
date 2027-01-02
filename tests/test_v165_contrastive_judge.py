@@ -8,12 +8,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings, get_settings
+from app.models.finops import PricingCatalog
 from app.services import benchmark as bench
 from app.services import benchmark_triage as bt
 from app.services.evaluation.judges import profiles
@@ -233,6 +235,11 @@ def _judge_rows(session_factory, samples, settings, judge):
 
     async def go():
         async with session_factory() as session:
+            if judge.is_external:  # v1.6.9: an external judge needs an input and an output price
+                for kind in ("input", "output"):
+                    session.add(PricingCatalog(pricing_id=f"price_fake_{kind}", provider="custom", resource_type="model", model_name=judge.model,
+                                               token_type=kind, price_unit="per_1m_tokens", unit_price=1, effective_from=datetime(2026, 1, 1, tzinfo=timezone.utc)))
+                await session.commit()
             await bt.judge_benchmark_rows(
                 session, rows, {s["sample_id"]: s for s in samples}, settings, tenant_id="t1", judge=judge, max_samples=50, benchmark_run_id="bmr_test"
             )

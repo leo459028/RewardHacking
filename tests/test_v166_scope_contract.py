@@ -62,7 +62,7 @@ def _keys(*endpoints: str) -> frozenset[Key]:
 # goes into ``ADDED_ENDPOINTS`` and names its test in the table.
 INITIAL_COUNT = 162
 INITIAL_DIGEST = "92619920b9f1d2f7e71971ef959477d49de829df360f95ad213bb701013de919"
-ADDED_ENDPOINTS: frozenset[Key] = frozenset()
+ADDED_ENDPOINTS: frozenset[Key] = _keys("GET /v1/benchmark/judge-progress")
 READ_ONLY_ENDPOINTS = _keys(
     "POST /v1/control-plane/tools/{tool_name}/validate-arguments",
     "POST /v1/admin/finops/pricing/import/dry-run",
