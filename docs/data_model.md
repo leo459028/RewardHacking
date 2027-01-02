@@ -1,6 +1,6 @@
 # Database Schema & Audit Models
 
-> **Data Model Version**: `v1.6.7`
+> **Data Model Version**: `v1.6.9`
 > **ORM**: SQLAlchemy (asyncio)  
 > **Migration Baseline**: Alembic revision `202612230001` (head)
 

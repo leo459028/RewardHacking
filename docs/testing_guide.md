@@ -39,10 +39,10 @@ python scripts/browser_manual_test.py --only-scenario-21 --only-scenario-26b --b
 Tests marked `@pytest.mark.postgres` need a real Postgres: column precision, `alembic check`, downgrade guards and locking (`tests/test_v164_postgres_concurrency.py`: a sandbox job is claimed once, change requests for one target are serialized, concurrent audit chain appends stay one linked sequence; each test holds a lock and checks in `pg_stat_activity` that the other session waits, so nothing depends on timing). They read `RH_TEST_POSTGRES_DSN`, never `POSTGRES_DSN`, and each module creates and drops scratch databases next to the one in the DSN, so the user needs `CREATEDB` and the named database is never written to (`tests/postgres_helpers.py`). Without the variable they are skipped; with `RH_REQUIRE_POSTGRES_TESTS=1` a missing DSN stops the run and a skipped Postgres test fails. Locally, with the compose `postgres` service running:
 
 ```bash
-RH_TEST_POSTGRES_DSN=postgresql+asyncpg://app:app@localhost:5432/postgres pytest -m postgres -q -W error::DeprecationWarning
+RH_TEST_POSTGRES_DSN=postgresql+asyncpg://app:app@127.0.0.1:5432/postgres pytest -m postgres -q -W error::DeprecationWarning
 ```
 
-(PowerShell: `$env:RH_TEST_POSTGRES_DSN = "postgresql+asyncpg://app:app@localhost:5432/postgres"` first.) The scratch databases are named after the module that creates them (`rh_v164_*`, `rh_v166_*`) and are dropped even when a test fails. Since `v1.6.6` they also cover the API key migration on a database that already holds a key, two revocations or a replacement and a revocation at the same time, key row IDs beyond the column range, and reading past a full batch of ineligible benchmark runs for the release gate.
+(PowerShell: `$env:RH_TEST_POSTGRES_DSN = "postgresql+asyncpg://app:app@127.0.0.1:5432/postgres"` first.) Use `127.0.0.1` and not `localhost`: on Windows a container port published on IPv4 only adds about two seconds to every connection through `localhost`. The scratch databases are named after the module that creates them (`rh_v164_*`, `rh_v166_*`) and are dropped even when a test fails. Since `v1.6.6` they also cover the API key migration on a database that already holds a key, two revocations or a replacement and a revocation at the same time, key row IDs beyond the column range, and reading past a full batch of ineligible benchmark runs for the release gate.
 
 ### Test Isolation (`v1.6.4`)
 

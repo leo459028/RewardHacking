@@ -1,7 +1,7 @@
 # Threat Modeling & Security Design
 
-> **Security Document Version**: `v1.6.8`
-> **Previous Versions**: `v1.6.6`, `v1.6.5`, `v1.6.4`, `v1.6.2`, `v1.6.1`, `v1.6.0`, `v1.5.12`, `v1.5.7`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.1.0`
+> **Security Document Version**: `v1.6.9`
+> **Previous Versions**: `v1.6.8`, `v1.6.6`, `v1.6.5`, `v1.6.4`, `v1.6.2`, `v1.6.1`, `v1.6.0`, `v1.5.12`, `v1.5.7`, `v1.5.2`, `v1.5.1`, `v1.5.0`, `v1.1.0`
 
 The security mission of **RewardHacking** is to mitigate the critical risks of autonomous AI agent **Reward Hacking (Specification Gaming)**, prompt injection, and unauthorized tool misuse. It establishes layered defense-in-depth perimeters ensuring high-risk behaviors are intercepted, reviewed, audited, and mathematically accountable.
 
